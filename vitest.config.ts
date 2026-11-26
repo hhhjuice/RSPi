@@ -26,6 +26,11 @@ export default defineConfig({
         test: {
           name: "web",
           environment: "jsdom",
+          environmentOptions: {
+            jsdom: {
+              url: "http://localhost:5173/",
+            },
+          },
           include: ["packages/web/src/**/*.test.{ts,tsx}"],
           setupFiles: [resolve(rootDir, "packages/web/src/test-setup.ts")],
         },
