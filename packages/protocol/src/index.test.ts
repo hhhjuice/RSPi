@@ -1,5 +1,14 @@
 import { expectTypeOf, test } from "vitest";
-import type { GeoAsset, Plan, RspiEntry, WsClientMessage, WsServerMessage } from "./index.js";
+import type {
+  GeoAsset,
+  InteractiveUiRequest,
+  Plan,
+  RspiEntry,
+  SessionListItem,
+  SessionState,
+  WsClientMessage,
+  WsServerMessage,
+} from "./index.js";
 
 test("已知扩展条目按 customType 区分载荷", () => {
   expectTypeOf<Extract<RspiEntry, { customType: "rspi-plan" }>["data"]>().toEqualTypeOf<Plan>();
@@ -23,4 +32,10 @@ test("前端可引用资产、发送跟进消息及取消审批", () => {
     .toExtend<WsClientMessage>();
   expectTypeOf<{ type: "ui_response"; response: { type: "extension_ui_response"; id: string } }>()
     .not.toExtend<WsClientMessage>();
+});
+
+test("SessionState 与会话列表项暴露可选 pendingUiCount 并导出前端交互类型", () => {
+  expectTypeOf<SessionState["pendingUiCount"]>().toEqualTypeOf<number | undefined>();
+  expectTypeOf<SessionListItem["state"]>().toEqualTypeOf<SessionState>();
+  expectTypeOf<InteractiveUiRequest["method"]>().toEqualTypeOf<"select" | "confirm" | "input" | "editor">();
 });

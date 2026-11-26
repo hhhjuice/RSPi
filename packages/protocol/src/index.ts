@@ -8,9 +8,16 @@ import type {
   SessionEntry,
   SessionStats,
 } from "@earendil-works/pi-coding-agent";
-import type { GeoAsset, Plan } from "./domain.js";
+import type { GeoAsset, Plan, SessionSummary } from "./domain.js";
 
 export type { GeoAsset, Plan, PlanStep, Project, RemoteRef, SessionSummary } from "./domain.js";
+export type {
+  ContextUsage,
+  JsonAgentSessionEvent,
+  RpcExtensionUIResponse,
+  SessionEntry,
+  SessionStats,
+};
 
 export interface RspiEntryData {
   "rspi-plan": Plan;
@@ -29,15 +36,20 @@ export type RspiEntry = {
 
 export interface SessionState {
   status: "running" | "idle" | "reclaimed";
+  pendingUiCount?: number;
   model?: { provider: string; modelId: string };
   contextUsage?: ContextUsage;
   usage?: Pick<SessionStats, "tokens" | "cost">;
 }
 
+export type SessionListItem = SessionSummary & { state: SessionState };
+
 // 清除状态栏或组件时，RPC 的 JSON 序列化会省略 undefined 字段。
-type WireUiRequest = Exclude<RpcExtensionUIRequest, { method: "setStatus" | "setWidget" }>
+export type WireUiRequest = Exclude<RpcExtensionUIRequest, { method: "setStatus" | "setWidget" }>
   | (Omit<Extract<RpcExtensionUIRequest, { method: "setStatus" }>, "statusText"> & { statusText?: string })
   | (Omit<Extract<RpcExtensionUIRequest, { method: "setWidget" }>, "widgetLines"> & { widgetLines?: string[] });
+
+export type InteractiveUiRequest = Extract<WireUiRequest, { method: "select" | "confirm" | "input" | "editor" }>;
 
 export type WsServerMessage =
   | { type: "event"; seq: number; payload: JsonAgentSessionEvent }

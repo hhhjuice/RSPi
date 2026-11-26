@@ -166,3 +166,26 @@ test("旧版 Pi 会话迁移一次后，REST 的条目 ID 可供后续请求和 
     vi.unstubAllEnvs();
   }
 });
+
+test("会话列表在审批挂起时暴露 state.pendingUiCount", async () => {
+  const rootPath = join(dir, "work");
+  await mkdir(rootPath);
+  const cliPath = fileURLToPath(new URL("./sessions/__fixtures__/rpc.mjs", import.meta.url));
+  const { app, pool } = createApp({ agentDir: join(dir, "agent"), cliPath });
+  try {
+    const project = await (await app.request("/api/projects", {
+      method: "POST", body: JSON.stringify({ rootPath }),
+    })).json() as Project;
+    const session = await (await app.request(`/api/projects/${project.id}/sessions`, { method: "POST" })).json() as SessionSummary;
+    await app.request(`/api/sessions/${session.id}`, { method: "POST" });
+    const live = pool.peek(session.id)!;
+    await live.dispatch({ type: "prompt", text: "dialogs" });
+    const listed = await (await app.request(`/api/projects/${project.id}/sessions`)).json() as Array<{ id: string; state: { pendingUiCount?: number } }>;
+    expect(listed).toContainEqual(expect.objectContaining({
+      id: session.id,
+      state: expect.objectContaining({ pendingUiCount: 4 }),
+    }));
+  } finally {
+    await pool.shutdown();
+  }
+});

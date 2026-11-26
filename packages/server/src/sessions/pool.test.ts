@@ -414,3 +414,25 @@ it("starts the child with the server's Node installation when PATH omits node", 
     expect((await s.getEntries()).entries).toEqual([]);
   } finally { vi.unstubAllEnvs(); }
 });
+
+it("tracks pendingUiCount in session_state across enqueue, resolve, timeout and close", async () => {
+  const { pool, target } = await setup();
+  const s = await pool.open(target);
+  expect(s.state.pendingUiCount).toBe(0);
+  const states: Array<Extract<WsServerMessage, { type: "session_state" }>["state"]> = [];
+  await s.subscribe(undefined, (frame) => {
+    if (frame.type === "session_state") states.push(frame.state);
+  });
+  await s.dispatch({ type: "prompt", text: "dialogs" });
+  expect(s.state.pendingUiCount).toBe(4);
+  expect(states.at(-1)?.pendingUiCount).toBe(4);
+  await s.dispatch({ type: "ui_response", response: { type: "extension_ui_response", id: "select", value: "A" } });
+  expect(s.state.pendingUiCount).toBe(3);
+  expect(states.at(-1)?.pendingUiCount).toBe(3);
+  await s.dispatch({ type: "prompt", text: "timed-dialogs" });
+  expect(s.state.pendingUiCount).toBe(5);
+  await expect.poll(() => s.state.pendingUiCount).toBe(4);
+  await pool.close(target.id);
+  expect(s.state).toMatchObject({ status: "reclaimed", pendingUiCount: 0 });
+  expect(states.at(-1)).toMatchObject({ status: "reclaimed", pendingUiCount: 0 });
+});

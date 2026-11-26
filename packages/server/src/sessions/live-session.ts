@@ -62,7 +62,7 @@ export class LiveSession {
   private metricsVersion = 0;
   private agentRunning = false;
   private readonly activeTasks = new Set<string>();
-  private current: SessionState = { status: "idle" };
+  private current: SessionState = { status: "idle", pendingUiCount: 0 };
   private seq: number;
 
   constructor(
@@ -148,6 +148,14 @@ export class LiveSession {
     this.publish({ type: "session_state", state: this.current });
   }
 
+  private syncPendingCount() {
+    if (this.current.status === "reclaimed") return;
+    const pendingUiCount = this.pending.size;
+    if (this.current.pendingUiCount === pendingUiCount) return;
+    this.current = { ...this.current, pendingUiCount };
+    this.publish({ type: "session_state", state: this.current });
+  }
+
   private trackTask(entry: SessionEntry) {
     if (entry.type !== "custom" || entry.customType !== "rspi-task") return;
     const data = entry.data;
@@ -173,6 +181,7 @@ export class LiveSession {
         this.finishStartup?.();
       }
       this.publish({ type: "ui_request", request: event });
+      if (isDialog(event)) this.syncPendingCount();
     } else {
       const frame: EventFrame = { type: "event", seq: ++this.seq, payload: event };
       this.events.push(frame);
@@ -214,6 +223,7 @@ export class LiveSession {
     this.deadlines.delete(id);
     if (!this.pending.delete(id)) return;
     this.publish({ type: "ui_resolved", id });
+    this.syncPendingCount();
     this.touch();
   }
 
@@ -390,7 +400,7 @@ export class LiveSession {
   markClosed() {
     if (this.current.status === "reclaimed") return;
     clearTimeout(this.idleTimer);
-    this.current = { ...this.current, status: "reclaimed" };
+    this.current = { ...this.current, status: "reclaimed", pendingUiCount: 0 };
     this.finishStartup?.();
     this.handshake.abort();
     for (const timer of this.deadlines.values()) clearTimeout(timer);
