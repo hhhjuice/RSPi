@@ -55,6 +55,19 @@ export interface ModelSettingsResponse {
   defaultModel: { provider: string; modelId: string } | null;
 }
 
+export interface TreeEntry {
+  name: string;
+  path: string;
+  type: "directory" | "file";
+}
+
+export type MemoryFile = "project.md" | "datasets.md" | "lessons.md";
+
+export function fileUrl(projectId: string, path: string, download = false): string {
+  if (path.split("/").some(segment => segment === ".." || segment === ".")) return "#";
+  return `/api/files/${encodeURIComponent(projectId)}/${path.split("/").map(encodeURIComponent).join("/")}${download ? "?download" : ""}`;
+}
+
 export interface AssetQueryFilters {
   taskId?: string;
   kind?: GeoAsset["kind"];
@@ -73,14 +86,15 @@ function buildQuery(params: Record<string, string | undefined>): string {
 }
 
 export function createRestApi(fetchImpl: FetchLike = globalThis.fetch.bind(globalThis)) {
-  async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async function request<T>(method: string, path: string, body?: unknown, rawText = false): Promise<T> {
     const headers: Record<string, string> = {};
-    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const multipart = body instanceof FormData;
+    if (body !== undefined && !multipart) headers["Content-Type"] = "application/json";
     const response = await fetchImpl(path, {
       method,
       credentials: "same-origin",
       headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: multipart ? body : body !== undefined ? JSON.stringify(body) : undefined,
     });
     if (!response.ok) {
       let message = `请求失败 (${response.status})`;
@@ -95,7 +109,7 @@ export function createRestApi(fetchImpl: FetchLike = globalThis.fetch.bind(globa
       throw new ApiError(response.status, message);
     }
     if (response.status === 204) return undefined as T;
-    return (await response.json()) as T;
+    return (rawText ? await response.text() : await response.json()) as T;
   }
 
   return {
@@ -146,6 +160,35 @@ export function createRestApi(fetchImpl: FetchLike = globalThis.fetch.bind(globa
         "GET",
         `/api/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskId)}`,
       );
+    },
+    listDirectory(projectId: string, path: string): Promise<{ path: string; entries: TreeEntry[] }> {
+      return request("GET", `/api/projects/${encodeURIComponent(projectId)}/tree${buildQuery({ path })}`);
+    },
+    uploadFile(projectId: string, file: File): Promise<{ path: string }> {
+      const body = new FormData();
+      body.append("file", file);
+      return request("POST", `/api/projects/${encodeURIComponent(projectId)}/uploads`, body);
+    },
+    readFile(projectId: string, path: string): Promise<string> {
+      return request("GET", fileUrl(projectId, path), undefined, true);
+    },
+    getMemory(projectId: string, file: MemoryFile): Promise<{ file: string; content: string }> {
+      return request("GET", `/api/projects/${encodeURIComponent(projectId)}/memory/${file}`);
+    },
+    setMemory(projectId: string, file: MemoryFile, content: string): Promise<{ file: string; content: string }> {
+      return request("PUT", `/api/projects/${encodeURIComponent(projectId)}/memory/${file}`, { content });
+    },
+    getPermissions(): Promise<Record<string, unknown>> {
+      return request("GET", "/api/settings/permissions");
+    },
+    setPermissions(permissions: Record<string, unknown>): Promise<Record<string, unknown>> {
+      return request("PUT", "/api/settings/permissions", permissions);
+    },
+    setDefaultModel(provider: string, modelId: string): Promise<{ provider: string; modelId: string }> {
+      return request("PUT", "/api/settings/models", { provider, modelId });
+    },
+    setMcpEnabled(name: string, enabled: boolean): Promise<{ name: string; enabled: boolean }> {
+      return request("PUT", "/api/settings/mcp", { name, enabled });
     },
     getModelSettings(): Promise<ModelSettingsResponse> {
       return request("GET", "/api/settings/models");

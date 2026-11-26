@@ -12,7 +12,9 @@ import { useAssetStore } from "@/stores/asset-store";
 import { useChatStore } from "@/stores/chat-store";
 import { useMapStore } from "@/stores/map-store";
 import { createNoticeHistorySync } from "@/stores/notice-history";
-import { usePlanStore } from "@/stores/plan-store";
+import { currentRevision } from "@/stores/project-revision";
+import { loadTaskDetail, usePlanStore } from "@/stores/plan-store";
+import { useWorkspaceStore } from "@/stores/workspace-store";
 import { useUiRequestStore } from "@/stores/ui-request-store";
 
 export interface McpSummary {
@@ -48,6 +50,7 @@ export interface SessionStoreState {
   selectSession(sessionId: string): Promise<void>;
   resumeSession(sessionId?: string): Promise<boolean>;
   closeSession(sessionId: string): Promise<void>;
+  refreshAssets(projectId: string): Promise<void>;
   refreshSessions(): Promise<void>;
   reconnect(): void;
   sendPrompt(input: SendPromptInput): Promise<boolean>;
@@ -193,6 +196,9 @@ function handleApiError(error: unknown, fallbackMessage: string): void {
 function connectSessionWebSocket(sessionId: string): void {
   disconnectClient();
   let connectionGeneration = 0;
+  let hasConnected = false;
+  let refreshAfterReplay = false;
+  const replayedTasks = new Set<string>();
   const client = new SessionWsClient({
     sessionId,
     baseUrl: transport.wsBaseUrl,
@@ -218,6 +224,10 @@ function connectSessionWebSocket(sessionId: string): void {
       }
       useSessionStore.setState({ connectionStatus: effectiveStatus });
       if (effectiveStatus === "connected") {
+        refreshAfterReplay = hasConnected;
+        hasConnected = true;
+        replayedTasks.clear();
+        useWorkspaceStore.setState(s => ({ reconnectVersion: s.reconnectVersion + 1 }));
         flushConnectionWaiters(true);
         void noticeHistory?.sync();
       } else if (effectiveStatus === "closed" || effectiveStatus === "dormant") {
@@ -233,7 +243,18 @@ function connectSessionWebSocket(sessionId: string): void {
             lastEntryId: lastEntryId !== undefined ? lastEntryId : state.lastEntryId,
           }));
         },
+        onLedgerReplay(taskId) {
+          refreshAfterReplay = true;
+          if (taskId) replayedTasks.add(taskId);
+        },
         onSessionState: (sid, nextState) => {
+          // Subscribe sends session_state after replay and its buffered tail.
+          const pid = useSessionStore.getState().activeProjectId;
+          if (refreshAfterReplay && pid) {
+            refreshAfterReplay = false;
+            void hydrateProjectResources(pid, projectGeneration, [...replayedTasks]);
+            replayedTasks.clear();
+          }
           const isCurrent = useSessionStore.getState().activeSessionId === sid;
           useSessionStore.setState((state) => ({
             sessionState: state.activeSessionId === sid ? nextState : state.sessionState,
@@ -310,46 +331,29 @@ function waitForConnected(timeoutMs = 10_000): Promise<boolean> {
   });
 }
 
-function mergeProjectItems<T>(snapshot: readonly T[], current: readonly T[], id: (item: T) => string): T[] {
-  const items = new Map(snapshot.map((item) => [id(item), item]));
-  for (const item of current) items.set(id(item), item);
-  return [...items.values()];
+async function loadProjectAssets(projectId: string, token: number, atRequest = currentRevision()): Promise<void> {
+  const rows = await transport.api.listAssets(projectId);
+  if (token === projectGeneration && useSessionStore.getState().activeProjectId === projectId) {
+    useAssetStore.getState().hydrateAssets(rows, atRequest);
+  }
 }
 
-async function hydrateProjectResources(projectId: string, token: number): Promise<void> {
+async function hydrateProjectResources(projectId: string, token: number, replayedTasks: string[] = []): Promise<void> {
   const api = transport.api;
-  const [assetsResult, tasksResult] = await Promise.allSettled([
-    api.listAssets(projectId),
-    api.listTasks(projectId),
-  ]);
-  if (token !== projectGeneration) return;
-  if (assetsResult.status === "fulfilled") {
-    const store = useAssetStore.getState();
-    store.hydrateAssets(mergeProjectItems(assetsResult.value, store.assets, (asset) => asset.assetId));
-  }
-  if (tasksResult.status === "fulfilled") {
-    const store = usePlanStore.getState();
-    store.hydrateTasks(mergeProjectItems(tasksResult.value, store.tasks, (task) => task.taskId));
-    const activeTask = tasksResult.value[0];
-    if (activeTask) {
-      const taskId = activeTask.taskId;
-      void api
-        .getTask(projectId, taskId)
-        .then((detail) => {
-          if (token !== projectGeneration) return;
-          const current = usePlanStore.getState();
-          const task = current.tasks.find((item) => item.taskId === taskId);
-          const plan = current.plansByTaskId[taskId];
-          current.setTaskDetail({
-            ...detail,
-            goal: task !== activeTask ? task?.goal ?? detail.goal : detail.goal,
-            status: task !== activeTask ? task?.status ?? detail.status : detail.status,
-            plan: plan ?? detail.plan,
-          });
-        })
-        .catch(() => {});
-    }
-  }
+  const isCurrent = () => token === projectGeneration;
+  const atRequest = currentRevision();
+  const assets = loadProjectAssets(projectId, token, atRequest);
+  const ids = new Set(replayedTasks);
+  const currentTask = usePlanStore.getState().activeTaskId;
+  if (currentTask) ids.add(currentTask);
+  const details = [...ids].map(id => loadTaskDetail(api, projectId, id, isCurrent));
+  const tasks = api.listTasks(projectId).then(async rows => {
+    if (!isCurrent()) return;
+    usePlanStore.getState().hydrateTasks(rows, atRequest);
+    const selected = usePlanStore.getState().activeTaskId;
+    if (selected && !ids.has(selected)) await loadTaskDetail(api, projectId, selected, isCurrent);
+  });
+  await Promise.allSettled([assets, tasks, ...details]);
 }
 
 export const useSessionStore = create<SessionStoreState>((set, get) => ({
@@ -447,6 +451,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         usePlanStore.getState().reset();
         useAssetStore.getState().reset();
         useMapStore.getState().reset();
+        useWorkspaceStore.setState({ versions: Object.create(null), fileReference: null });
         const nextProject = projects[0] ?? null;
         if (nextProject) {
           await get().selectProject(nextProject.id, null);
@@ -480,6 +485,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     usePlanStore.getState().reset();
     useAssetStore.getState().reset();
     useMapStore.getState().reset();
+    useWorkspaceStore.setState({ versions: Object.create(null), fileReference: null });
 
     set({
       activeProjectId: projectId,
@@ -495,7 +501,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     try {
       const sessions = await transport.api.listSessions(projectId);
       if (token !== projectGeneration) return;
-      void hydrateProjectResources(projectId, token);
       if (selection !== sessionGeneration) {
         set((state) => ({
           sessions: [
@@ -512,6 +517,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       if (chosen) {
         await get().selectSession(chosen.id);
       } else {
+        void hydrateProjectResources(projectId, token);
         persistSelection(projectId, null);
       }
     } catch (error) {
@@ -565,6 +571,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       lastError: null,
     });
     persistSelection(projectId, sessionId);
+    if (projectId) void hydrateProjectResources(projectId, projectGeneration);
 
     try {
       const [entriesResult, freshSummary] = await Promise.all([
@@ -661,6 +668,10 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     } catch (error) {
       handleApiError(error, "关闭会话进程失败");
     }
+  },
+
+  async refreshAssets(projectId) {
+    if (get().activeProjectId === projectId) await loadProjectAssets(projectId, projectGeneration);
   },
 
   async refreshSessions() {

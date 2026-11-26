@@ -5,6 +5,19 @@ import type { ViewMetadata } from "./index.js";
 // Keep at most one native tile/strip and the downsampled output in memory.
 export const maxBlockBytes = 16 * 1024 * 1024;
 
+export async function readAlphaBand(image: GeoTIFFImage) {
+  const extras = await image.getFileDirectory().loadValue("ExtraSamples");
+  if (!extras) return;
+  const index = Array.from(extras).findIndex(type => type === 1 || type === 2);
+  const colorBands = image.getSamplesPerPixel() - extras.length;
+  if (index < 0 || colorBands < 1) return;
+  const band = colorBands + index;
+  const format = image.getSampleFormat(band);
+  const bits = image.getBitsPerSample(band);
+  const max = format === 3 ? 1 : 2 ** (format === 2 ? bits - 1 : bits) - 1;
+  return { band, colorBands, max, associated: extras[index] === 1 };
+}
+
 interface SamplePoint { source: number; output: number }
 
 function axisGroups(origin: number, span: number, count: number, block: number, ratio: number, length: number) {
@@ -145,7 +158,7 @@ function stretch(values: Float64Array, alpha: Uint8Array) {
 
 export function encodePreview(
   data: Float64Array[], view: ViewMetadata, nodata: number | null,
-  nativeRgb: boolean, alphaSamples?: Float64Array, associatedAlpha = false,
+  nativeRgb: boolean, alphaSamples?: Float64Array, categorical = false,
 ) {
   const image = new PNG({ width: view.width, height: view.height });
   const alpha = new Uint8Array(view.width * view.height);
@@ -154,17 +167,27 @@ export function encodePreview(
     if (data.some(band => !Number.isFinite(band[i])) || data.every(band => band[i] === nodata)) continue;
     alpha[i] = alphaSamples ? alphaSamples[i] : 255;
   }
-  const channels = nativeRgb ? [] : data.map(band => stretch(band, alpha));
+  const channels = nativeRgb || categorical ? [] : data.map(band => stretch(band, alpha));
   for (let i = 0; i < alpha.length; i++) {
     if (!alpha[i]) continue;
     for (let c = 0; c < 3; c++) {
       const band = data.length === 1 ? 0 : c;
       let value = data[band][i];
-      if (!nativeRgb) value = channels[band](value);
-      else if (associatedAlpha) value = Math.min(255, Math.round(value * 255 / alpha[i]));
+      if (categorical) value = categoryColor(data[0][i])[c];
+      else if (!nativeRgb) value = channels[band](value);
+      else value = Math.min(255, Math.round(value));
       image.data[4 * i + c] = value;
     }
     image.data[4 * i + 3] = alpha[i];
   }
   return PNG.sync.write(image);
+}
+
+
+const palette = [
+  [41, 47, 56], [45, 140, 210], [76, 176, 107], [232, 159, 61], [206, 90, 104],
+  [140, 104, 190], [68, 179, 175], [225, 206, 111], [178, 127, 95], [180, 166, 195],
+];
+export function categoryColor(value: number) {
+  return palette[((Math.trunc(value) % palette.length) + palette.length) % palette.length];
 }

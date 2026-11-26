@@ -22,8 +22,11 @@ export type {
 export interface RspiEntryData {
   "rspi-plan": Plan;
   "rspi-asset": GeoAsset;
-  "rspi-task": { taskId: string; status: "running" | "done" | "failed" | "cancelled" };
-  "rspi-report": { taskId: string; path: string; summary: string };
+  "rspi-task": { taskId: string; goal?: string; status: Plan["status"] };
+  "rspi-report": { taskId: string; path: string; summary: string; artifacts?: string[] };
+  "rspi-files": { paths: string[] };
+  "rspi-memory": { path: string; scope?: "project" | "global" };
+  "rspi-settings": { section: "models" | "permissions" | "mcp" };
 }
 
 /** 已知 RSPi 条目，保留 Pi 的 id、parentId 和 timestamp 用于重放。 */
@@ -51,8 +54,13 @@ export type WireUiRequest = Exclude<RpcExtensionUIRequest, { method: "setStatus"
 
 export type InteractiveUiRequest = Extract<WireUiRequest, { method: "select" | "confirm" | "input" | "editor" }>;
 
+export type WorkspaceChange = {
+  [K in "rspi-files" | "rspi-memory" | "rspi-settings"]: { customType: K; data: RspiEntryData[K] };
+}["rspi-files" | "rspi-memory" | "rspi-settings"];
+
 export type WsServerMessage =
-  | { type: "event"; seq: number; payload: JsonAgentSessionEvent }
+  | { type: "project_change"; change: WorkspaceChange }
+  | { type: "event"; seq: number; payload: JsonAgentSessionEvent; replayed?: boolean }
   /** 缓冲未命中时按条目 id 合并历史，再从 seq 接收实时事件。 */
   | { type: "history"; seq: number; entries: SessionEntry[]; leafId: string | null }
   | { type: "ui_request"; request: WireUiRequest }

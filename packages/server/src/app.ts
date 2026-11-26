@@ -24,7 +24,6 @@ export interface WebOptions extends Partial<SessionPoolOptions> {
   host?: string;
   port?: number;
   token?: string;
-  dataRoots?: readonly string[];
   webDist?: string;
 }
 
@@ -34,7 +33,7 @@ export function createApp(options: WebOptions = {}, shutdown?: AbortSignal) {
   const cliPath = resolve(options.cliPath ?? fileURLToPath(new URL("../../cli/dist/bin.js", import.meta.url)));
   const cwd = resolve(options.cwd ?? process.cwd());
   const dataRoots = options.dataRoots === undefined
-    ? loadConfig({ workspace: cwd, agentDir }).config.web.dataRoots.map(path => resolve(agentDir, path))
+    ? loadConfig({ workspace: cwd, agentDir }).config.web.dataRoots
     : options.dataRoots.map(path => resolve(cwd, path));
   const app = new Hono();
   app.use("*", accessPolicy(host, options.token ?? process.env.RSPI_WEB_TOKEN));
@@ -43,13 +42,13 @@ export function createApp(options: WebOptions = {}, shutdown?: AbortSignal) {
     console.error("RSPi Web 请求失败", error);
     return c.json({ error: "服务器内部错误" }, 500);
   });
-  const pool = new SessionPool({ ...options, agentDir, cliPath });
+  const pool = new SessionPool({ ...options, agentDir, cliPath, dataRoots });
   const catalog = new Catalog(agentDir);
   const getProject = (id: string) => catalog.project(id);
   app.route("/", wsRoutes(async id => catalog.openSession(await catalog.session(id, false), pool)));
   app.route("/", projectRoutes(catalog, pool));
-  app.route("/", settingsRoutes({ agentDir, cliPath, cwd, shutdown }));
-  app.route("/", fileRoutes(getProject, dataRoots));
+  app.route("/", settingsRoutes({ agentDir, cliPath, cwd, shutdown, notify: change => pool.notifyProjectChange(undefined, change) }));
+  app.route("/", fileRoutes(getProject, dataRoots, (id, change) => pool.notifyProjectChange(id, change)));
   app.route("/", ledgerRoutes(getProject, dataRoots, shutdown));
   app.get("/api/crs/:code", c => {
     const code = c.req.param("code");

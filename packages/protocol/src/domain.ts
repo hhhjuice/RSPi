@@ -35,14 +35,22 @@ export interface GeoAsset {
     width?: number;
     height?: number;
     pixelSize?: [number, number];
+    bbox?: [number, number, number, number];
+    fileSize?: number;
+    isCog?: boolean;
+    blockBytes?: number;
+    overviewLevels?: number[][];
     bboxWgs84?: [number, number, number, number];
     parentTransform?: { parentId: string; affine: number[] };
   };
   spectral?: {
     bandCount: number;
     dtype: string;
+    /** Whether TIFF ExtraSamples declares an alpha channel. Absent from older inspections. */
+    hasAlpha?: boolean;
     nodata?: number | null;
     validRatio?: number;
+    displayRanges?: Array<[number, number] | null>;
     bandSemantics?: string[];
   };
   producedBy?: { tool: string; toolCallId: string; stepId?: string; args?: unknown };
@@ -71,6 +79,7 @@ export interface PlanStep {
 }
 
 export interface Plan {
+  implicit?: boolean;
   taskId: string;
   goal: string;
   status: "draft" | "approved" | "running" | "done" | "failed" | "cancelled";

@@ -92,6 +92,7 @@ it("replays the ring or persisted entries, then delivers concurrent events in se
   await s.dispatch({ type: "prompt", text: "second" });
   const replay: WsServerMessage[] = [];
   const detach = await s.subscribe(first[1].seq, (m) => replay.push(m));
+  expect(replay.filter(m => m.type === "event").every(m => m.replayed)).toBe(true);
   expect(replay.filter(m => m.type === "event").map(m => m.seq)).toEqual([first[1].seq + 1, first[1].seq + 2]);
   detach();
   await s.dispatch({ type: "prompt", text: "third" });

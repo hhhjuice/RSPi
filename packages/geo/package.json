@@ -5,16 +5,24 @@
   "type": "module",
   "scripts": {
     "build": "tsup src/extension.ts src/view/index.ts src/crs/index.ts --format esm --target node24 --clean",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --root ../.. packages/geo/src",
+    "bench:raster": "node scripts/benchmark.mjs"
   },
   "dependencies": {
     "epsg-index": "2.0.0",
     "geotiff": "3.0.5",
     "pngjs": "7.0.0",
-    "proj4": "2.23.0"
+    "proj4": "2.23.0",
+    "@rspi/core": "workspace:*",
+    "@rspi/protocol": "workspace:*",
+    "@earendil-works/pi-coding-agent": "1.6.1",
+    "typebox": "1.3.27",
+    "@turf/turf": "7.3.0",
+    "jsts": "2.7.1"
   },
   "devDependencies": {
-    "@types/pngjs": "6.0.5"
+    "@types/pngjs": "6.0.5",
+    "@types/geojson": "7946.0.16"
   },
   "exports": {
     "./crs": {
@@ -24,6 +32,10 @@
     "./view": {
       "types": "./src/view/index.ts",
       "import": "./dist/view/index.js"
+    },
+    "./extension": {
+      "types": "./src/extension.ts",
+      "import": "./dist/extension.js"
     }
   }
 }

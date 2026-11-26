@@ -1,8 +1,8 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 
-const schemaVersion = 1;
+const schemaVersion = 2;
 const busyTimeoutMs = 5000;
 
 function readVersion(db: DatabaseSync): number {
@@ -35,7 +35,8 @@ function migrate(db: DatabaseSync): void {
   db.exec("BEGIN IMMEDIATE");
   try {
     // Another process may have migrated while this connection waited for the writer.
-    if (readVersion(db) === 0) {
+    const version = readVersion(db);
+    if (version === 0) {
       db.exec(`
         CREATE TABLE tasks (
           task_id TEXT PRIMARY KEY NOT NULL,
@@ -90,6 +91,15 @@ function migrate(db: DatabaseSync): void {
         if (!(error instanceof Error && error.message === "no such module: fts5")) throw error;
         db.exec("CREATE TABLE sessions_fts (session_id TEXT, entry_id TEXT, content TEXT)");
       }
+    }
+    if (version < 2) {
+      db.exec(`CREATE TABLE transfer_usage (
+        task_id TEXT NOT NULL REFERENCES tasks(task_id) ON DELETE CASCADE,
+        step_id TEXT NOT NULL,
+        bytes_up INTEGER NOT NULL DEFAULT 0,
+        bytes_down INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(task_id, step_id)
+      )`);
       db.exec(`PRAGMA user_version = ${schemaVersion}`);
     }
     db.exec("COMMIT");
@@ -101,14 +111,17 @@ function migrate(db: DatabaseSync): void {
 
 /** Open the project ledger. The caller owns the returned connection. */
 export function openDatabase(path: string, options: { readOnly?: boolean } = {}): DatabaseSync {
+  // Keep CLI commands and RPC diagnostics usable on a Node build without SQLite.
+  const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite") | undefined;
+  if (!sqlite) throw new Error("当前 Node.js 未启用 node:sqlite");
   const memory = path === ":memory:";
   if (!options.readOnly && !memory) mkdirSync(dirname(path), { recursive: true });
-  const db = new DatabaseSync(path, options);
+  const db = new sqlite.DatabaseSync(path, options);
   try {
     db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
     const version = readVersion(db);
     if (options.readOnly) {
-      if (version !== schemaVersion) throw new Error(`RSPi database version ${version} requires migration`);
+      if (version < 1) throw new Error(`RSPi database version ${version} requires migration`);
     } else {
       if (!memory) enableWal(db);
       if (version !== schemaVersion) migrate(db);

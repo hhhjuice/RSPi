@@ -14,6 +14,8 @@ import { useChatStore } from "@/stores/chat-store";
 import type { SendPromptInput } from "@/stores/session-store";
 import { useUiRequestStore } from "@/stores/ui-request-store";
 
+import { useWorkspaceStore } from "@/stores/workspace-store";
+
 export interface ComposerProps {
   isRunning: boolean;
   isDormant: boolean;
@@ -47,6 +49,14 @@ export function Composer({
     setDraft({ text: editorPrefill.text });
     consumeEditorPrefill();
   }, [editorPrefill, consumeEditorPrefill]);
+
+  const fileReference = useWorkspaceStore(s => s.fileReference);
+  useEffect(() => {
+    if (!fileReference) return;
+    const reference = JSON.stringify(fileReference.path);
+    setDraft(current => ({ text: current.text ? current.text.trimEnd() + " " + reference : reference }));
+    useWorkspaceStore.setState({ fileReference: null });
+  }, [fileReference]);
 
   const aboveWidgets = Object.entries(widgets).filter(
     ([, widget]) => widget.placement !== "belowEditor",

@@ -41,14 +41,14 @@ test("preserves SQLite's in-memory journal and initializes its schema", () => {
   }
 });
 
-test("opens a WAL ledger with the six tables and enforces one staging row per upload", () => {
+test("opens a WAL ledger with the ledger tables and enforces one staging row per upload", () => {
   const db = openDatabase(path);
   try {
     expect(db.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
     expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: 5000 });
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 1 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 2 });
     const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all();
-    for (const name of ["assets", "asset_files", "remote_refs", "tasks", "hash_cache", "sessions_fts"]) {
+    for (const name of ["assets", "asset_files", "remote_refs", "tasks", "hash_cache", "sessions_fts", "transfer_usage"]) {
       expect(tables).toContainEqual({ name });
     }
     db.exec("INSERT INTO assets(asset_id, kind) VALUES ('a1', 'raster')");
@@ -162,4 +162,19 @@ test("independent Node processes can initialize, reopen, and write the same ledg
   } finally {
     reader.close();
   }
+});
+
+test("v1 保持只读可查，首次写入时原子迁移并保留既有资产", () => {
+  const legacy = openDatabase(path);
+  legacy.exec("DROP TABLE transfer_usage; PRAGMA user_version=1; INSERT INTO assets(asset_id,kind) VALUES('old','raster')");
+  legacy.close();
+  const reader = openDatabase(path, { readOnly: true });
+  expect(reader.prepare("PRAGMA user_version").get()?.user_version).toBe(1);
+  expect(reader.prepare("SELECT asset_id FROM assets").get()?.asset_id).toBe("old");
+  reader.close();
+  const writer = openDatabase(path);
+  expect(writer.prepare("SELECT count(*) AS n FROM transfer_usage").get()?.n).toBe(0);
+  expect(writer.prepare("SELECT asset_id FROM assets").get()?.asset_id).toBe("old");
+  expect(writer.prepare("PRAGMA user_version").get()?.user_version).toBe(2);
+  writer.close();
 });

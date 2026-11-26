@@ -10,6 +10,8 @@
     "build": "pnpm -r run build",
     "typecheck": "tsc -p tsconfig.json && tsc -p packages/web/tsconfig.json",
     "test": "pnpm --filter @rspi/cli... run build && vitest run --passWithNoTests",
+    "dev:server": "pnpm --filter @rspi/cli... run build && pnpm --filter @rspi/server run dev",
+    "dev:web": "pnpm --filter @rspi/web run dev",
     "rspi": "node packages/cli/dist/bin.js"
   },
   "devDependencies": {

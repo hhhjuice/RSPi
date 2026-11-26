@@ -39,7 +39,7 @@ function readTransform(image: GeoTIFFImage) {
   return { x, y, dx, dy, crs: `EPSG:${code}`, frame: projected ? "projected" as const : "geographic" as const };
 }
 
-function reprojectBox(box: Box, source: string, target: string): Box {
+export function reprojectBox(box: Box, source: string, target: string): Box {
   if (source === target) return box;
   const transform = bboxTransform(source, target);
   const xs: number[] = [];

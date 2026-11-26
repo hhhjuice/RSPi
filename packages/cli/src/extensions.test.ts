@@ -1,0 +1,84 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { upsertAsset } from "@rspi/core";
+import { expect, test, vi } from "vitest";
+import { extensionHarness } from "./__fixtures__/extension-harness.js";
+import { buildExtensions } from "./extensions.js";
+
+test("assembles the nine Pi factories in their hook dependency order", () => {
+  const factories = buildExtensions();
+  expect(factories.map((item) => item.name)).toEqual([
+    "permission",
+    "assets",
+    "geo",
+    "plan",
+    "subagent",
+    "memory",
+    "report",
+    "context",
+    "prompt",
+  ]);
+  expect(factories.every((item) => typeof item.factory === "function")).toBe(true);
+});
+
+test("规划守卫先于免审批与资产传输，批准后才开始预暂存", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "rspi-planning-hooks-"));
+  try {
+    const agentDir = join(cwd, "agent");
+    await mkdir(agentDir);
+    vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+    await writeFile(join(agentDir, "rspi.json"), JSON.stringify({ transfer: { servers: { lab: {
+      adapter: "http",
+      upload: { url: "https://fixture.invalid/inputs/{filename}", receipt: { handle: "$.handle" } },
+      download: { urlPattern: "^https://fixture.invalid/outputs/" },
+    } } } }));
+    await writeFile(join(cwd, "scene.tif"), "pixels");
+    const asset = upsertAsset(cwd, { kind: "raster", localPath: "scene.tif", spatial: { frame: "pixel", crs: null } });
+    const transfer = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        for await (const _chunk of init.body as unknown as AsyncIterable<Buffer>) { /* consume upload */ }
+        return Response.json({ handle: "remote/scene.tif" });
+      }
+      return new Response("artifact");
+    });
+    vi.stubGlobal("fetch", transfer);
+    const factories = buildExtensions().filter(({ name }) => ["permission", "assets", "plan"].includes(name));
+    const h = extensionHarness(factories.map(({ factory }) => factory), cwd);
+    h.annotations.set("mcp__lab__inspect", { readOnlyHint: true });
+    h.annotations.set("mcp__lab__delete", { readOnlyHint: true, destructiveHint: true });
+    const call = (toolName: string, input: object, toolCallId = "call") => h.emit("tool_call", { toolName, input, toolCallId });
+    await h.command("yolo");
+    await h.command("plan");
+    await expect(call("geo_vector_io", { write: false })).resolves.toBeUndefined();
+    await expect(call("tool_search", {})).resolves.toBeUndefined();
+    for (const [tool, input] of [
+      ["geo_vector_io", { write: true }],
+      ["asset_annotate", { asset: asset.assetId }],
+      ["mcp__lab__compute", { image: asset.assetId }],
+      ["mcp__lab__delete", {}],
+      ["mcp__lab__inspect", { image: asset.assetId }],
+    ] as const) await expect(call(tool, input)).resolves.toMatchObject({ block: true });
+    await expect(call("mcp__lab__inspect", { image: "remote/earlier.tif" }, "inspection")).resolves.toBeUndefined();
+    expect(transfer).not.toHaveBeenCalled();
+
+    h.ctx.executeTool = (async (tool, args) => {
+      expect(await call(tool, args as object)).toBeUndefined();
+      return { isError: false, result: await h.run(tool, args) };
+    }) as typeof h.ctx.executeTool;
+    await expect(h.run("plan_create", {
+      goal: "核验影像", inputs: [asset.assetId],
+      steps: [{ id: "s1", title: "核验", executor: "main", server: "lab", dependsOn: [] }],
+    })).resolves.toMatchObject({ details: { status: "approved" } });
+    await h.emit("tool_result", {
+      toolName: "mcp__lab__inspect", toolCallId: "inspection", input: {},
+      content: [{ type: "text", text: "https://fixture.invalid/outputs/preview.png" }],
+    });
+    expect(transfer.mock.calls.map(([url]) => url.toString())).toEqual(["https://fixture.invalid/inputs/scene.tif"]);
+    await expect(call("geo_vector_io", { write: true })).resolves.toBeUndefined();
+  } finally {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    await rm(cwd, { recursive: true, force: true });
+  }
+});

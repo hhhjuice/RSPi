@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { getAgentDir, getProjectPaths } from "./paths.js";
@@ -100,6 +100,10 @@ export function loadConfig({ workspace, trusted, agentDir = getAgentDir() }: Con
       if (!isObject(data)) throw new Error("配置文件必须包含 JSON 对象");
       const candidate = merge(config, data);
       if (Value.Check(RspiConfigSchema, candidate)) {
+        if (isObject(data.web) && Object.hasOwn(data.web, "dataRoots")) {
+          const base = path === files[0] ? agentDir : workspace;
+          candidate.web.dataRoots = candidate.web.dataRoots.map(root => resolve(base, root));
+        }
         config = candidate;
       } else {
         for (const error of Value.Errors(RspiConfigSchema, candidate)) {
@@ -109,6 +113,19 @@ export function loadConfig({ workspace, trusted, agentDir = getAgentDir() }: Con
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       errors.push(`${path} · ${String(error)}`);
+    }
+  }
+  const runtimeRoots = process.env.RSPI_WEB_DATA_ROOTS;
+  if (runtimeRoots !== undefined) {
+    try {
+      const roots: unknown = JSON.parse(runtimeRoots);
+      if (!Array.isArray(roots) || !roots.every(root => typeof root === "string" && isAbsolute(root))) {
+        throw new Error("数据根目录必须为绝对路径");
+      }
+      config.web.dataRoots = roots;
+    } catch {
+      errors.push("RSPI_WEB_DATA_ROOTS 格式错误");
+      config.web.dataRoots = [];
     }
   }
   return { config, errors };

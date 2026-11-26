@@ -22,5 +22,6 @@ if (args[0] === "init") {
   }
 } else {
   const { main } = await import("@earendil-works/pi-coding-agent");
-  await main(args);
+  const { buildExtensions } = await import("./extensions.js");
+  await main(args, { extensionFactories: buildExtensions() });
 }

@@ -366,7 +366,7 @@ a4 vector  outputs/t1/artifacts/flood.geojson  EPSG:4326  (by mcp__ers__prithvi_
    - 字符串解析后是存在的本地文件（realpath 位于工作区或配置的数据根目录内）→ 暂存，并就地替换为远程句柄（等类型替换；Pi 不会再次校验）；
    - 字段名匹配 `output*` / `out_*` / `dest*`（可配置）→ 跳过；
    - **不再使用正则猜测“这是不是远程路径”**。
-3. **下载**：`tool_result` 钩子通过适配器的 `matchDownloadable()` 识别结果中的 resource_link 或 URL。下载到 `outputs/<task-id>/artifacts/`（支持 Range 断点续传，按 sha256 在 `.pi/rspi/assets/` 去重），然后登记资产，并在结果中追加 `→ a7 outputs/.../x.tif`。远程句柄同时写入 `remoteRefs`，下一个工具可以直接复用，不必重新上传。
+3. **下载**：`tool_result` 钩子通过适配器的 `matchDownloadable()` 识别结果中的 resource_link 或 URL。下载到 `outputs/<task-id>/artifacts/`，按 sha256 在 `.pi/rspi/assets/` 去重。断点续传用强 ETag 和 `If-Range` 核对远端版本，无法核对时重新下载。登记资产后在结果中追加 `→ a7 outputs/.../x.tif`，并将远程句柄写入 `remoteRefs` 供后续工具复用。
 
 #### 3.5 TransferAdapter 接口
 
@@ -439,7 +439,7 @@ interface XferCtx { signal: AbortSignal; onProgress(bytes: number, total: number
 | `geo_index` | NDVI/NDWI/MNDWI/NDBI/EVI/SAVI，统计结果 + 阈值面积 | **只处理窗口或下采样后不超过约 16MP 的数据**；超出时提示改用远程 MCP 或 ComputeBackend。输出小尺寸 GeoTIFF，标记为中间结果 |
 | `geo_coords` | 坐标系转换；像素 ↔ 地图坐标；**视图像素 ↔ 原图像素 ↔ 地图坐标**（通过 `viewId`） | — |
 | `geo_vector_measure` | 面积、长度、质心、外包框 | 必须声明坐标框架（见下） |
-| `geo_vector_relate` | 相交、包含、在内、距离、缓冲区 | 同上 |
+| `geo_vector_relate` | 相交、包含、在内、距离、缓冲区 | 不同文件各自声明坐标框架。第二输入可从账本读取或用 `otherFrame` 与 `otherCrs` 指定 |
 | `geo_vector_io` | GeoJSON 读取、过滤、属性汇总、写出 | — |
 
 **CRS 守卫**（所有矢量工具）：
@@ -535,9 +535,9 @@ interface Plan {
 | 工具/命令 | 说明 |
 |---|---|
 | `plan_create` | 校验 `inputs` 中的资产都已勘查过；没勘查过的会被拒绝，并提示先执行阶段 0。复杂任务通过 `ctx.ui.select` 请用户选择“执行 / 修改 / 取消”；无界面时按配置决定 |
-| `plan_update` | 更新步骤状态和结果，或增删步骤；每次修订都写入 `revisions` |
+| `plan_update` | 更新步骤状态和结果，或在运行步骤结束后修订结构。修订会重置变更步骤及其下游进度，并写入 `revisions` |
 | `plan_ready` | 返回依赖已满足的步骤，供模型决定并行派遣 |
-| `/plan` | 只读规划模式：禁用 edit/write，bash 只允许白名单内的只读命令 |
+| `/plan` | 只读规划模式允许勘查、预览、工具发现和明确声明只读的 MCP 查询。暂停自动传输和修改操作，bash 仅允许白名单内的只读命令 |
 | `/todos` | 查看进度 |
 
 - **预暂存**：计划获批后，对每个带 `server` 的步骤，把其 `inputs` 暂存到对应服务器。大文件确认在这一步、由父会话的界面一次性完成。
@@ -654,7 +654,7 @@ maxTurns: 30
 
 - **任务目录管理**：提供 `getTaskDir()`。
 - **`manifest.json`**：在任务结束（或执行 `/export`）时**从账本导出**本任务的资产，包括 `crs`、`bboxWgs84`、`dataRole`、`producedBy`、`remoteRefs`、`sha256`，以及任务级指标（总耗时、模型、token、上传/下载字节数）。
-- **`report_write`**：模型提供结构化结论（每条带证据状态和证据 assetId），工具生成 `report.md`，内容包括嵌入的视图、结论表、方法与工具链、核验情况和局限说明。
+- **`report_write`**：模型提供结构化结论（每条带证据状态和证据 assetId），工具生成 `report.md`，内容包括嵌入的视图、结论表、方法与工具链、核验情况和局限说明。新用户回合会为独立报告创建隐式任务。修订此前完成的报告时传入 `taskId`。
 - **Web**：任务完成时追加 `rspi-report` 条目（报告路径和摘要），前端报告面板渲染 `report.md`，并提供产物下载。
 
 ### M14 · Web 后端（`packages/server`）
@@ -872,6 +872,11 @@ sequenceDiagram
 - 已核实 Pi 1.6.1 行为：`session_start` 钩子返回后 RPC 才绑定 stdin 接收对话回复，后端已在启动握手中处理该场景。
 
 ---
+
+**阶段 3 实现（遥感工具与工作面板）**
+
+- CLI 通过 Pi 的内联工厂按 §8 的顺序装配九个扩展。父会话维护计划和清单，派遣的角色共享 WAL 账本，在各自步骤目录写入产物。初次概览产生的隐式任务可直接转为获批计划。
+- Web 面板从 REST 读取项目账本，通过会话条目、工具进度和项目变更通知增量更新。地图支持 GeoTIFF Range 直读、按需概览和窗口 PNG、GeoJSON、图层控制及从聊天视图定位。两种运行方式和实测结果见[阶段 3 验证记录](./stage3/verification.md)。
 
 ## 11. 演进路线（v1 不做，但已预留接口）
 

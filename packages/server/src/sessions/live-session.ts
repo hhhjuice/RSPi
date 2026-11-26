@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
-import type { WsClientMessage, WsServerMessage, SessionState } from "@rspi/protocol";
+import type { WsClientMessage, WsServerMessage, SessionState, WorkspaceChange } from "@rspi/protocol";
 import type { SessionEntry, RpcSessionState, JsonAgentSessionEvent, RpcExtensionUIRequest, RpcExtensionUIResponse } from "@earendil-works/pi-coding-agent";
 import { HTTPException } from "hono/http-exception";
 import { dialogFinished, dialogOpening } from "./dialog-lifecycle.js";
@@ -78,7 +78,7 @@ export class LiveSession {
     this.rpc = new SessionRpc({
       cliPath: options.cliPath, cwd: target.rootPath,
       args: ["--extension", dialogExtension, "--session", target.sessionFile],
-      env: { PI_CODING_AGENT_DIR: options.agentDir },
+      env: { PI_CODING_AGENT_DIR: options.agentDir, RSPI_WEB_DATA_ROOTS: JSON.stringify(options.dataRoots) },
     }, (event) => this.ingest(event), exited);
   }
 
@@ -112,6 +112,10 @@ export class LiveSession {
     this.ready = true;
     this.touch();
     void this.refreshMetrics(state);
+  }
+
+  notifyProjectChange(change: WorkspaceChange) {
+    this.publish({type: "project_change", change});
   }
 
   private publish(message: WsServerMessage) {
@@ -161,7 +165,7 @@ export class LiveSession {
     const data = entry.data;
     if (!data || typeof data !== "object" || !("taskId" in data) || typeof data.taskId !== "string" || !("status" in data)) return;
     if (data.status === "running") this.activeTasks.add(data.taskId);
-    else if (data.status === "done" || data.status === "failed" || data.status === "cancelled") this.activeTasks.delete(data.taskId);
+    else if (["done","failed","cancelled","approved","draft"].includes(String(data.status))) this.activeTasks.delete(data.taskId);
     this.setRunning(this.agentRunning);
   }
 
@@ -313,9 +317,11 @@ export class LiveSession {
         lastDelivered = tail.length ? tail[0].seq - 1 : watermark;
         skippedThrough = lastDelivered;
         if (active) send({ type: "history", seq: lastDelivered, ...history });
-        for (const event of tail) replayEvent(event);
+        for (const event of tail) replayEvent({ ...event, replayed: true });
       } else {
-        for (const event of snapshot) if (active && (lastSeq === undefined || event.seq > lastSeq)) send(event);
+        for (const event of snapshot) if (active && (lastSeq === undefined || event.seq > lastSeq)) {
+          send({ ...event, replayed: true });
+        }
       }
       // 挂起集合和状态在回放完成时取快照，避免重发补历史期间已经答复的对话。
       for (const message of backlog) {

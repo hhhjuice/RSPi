@@ -22,6 +22,17 @@ function app() {
   return fileRoutes(async () => ({ id: "p", name: "project", rootPath: root }), [data]);
 }
 
+it("notifies the project after successful uploads and memory edits", async () => {
+  const changed = vi.fn();
+  const routes = fileRoutes(async () => ({id:"p",name:"project",rootPath:root}), [], changed);
+  const form = new FormData();
+  form.append("file", new File(["pixels"], "scene.tif"));
+  expect((await routes.request("/api/projects/p/uploads", {method:"POST",body:form})).status).toBe(201);
+  expect(changed).toHaveBeenCalledWith("p", {customType:"rspi-files",data:{paths:["inputs/scene.tif"]}});
+  expect((await routes.request("/api/projects/p/memory/project.md",{method:"PUT",body:JSON.stringify({content:"标定完成"})})).status).toBe(200);
+  expect(changed).toHaveBeenCalledWith("p",{customType:"rspi-memory",data:{path:"project.md"}});
+});
+
 it("resolves configured roots and rejects traversal and external symlinks before serving bytes", async () => {
   await writeFile(join(data, "外 %23.tif"), "external-data");
   await writeFile(join(outside, "x"), "private");

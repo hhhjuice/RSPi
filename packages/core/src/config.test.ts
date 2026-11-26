@@ -80,6 +80,20 @@ it("applies a valid project layer after an invalid global layer", () => {
   expect(errors.join(" ")).toContain(join(agentDir, "rspi.json"));
 });
 
+it("resolves each data root against its owning configuration and honors the Web host boundary", () => {
+  writeFileSync(join(agentDir,"rspi.json"),JSON.stringify({web:{dataRoots:["imagery"]}}));
+  writeFileSync(join(workspace,".pi/rspi.json"),JSON.stringify({web:{dataRoots:["local-data"]}}));
+  expect(loadConfig({workspace,agentDir}).config.web.dataRoots).toEqual([join(agentDir,"imagery")]);
+  expect(loadConfig({workspace,agentDir,trusted:true}).config.web.dataRoots).toEqual([join(workspace,"local-data")]);
+  const previous = process.env.RSPI_WEB_DATA_ROOTS;
+  try {
+    process.env.RSPI_WEB_DATA_ROOTS=JSON.stringify([join(agentDir,"from-command")]);
+    expect(loadConfig({workspace,agentDir,trusted:true}).config.web.dataRoots).toEqual([join(agentDir,"from-command")]);
+  } finally {
+    if (previous === undefined) delete process.env.RSPI_WEB_DATA_ROOTS; else process.env.RSPI_WEB_DATA_ROOTS=previous;
+  }
+});
+
 it("reports both layers if neither can be applied", () => {
   writeFileSync(join(agentDir, "rspi.json"), "{");
   writeFileSync(join(workspace, ".pi/rspi.json"), "[]");

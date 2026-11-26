@@ -1,3 +1,4 @@
+import type { GeoAsset } from "@rspi/protocol";
 import { create } from "zustand";
 
 export type BasemapKind = "none" | "osm" | "tianditu";
@@ -10,11 +11,15 @@ export interface MapLayerItem {
   visible: boolean;
   opacity: number;
   order: number;
-  viewMetadata?: unknown;
+  asset?: GeoAsset;
+  viewMetadata?: MapViewDetails;
 }
 
 export interface MapStoreState {
   layers: MapLayerItem[];
+  focusedLayerId?: string;
+  focusRevision: number;
+  focusLayer(id: string): void;
   basemap: BasemapKind;
   focusBboxWgs84: [number, number, number, number] | null;
   upsertLayer(layer: MapLayerItem): void;
@@ -37,6 +42,11 @@ export const useMapStore = create<MapStoreState>((set) => ({
   basemap: "none",
   focusBboxWgs84: null,
 
+  focusRevision: 0,
+  focusLayer(id) {
+    set((state) => ({ focusedLayerId: id, focusRevision: state.focusRevision + 1 }));
+  },
+
   upsertLayer(layer) {
     set((state) => {
       const normalized = { ...layer, opacity: clampOpacity(layer.opacity) };
@@ -56,18 +66,14 @@ export const useMapStore = create<MapStoreState>((set) => ({
 
   toggleLayer(id) {
     set((state) => ({
-      layers: state.layers.map((item) =>
-        item.id === id ? { ...item, visible: !item.visible } : item,
-      ),
+      layers: state.layers.map((item) => (item.id === id ? { ...item, visible: !item.visible } : item)),
     }));
   },
 
   setOpacity(id, opacity) {
     const clamped = clampOpacity(opacity);
     set((state) => ({
-      layers: state.layers.map((item) =>
-        item.id === id ? { ...item, opacity: clamped } : item,
-      ),
+      layers: state.layers.map((item) => (item.id === id ? { ...item, opacity: clamped } : item)),
     }));
   },
 
@@ -100,8 +106,77 @@ export const useMapStore = create<MapStoreState>((set) => ({
   reset() {
     set({
       layers: [],
+      focusedLayerId: undefined,
+      focusRevision: 0,
       basemap: "none",
       focusBboxWgs84: null,
     });
   },
 }));
+
+export type Bounds = [number, number, number, number];
+export interface MapViewDetails {
+  viewId: string;
+  assetId: string;
+  parentAssetId: string;
+  path: string;
+  width: number;
+  height: number;
+  bbox: Bounds;
+  pixelWindow: Bounds;
+  crs: string | null;
+  frame: "pixel" | "projected" | "geographic";
+}
+
+export function validBounds(value: unknown): value is Bounds {
+  return Array.isArray(value) && value.length === 4 && value.every(Number.isFinite);
+}
+
+export function openMapView(details: unknown): boolean {
+  if (!details || typeof details !== "object") return false;
+  const view = details as MapViewDetails;
+  if (
+    ![view.viewId, view.assetId, view.parentAssetId, view.path].every(
+      (key) => typeof key === "string" && key.length > 0,
+    ) ||
+    !validBounds(view.bbox) ||
+    !validBounds(view.pixelWindow) ||
+    !view.width ||
+    !view.height ||
+    !["pixel", "geographic", "projected"].includes(view.frame) ||
+    !(view.crs === null || /^EPSG:\d+$/.test(view.crs))
+  )
+    return false;
+  const state = useMapStore.getState();
+  const id = view.assetId;
+  state.upsertLayer({
+    id,
+    assetId: id,
+    name: view.path.split("/").at(-1)!,
+    kind: "view",
+    viewMetadata: view,
+    visible: true,
+    opacity: 1,
+    order: state.layers.find((layer) => layer.id === id)?.order ?? state.layers.length,
+  });
+  state.focusLayer(id);
+  return true;
+}
+
+export function openMapAsset(asset: GeoAsset): boolean {
+  if (!asset.localPath || !["raster", "vector", "image"].includes(asset.kind)) return false;
+  const state = useMapStore.getState();
+  const id = asset.assetId;
+  state.upsertLayer({
+    id,
+    assetId: id,
+    asset,
+    name: asset.localPath.split("/").at(-1)!,
+    kind: asset.kind === "image" ? "view" : asset.kind === "vector" ? "vector" : "raster",
+    visible: true,
+    opacity: 1,
+    order: state.layers.find((layer) => layer.id === id)?.order ?? state.layers.length,
+  });
+  state.focusLayer(id);
+  return true;
+}

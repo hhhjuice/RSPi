@@ -10,6 +10,7 @@
     }
   },
   "scripts": {
+    "dev": "tsup src/app.ts src/views/worker.ts src/sessions/dialog-lifecycle.ts --format esm --target node24 --watch src --onSuccess \"node ../cli/dist/bin.js web --no-open\"",
     "build": "tsup src/app.ts src/views/worker.ts src/sessions/dialog-lifecycle.ts --format esm --target node24 --clean",
     "test": "pnpm --filter @rspi/server... run build && vitest run --passWithNoTests"
   },

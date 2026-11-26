@@ -1,3 +1,4 @@
+import type { WorkspaceChange } from "@rspi/protocol";
 import { HTTPException } from "hono/http-exception";
 import { LiveSession } from "./live-session.js";
 import { rpcError } from "./rpc.js";
@@ -16,6 +17,7 @@ export interface SessionPoolOptions {
   agentDir: string;
   maxSessions?: number;
   idleTtlMs?: number;
+  dataRoots?: readonly string[];
   bufferSize?: number;
 }
 
@@ -38,6 +40,7 @@ export class SessionPool {
       ...options,
       maxSessions: options.maxSessions ?? 4,
       idleTtlMs: options.idleTtlMs ?? 30 * 60_000,
+      dataRoots: options.dataRoots ?? [],
       bufferSize: options.bufferSize ?? 1024,
     };
     for (const key of ["maxSessions", "idleTtlMs", "bufferSize"] as const) {
@@ -57,6 +60,12 @@ export class SessionPool {
   peek(id: string, target?: SessionTarget): LiveSession | undefined {
     const live = this.slot(id, target)?.live;
     return live?.isReady ? live : undefined;
+  }
+
+  notifyProjectChange(projectId: string | undefined, change: WorkspaceChange) {
+    for (const {target, live} of this.slots.values()) {
+      if (projectId === undefined || target.projectId === projectId) live.notifyProjectChange(change);
+    }
   }
 
   async closeProject(rootPath: string, projectId?: string) {

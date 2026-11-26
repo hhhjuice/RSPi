@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
-import { copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { copyFile, lstat, mkdir, open, readFile, readdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 
 async function keepExisting(create: Promise<void>): Promise<void> {
   try {
@@ -21,7 +21,21 @@ export async function runInit(agentDir: string, templates = import.meta.dirname)
     if (agent.endsWith(".md")) files.push(join("agents", agent));
   }
   for (const file of files) {
-    await keepExisting(copyFile(join(templates, file), join(agentDir, file), constants.COPYFILE_EXCL));
+    const source = join(templates, file),
+      destination = join(agentDir, file);
+    await keepExisting(copyFile(source, destination, constants.COPYFILE_EXCL));
+    // Stage 1 shipped zero-byte role and prompt templates. Keep every customized file.
+    if (file === "APPEND_SYSTEM.md" || dirname(file) === "agents") {
+      const existing = await lstat(destination);
+      if (!existing.isFile() || existing.size !== 0) continue;
+      const handle = await open(destination, constants.O_WRONLY | constants.O_NOFOLLOW);
+      try {
+        const stat = await handle.stat();
+        if (stat.isFile() && stat.size === 0) await handle.writeFile(await readFile(source));
+      } finally {
+        await handle.close();
+      }
+    }
   }
   for (const file of ["AGENTS.md", "memory/user.md", "memory/lessons.md"]) {
     await keepExisting(writeFile(join(agentDir, file), "", { flag: "wx" }));

@@ -222,6 +222,7 @@ function applyToolResultMessage(
   const resultPayload = {
     content: Array.isArray(message.content) ? message.content : [],
     ...(message.details !== undefined ? { details: message.details } : {}),
+    ...(message.structuredContent !== undefined ? { structuredContent: message.structuredContent } : {}),
   };
   return {
     ...toolCalls,

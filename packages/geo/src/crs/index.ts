@@ -59,6 +59,7 @@ export function bboxTransform(source: string, target: string): (point: number[])
   try {
     registerEpsg(source);
     registerEpsg(target);
+    if (source === target) return point => [...point];
     transform = proj4(source, target);
   } catch (cause) {
     throw failure(cause);

@@ -1,6 +1,8 @@
 import type { ComponentType } from "react";
 import { DefaultToolCard, type ToolCardProps } from "./default-tool-card";
 
+import { DispatchCard, InspectCard, McpCard, PlanCard, StageCard, ViewCard } from "./domain-tool-cards";
+
 export type { ToolCardProps };
 
 export type ToolCardMatcher = string | RegExp | ((toolName: string) => boolean);
@@ -10,7 +12,14 @@ interface RegistryEntry {
   renderer: ComponentType<ToolCardProps>;
 }
 
-const entries: RegistryEntry[] = [];
+const entries: RegistryEntry[] = [
+  { matcher: "geo_view", renderer: ViewCard },
+  { matcher: "geo_inspect", renderer: InspectCard },
+  { matcher: "dispatch", renderer: DispatchCard },
+  { matcher: /^plan_/, renderer: PlanCard },
+  { matcher: "asset_stage", renderer: StageCard },
+  { matcher: /^mcp__/, renderer: McpCard },
+];
 
 function matches(matcher: ToolCardMatcher, toolName: string): boolean {
   if (typeof matcher === "string") return matcher === toolName;

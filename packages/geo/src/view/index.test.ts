@@ -5,6 +5,7 @@ import { writeArrayBuffer, type GeotiffWriterMetadata } from "geotiff";
 import { PNG } from "pngjs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { renderRasterView } from "./index.js";
+import { inspectRaster } from "../raster.js";
 
 let dir: string;
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), "rspi-raster-")); });
@@ -196,14 +197,31 @@ it("preserves dark RGB colors, zero-valued channels and all-channel nodata", asy
   expect(Array.from(PNG.sync.read(png).data)).toEqual([0, 0, 0, 0, 0, 35, 12, 255, 255, 0, 0, 255]);
 });
 
-it("retains the alpha channel of an unassociated RGBA image", async () => {
+it.each([
+  { extra: 2, sample: [0, 25, 40, 64], expected: [0, 25, 40, 64] },
+  { extra: 1, sample: [0, 25, 40, 64], expected: [0, 100, 159, 64] },
+])("retains TIFF ExtraSamples=$extra through inspection and preview", async ({ extra, sample, expected }) => {
   const path = join(dir, "rgba.tif");
-  const values = new Uint8Array([0, 25, 40, 64, 255, 35, 20, 255]);
+  const values = new Uint8Array([...sample, 255, 35, 20, 255]);
   await writeFile(path, new Uint8Array(writeArrayBuffer(values, {
-    width: 2, height: 1, PhotometricInterpretation: 2, ExtraSamples: [2],
+    width: 2, height: 1, PhotometricInterpretation: 2, ExtraSamples: [extra],
+  })));
+  expect((await inspectRaster(path)).spectral.hasAlpha).toBe(true);
+  const { png } = await renderRasterView(path, { mode: "overview" });
+  expect(Array.from(PNG.sync.read(png).data)).toEqual([...expected, 255, 35, 20, 255]);
+});
+
+it.each([
+  { samples: 2, photometric: 1, values: [120, 32768, 240, 65535] },
+  { samples: 4, photometric: 2, values: [30, 50, 70, 32768, 80, 90, 100, 65535] },
+])("keeps 16-bit alpha coverage for $samples samples", async ({ values, photometric }) => {
+  const path = join(dir, "coverage.tif");
+  await writeFile(path, new Uint8Array(writeArrayBuffer(new Uint16Array(values), {
+    width: 2, height: 1, PhotometricInterpretation: photometric, ExtraSamples: [2],
   })));
   const { png } = await renderRasterView(path, { mode: "overview" });
-  expect(Array.from(PNG.sync.read(png).data)).toEqual(Array.from(values));
+  const pixels = PNG.sync.read(png).data;
+  expect([pixels[3], pixels[7]]).toEqual([128, 255]);
 });
 
 it.each([

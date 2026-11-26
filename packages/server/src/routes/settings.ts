@@ -6,7 +6,9 @@ import { HTTPException } from "hono/http-exception";
 import { Value } from "typebox/value";
 import { jsonObject, updateJson } from "./json-store.js";
 
+import type { WorkspaceChange } from "@rspi/protocol";
 interface SettingsOptions {
+  notify?: (change: WorkspaceChange) => void;
   agentDir: string;
   cliPath: string;
   cwd: string;
@@ -79,6 +81,7 @@ export function settingsRoutes(options: SettingsOptions): Hono {
     if (settings.drainErrors().some(error => error.scope === "global")) {
       throw new HTTPException(500, { message: "写入全局模型设置失败" });
     }
+    options.notify?.({customType:"rspi-settings",data:{section:"models"}});
     return c.json({ provider, modelId });
   });
 
@@ -96,6 +99,7 @@ export function settingsRoutes(options: SettingsOptions): Hono {
       if (!object(server)) throw new HTTPException(409, { message: "MCP 服务配置无效" });
       return { ...current, mcpServers: { ...servers, [name]: { ...server, enabled } } };
     });
+    options.notify?.({customType:"rspi-settings",data:{section:"mcp"}});
     return c.json({ name, enabled });
   });
 
@@ -112,6 +116,7 @@ export function settingsRoutes(options: SettingsOptions): Hono {
       if (!object(current)) throw new HTTPException(409, { message: "全局配置必须是 JSON 对象" });
       return { ...current, permissions };
     });
+    options.notify?.({customType:"rspi-settings",data:{section:"permissions"}});
     return c.json(permissions);
   });
   return app;

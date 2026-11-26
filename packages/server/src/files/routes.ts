@@ -4,7 +4,7 @@ import { Readable } from "node:stream";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { getMimeType } from "hono/utils/mime";
-import type { Project } from "@rspi/protocol";
+import type { Project, WorkspaceChange } from "@rspi/protocol";
 import { jsonObject } from "../routes/json-store.js";
 import { readProjectMemory, writeProjectMemory } from "./memory.js";
 import { fileError, openAllowedFile, resolveAllowedFile } from "./paths.js";
@@ -37,7 +37,10 @@ function responseHeaders(path: string, download: boolean) {
   return headers;
 }
 
-export function fileRoutes(getProject: (id: string) => Promise<Project>, dataRoots: readonly string[]): Hono {
+export function fileRoutes(
+  getProject: (id: string) => Promise<Project>, dataRoots: readonly string[],
+  notify?: (projectId: string, change: WorkspaceChange) => void,
+): Hono {
   const app = new Hono();
   app.get("/api/files/:pid/*", async (c) => {
     const project = await getProject(c.req.param("pid"));
@@ -77,6 +80,7 @@ export function fileRoutes(getProject: (id: string) => Promise<Project>, dataRoo
   app.post("/api/projects/:pid/uploads", async (c) => {
     const project = await getProject(c.req.param("pid"));
     const path = await uploadFile(c.req.raw, project.rootPath);
+    notify?.(project.id, { customType: "rspi-files", data: { paths: [path] } });
     return c.json({ path }, 201);
   });
   app.get("/api/projects/:pid/tree", async (c) => {
@@ -102,6 +106,7 @@ export function fileRoutes(getProject: (id: string) => Promise<Project>, dataRoo
     const { content } = await jsonObject(c);
     if (typeof content !== "string") throw new HTTPException(400, { message: "记忆内容必须是字符串" });
     await writeProjectMemory(rootPath, file, content);
+    notify?.(c.req.param("pid"), { customType: "rspi-memory", data: { path: file } });
     return c.json({ file, content });
   });
   return app;

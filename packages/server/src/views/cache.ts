@@ -133,7 +133,7 @@ export async function cachedView(project: Project, asset: GeoAsset, options: Vie
     const stamp = [info.size, info.mtimeNs, info.ctimeNs].join("/");
     const hash = asset.compositeHash ?? await fileDigest(handle, info.size, [info.dev, info.ino, stamp].join("/"), shutdown);
     const dir = await ensureProjectDirectory(project.rootPath, cachePath);
-    const key = createHash("sha256").update(JSON.stringify([2, hash, stamp, options])).digest("hex");
+    const key = createHash("sha256").update(JSON.stringify([3, hash, stamp, options])).digest("hex");
     const path = join(dir, key);
     let pending = inFlight.get(path);
     if (!pending) {

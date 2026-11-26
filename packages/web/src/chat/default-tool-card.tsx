@@ -5,7 +5,7 @@ import {
   Loader2,
   Wrench,
 } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import {
   Collapsible,
@@ -110,19 +110,14 @@ function StatusIndicator({ status }: { status: ToolCallState["status"] }) {
   }
 }
 
-export function DefaultToolCard({ toolCall }: ToolCardProps) {
-  const [open, setOpen] = useState(false);
+export function DefaultToolCard({ toolCall, preview }: ToolCardProps & { preview?: ReactNode }) {
+  const [open, setOpen] = useState<boolean | null>(null);
+  const expanded = open ?? Boolean(preview);
   const summary = summarizeArgs(toolCall);
-  const partialParts = extractResultParts(toolCall.partialResult);
-  const finalParts = extractResultParts(toolCall.result);
-  const formattedArgs =
-    Object.keys(toolCall.args).length > 0
-      ? JSON.stringify(toolCall.args, null, 2)
-      : toolCall.argsText || "{}";
 
   return (
     <Collapsible
-      open={open}
+      open={expanded}
       onOpenChange={setOpen}
       className={cn(
         "rounded-md border bg-surface-subtle text-xs transition-colors",
@@ -137,7 +132,7 @@ export function DefaultToolCard({ toolCall }: ToolCardProps) {
           <ChevronRight
             className={cn(
               "h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform",
-              open && "rotate-90",
+              expanded && "rotate-90",
             )}
           />
           <Wrench className="h-3.5 w-3.5 shrink-0 text-primary" />
@@ -161,58 +156,72 @@ export function DefaultToolCard({ toolCall }: ToolCardProps) {
       </CollapsibleTrigger>
 
       <CollapsibleContent className="border-t border-border px-3 py-2.5 space-y-2.5 bg-surface">
-        <div>
-          <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-            调用参数
-          </div>
-          <pre className="max-h-48 overflow-auto rounded bg-slate-950/95 p-2 font-mono text-[11px] leading-relaxed text-slate-100">
-            {formattedArgs}
-          </pre>
-        </div>
-
-        {(partialParts.texts.length > 0 || partialParts.rawJson) && toolCall.status === "running" && (
-          <div>
-            <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-amber-700">
-              实时输出
-            </div>
-            <pre className="max-h-40 overflow-auto rounded border border-amber-200 bg-amber-50/60 p-2 font-mono text-[11px] leading-relaxed text-slate-800 whitespace-pre-wrap">
-              {partialParts.texts.join("\n") || partialParts.rawJson}
-            </pre>
-          </div>
-        )}
-
-        {(finalParts.texts.length > 0 || finalParts.images.length > 0 || finalParts.rawJson) && (
-          <div>
-            <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-              {toolCall.status === "error" ? "错误输出" : "执行结果"}
-            </div>
-            {(finalParts.texts.length > 0 || finalParts.rawJson) && (
-              <pre
-                className={cn(
-                  "max-h-60 overflow-auto rounded border p-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words",
-                  toolCall.status === "error"
-                    ? "border-red-200 bg-red-50/60 text-red-900"
-                    : "border-border bg-surface-subtle text-slate-800",
-                )}
-              >
-                {finalParts.texts.join("\n") || finalParts.rawJson}
-              </pre>
-            )}
-            {finalParts.images.length > 0 && (
-              <div className="mt-2 flex flex-wrap gap-2">
-                {finalParts.images.map((img, index) => (
-                  <img
-                    key={`${toolCall.id}-img-${index}`}
-                    src={`data:${img.mimeType};base64,${img.data}`}
-                    alt={`${toolCall.name} 输出图像 ${index + 1}`}
-                    className="max-h-48 rounded border border-border object-contain"
-                  />
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+        {preview}
+        {(!preview || toolCall.status === "error") && <ToolOutput toolCall={toolCall} />}
       </CollapsibleContent>
     </Collapsible>
   );
+}
+
+function ToolOutput({ toolCall }: ToolCardProps) {
+  const partialParts = extractResultParts(toolCall.partialResult);
+  const finalParts = extractResultParts(toolCall.result);
+  const formattedArgs =
+    Object.keys(toolCall.args).length > 0
+      ? JSON.stringify(toolCall.args, null, 2)
+      : toolCall.argsText || "{}";
+
+  return <>
+    <div>
+      <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+        调用参数
+      </div>
+      <pre className="max-h-48 overflow-auto rounded bg-slate-950/95 p-2 font-mono text-[11px] leading-relaxed text-slate-100">
+        {formattedArgs}
+      </pre>
+    </div>
+
+    {(partialParts.texts.length > 0 || partialParts.rawJson) && toolCall.status === "running" && (
+      <div>
+        <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-amber-700">
+          实时输出
+        </div>
+        <pre className="max-h-40 overflow-auto rounded border border-amber-200 bg-amber-50/60 p-2 font-mono text-[11px] leading-relaxed text-slate-800 whitespace-pre-wrap">
+          {partialParts.texts.join("\n") || partialParts.rawJson}
+        </pre>
+      </div>
+    )}
+
+    {(finalParts.texts.length > 0 || finalParts.images.length > 0 || finalParts.rawJson) && (
+      <div>
+        <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+          {toolCall.status === "error" ? "错误输出" : "执行结果"}
+        </div>
+        {(finalParts.texts.length > 0 || finalParts.rawJson) && (
+          <pre
+            className={cn(
+              "max-h-60 overflow-auto rounded border p-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words",
+              toolCall.status === "error"
+                ? "border-red-200 bg-red-50/60 text-red-900"
+                : "border-border bg-surface-subtle text-slate-800",
+            )}
+          >
+            {finalParts.texts.join("\n") || finalParts.rawJson}
+          </pre>
+        )}
+        {finalParts.images.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-2">
+            {finalParts.images.map((img, index) => (
+              <img
+                key={`${toolCall.id}-img-${index}`}
+                src={`data:${img.mimeType};base64,${img.data}`}
+                alt={`${toolCall.name} 输出图像 ${index + 1}`}
+                className="max-h-48 rounded border border-border object-contain"
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    )}
+  </>;
 }

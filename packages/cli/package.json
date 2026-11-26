@@ -13,6 +13,15 @@
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.6.1",
     "@rspi/core": "workspace:*",
+    "@rspi/extension-assets": "workspace:*",
+    "@rspi/extension-context": "workspace:*",
+    "@rspi/extension-memory": "workspace:*",
+    "@rspi/extension-permission": "workspace:*",
+    "@rspi/extension-plan": "workspace:*",
+    "@rspi/extension-prompt": "workspace:*",
+    "@rspi/extension-report": "workspace:*",
+    "@rspi/extension-subagent": "workspace:*",
+    "@rspi/geo": "workspace:*",
     "@rspi/server": "workspace:*"
   },
   "tsup": {
