@@ -15,16 +15,15 @@ export interface PlanConfirmBodyProps {
 export function resolvePlanForRequest(
   title: string,
   plansByTaskId: Record<string, Plan>,
-  activeTaskId: string | null,
+  knownTaskIds: Iterable<string>,
 ): Plan | null {
-  for (const [taskId, plan] of Object.entries(plansByTaskId)) {
-    if (taskId && title.includes(taskId)) return plan;
-  }
-  if (activeTaskId && plansByTaskId[activeTaskId]) {
-    return plansByTaskId[activeTaskId];
-  }
-  const all = Object.values(plansByTaskId);
-  return all.find((plan) => plan.status === "draft") ?? all.at(-1) ?? null;
+  const matches = [...new Set([...Object.keys(plansByTaskId), ...knownTaskIds])].filter((taskId) => {
+    if (!taskId) return false;
+    const escaped = taskId.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+    return new RegExp("(?<![\\p{L}\\p{N}_.-])" + escaped + "(?![\\p{L}\\p{N}_.-])", "u").test(title);
+  });
+  const [taskId] = matches;
+  return matches.length === 1 && Object.hasOwn(plansByTaskId, taskId) ? plansByTaskId[taskId] : null;
 }
 
 function optionVariant(option: string): "default" | "outline" | "destructive" {
@@ -36,8 +35,8 @@ function optionVariant(option: string): "default" | "outline" | "destructive" {
 
 export function PlanConfirmBody({ request, submitting, onRespond }: PlanConfirmBodyProps) {
   const plansByTaskId = usePlanStore((s) => s.plansByTaskId);
-  const activeTaskId = usePlanStore((s) => s.activeTaskId);
-  const plan = resolvePlanForRequest(request.title, plansByTaskId, activeTaskId);
+  const tasks = usePlanStore((s) => s.tasks);
+  const plan = resolvePlanForRequest(request.title, plansByTaskId, tasks.map((task) => task.taskId));
 
   return (
     <div className="space-y-3">
@@ -95,11 +94,7 @@ export function PlanConfirmBody({ request, submitting, onRespond }: PlanConfirmB
             ))}
           </ol>
         </div>
-      ) : (
-        <p className="text-xs text-muted-foreground">
-          请确认当前分析计划的处理方式（执行、修改或取消）。
-        </p>
-      )}
+      ) : null}
 
       <div className="flex flex-wrap items-center justify-end gap-2">
         {request.options.map((option) => (

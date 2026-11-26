@@ -33,7 +33,8 @@ export function Composer({
   onSend,
   onAbort,
 }: ComposerProps) {
-  const [text, setText] = useState("");
+  const [draft, setDraft] = useState({ text: "" });
+  const { text } = draft;
   const [sending, setSending] = useState(false);
 
   const queue = useChatStore((s) => s.queue);
@@ -43,7 +44,7 @@ export function Composer({
 
   useEffect(() => {
     if (!editorPrefill) return;
-    setText(editorPrefill.text);
+    setDraft({ text: editorPrefill.text });
     consumeEditorPrefill();
   }, [editorPrefill, consumeEditorPrefill]);
 
@@ -61,7 +62,7 @@ export function Composer({
         attachments: [...attachments],
         ...(mode ? { mode } : {}),
       });
-      if (ok) setText("");
+      if (ok) setDraft((current) => current === draft ? { text: "" } : current);
     } finally {
       setSending(false);
     }
@@ -75,7 +76,7 @@ export function Composer({
   };
 
   const insertCommand = (command: string) => {
-    setText((prev) => (prev.trim() ? `${prev.trimEnd()}\n${command}` : command));
+    setDraft(({ text }) => ({ text: text.trim() ? text.trimEnd() + "\n" + command : command }));
   };
 
   const canSubmit = Boolean(text.trim()) && !disabled && !sending;
@@ -133,7 +134,7 @@ export function Composer({
 
         <Textarea
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => setDraft({ text: e.target.value })}
           onKeyDown={handleKeyDown}
           disabled={disabled}
           rows={3}

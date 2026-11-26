@@ -11,6 +11,7 @@ import { SessionWsClient, type WsConnectionStatus } from "@/protocol/ws-client";
 import { useAssetStore } from "@/stores/asset-store";
 import { useChatStore } from "@/stores/chat-store";
 import { useMapStore } from "@/stores/map-store";
+import { createNoticeHistorySync } from "@/stores/notice-history";
 import { usePlanStore } from "@/stores/plan-store";
 import { useUiRequestStore } from "@/stores/ui-request-store";
 
@@ -74,7 +75,12 @@ let transport: TransportConfig = {
 
 let activeClient: SessionWsClient | null = null;
 let sidebarTimer: ReturnType<typeof setInterval> | null = null;
-let switchToken = 0;
+let bootstrapGeneration = 0;
+let projectGeneration = 0;
+let sessionGeneration = 0;
+let sessionListRequest = 0;
+let noticeHistory: ReturnType<typeof createNoticeHistorySync> | null = null;
+let sessionLoad: { ready: Promise<void>; finish: () => void } | null = null;
 let connectionWaiters: Array<(connected: boolean) => void> = [];
 
 export function configureSessionTransport(config: Partial<TransportConfig>): void {
@@ -149,6 +155,11 @@ function disconnectClient(): void {
   }
 }
 
+function cancelSessionLoad(): void {
+  sessionLoad?.finish();
+  sessionLoad = null;
+}
+
 function stopSidebarTimer(): void {
   if (sidebarTimer !== null) {
     clearInterval(sidebarTimer);
@@ -181,6 +192,7 @@ function handleApiError(error: unknown, fallbackMessage: string): void {
 
 function connectSessionWebSocket(sessionId: string): void {
   disconnectClient();
+  let connectionGeneration = 0;
   const client = new SessionWsClient({
     sessionId,
     baseUrl: transport.wsBaseUrl,
@@ -194,14 +206,20 @@ function connectSessionWebSocket(sessionId: string): void {
     },
     onStatusChange: (status) => {
       if (activeClient !== client) return;
+      connectionGeneration += 1;
       if (status === "reconnecting" || status === "closed") {
         useUiRequestStore.getState().clearSubmitting();
       }
       const isReclaimed = useSessionStore.getState().sessionState?.status === "reclaimed";
       const effectiveStatus = status === "closed" && isReclaimed ? "dormant" : status;
+      if (effectiveStatus === "connected") {
+        // 服务端会重发这条连接上仍挂起的全部请求。
+        useUiRequestStore.getState().clearPendingDialogs();
+      }
       useSessionStore.setState({ connectionStatus: effectiveStatus });
       if (effectiveStatus === "connected") {
         flushConnectionWaiters(true);
+        void noticeHistory?.sync();
       } else if (effectiveStatus === "closed" || effectiveStatus === "dormant") {
         flushConnectionWaiters(false);
       }
@@ -244,26 +262,27 @@ function connectSessionWebSocket(sessionId: string): void {
         onRefreshSessions: () => {
           void useSessionStore.getState().refreshSessions();
         },
+        onCustomMessageEnd: () => noticeHistory?.request(),
       });
     },
     onSync: async () => {
       if (activeClient !== client) return;
+      void noticeHistory?.sync();
+      const generation = connectionGeneration;
+      const wasDisconnected = client.isDisconnected();
       try {
         const latest = await transport.api.getSession(sessionId);
-        if (activeClient !== client) return;
+        if (activeClient !== client || generation !== connectionGeneration
+          || !wasDisconnected || !client.isDisconnected() || latest.state.status !== "reclaimed") return;
         useSessionStore.setState((state) => ({
           sessionState: state.activeSessionId === sessionId ? latest.state : state.sessionState,
           sessions: state.sessions.map((item) =>
-            item.id === sessionId ? { ...item, name: latest.name, updatedAt: latest.updatedAt, state: latest.state } : item,
+            item.id === sessionId ? latest : item,
           ),
         }));
-        if (latest.state.status === "reclaimed") {
-          useUiRequestStore.getState().clearPendingDialogs();
-          disconnectClient();
-          useSessionStore.setState({ connectionStatus: "dormant" });
-        } else if (latest.state.pendingUiCount === 0) {
-          useUiRequestStore.getState().clearPendingDialogs();
-        }
+        useUiRequestStore.getState().clearPendingDialogs();
+        disconnectClient();
+        useSessionStore.setState({ connectionStatus: "dormant" });
       } catch {
         // 网络抖动时等待重连循环恢复
       }
@@ -291,23 +310,42 @@ function waitForConnected(timeoutMs = 10_000): Promise<boolean> {
   });
 }
 
+function mergeProjectItems<T>(snapshot: readonly T[], current: readonly T[], id: (item: T) => string): T[] {
+  const items = new Map(snapshot.map((item) => [id(item), item]));
+  for (const item of current) items.set(id(item), item);
+  return [...items.values()];
+}
+
 async function hydrateProjectResources(projectId: string, token: number): Promise<void> {
+  const api = transport.api;
   const [assetsResult, tasksResult] = await Promise.allSettled([
-    transport.api.listAssets(projectId),
-    transport.api.listTasks(projectId),
+    api.listAssets(projectId),
+    api.listTasks(projectId),
   ]);
-  if (token !== switchToken) return;
+  if (token !== projectGeneration) return;
   if (assetsResult.status === "fulfilled") {
-    useAssetStore.getState().hydrateAssets(assetsResult.value);
+    const store = useAssetStore.getState();
+    store.hydrateAssets(mergeProjectItems(assetsResult.value, store.assets, (asset) => asset.assetId));
   }
   if (tasksResult.status === "fulfilled") {
-    usePlanStore.getState().hydrateTasks(tasksResult.value);
+    const store = usePlanStore.getState();
+    store.hydrateTasks(mergeProjectItems(tasksResult.value, store.tasks, (task) => task.taskId));
     const activeTask = tasksResult.value[0];
     if (activeTask) {
-      void transport.api
-        .getTask(projectId, activeTask.taskId)
+      const taskId = activeTask.taskId;
+      void api
+        .getTask(projectId, taskId)
         .then((detail) => {
-          if (token === switchToken) usePlanStore.getState().setTaskDetail(detail);
+          if (token !== projectGeneration) return;
+          const current = usePlanStore.getState();
+          const task = current.tasks.find((item) => item.taskId === taskId);
+          const plan = current.plansByTaskId[taskId];
+          current.setTaskDetail({
+            ...detail,
+            goal: task !== activeTask ? task?.goal ?? detail.goal : detail.goal,
+            status: task !== activeTask ? task?.status ?? detail.status : detail.status,
+            plan: plan ?? detail.plan,
+          });
         })
         .catch(() => {});
     }
@@ -329,7 +367,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   initializing: false,
 
   async bootstrap() {
-    const token = ++switchToken;
+    const token = ++bootstrapGeneration;
+    const initialProjectGeneration = projectGeneration;
     set({ initializing: true, lastError: null, authRequired: false });
     const stored = readStoredSelection();
 
@@ -337,7 +376,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     void transport.api
       .getMcpSettings()
       .then((report) => {
-        if (token !== switchToken) return;
+        if (token !== bootstrapGeneration) return;
         const online = report.servers.filter(
           (server) => server.enabled && server.state === "connected",
         ).length;
@@ -355,22 +394,23 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
     try {
       const projects = await transport.api.listProjects();
-      if (token !== switchToken) return;
+      if (token !== bootstrapGeneration) return;
       set({ projects, authRequired: false });
+      if (initialProjectGeneration !== projectGeneration) return;
       const chosenProject =
         projects.find((p) => p.id === stored.projectId) ?? projects[0] ?? null;
       if (chosenProject) {
         await get().selectProject(chosenProject.id, stored.sessionId ?? null);
-        if (get().activeProjectId === chosenProject.id) {
+        if (token === bootstrapGeneration && get().activeProjectId !== null) {
           startSidebarTimer();
         }
       } else {
         persistSelection(null, null);
       }
     } catch (error) {
-      if (token === switchToken) handleApiError(error, "初始化项目列表失败");
+      if (token === bootstrapGeneration) handleApiError(error, "初始化项目列表失败");
     } finally {
-      if (token === switchToken || get().initializing) {
+      if (token === bootstrapGeneration) {
         set({ initializing: false });
       }
     }
@@ -397,6 +437,10 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       const wasActive = get().activeProjectId === projectId;
       set({ projects, lastError: null });
       if (wasActive) {
+        projectGeneration += 1;
+        sessionGeneration += 1;
+        cancelSessionLoad();
+        noticeHistory = null;
         disconnectClient();
         useChatStore.getState().reset();
         useUiRequestStore.getState().resetSessionState();
@@ -426,7 +470,10 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   },
 
   async selectProject(projectId, preferredSessionId = null) {
-    const token = ++switchToken;
+    const token = ++projectGeneration;
+    const selection = ++sessionGeneration;
+    cancelSessionLoad();
+    noticeHistory = null;
     disconnectClient();
     useChatStore.getState().reset();
     useUiRequestStore.getState().resetSessionState();
@@ -447,9 +494,18 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
     try {
       const sessions = await transport.api.listSessions(projectId);
-      if (token !== switchToken) return;
-      set({ sessions });
+      if (token !== projectGeneration) return;
       void hydrateProjectResources(projectId, token);
+      if (selection !== sessionGeneration) {
+        set((state) => ({
+          sessions: [
+            ...state.sessions,
+            ...sessions.filter((item) => !state.sessions.some((current) => current.id === item.id)),
+          ],
+        }));
+        return;
+      }
+      set({ sessions });
 
       const chosen =
         sessions.find((item) => item.id === preferredSessionId) ?? sessions[0] ?? null;
@@ -459,7 +515,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         persistSelection(projectId, null);
       }
     } catch (error) {
-      if (token === switchToken) handleApiError(error, "加载项目会话失败");
+      if (token === projectGeneration) handleApiError(error, "加载项目会话失败");
     }
   },
 
@@ -485,7 +541,14 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   },
 
   async selectSession(sessionId) {
-    const token = ++switchToken;
+    const token = ++sessionGeneration;
+    cancelSessionLoad();
+    let finish!: () => void;
+    const ready = new Promise<void>((resolve) => { finish = resolve; });
+    const load = { ready, finish };
+    sessionLoad = load;
+    const noticeSync = createNoticeHistorySync(sessionId, transport.api, () => token === sessionGeneration);
+    noticeHistory = noticeSync;
     disconnectClient();
     useChatStore.getState().reset();
     useUiRequestStore.getState().resetSessionState();
@@ -508,12 +571,13 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         transport.api.getSessionEntries(sessionId),
         transport.api.getSession(sessionId).catch(() => summary),
       ]);
-      if (token !== switchToken) return;
+      if (token !== sessionGeneration) return;
 
       useChatStore.getState().hydrateEntries(entriesResult.entries, entriesResult.leafId);
       replayCustomEntries(entriesResult.entries);
 
       const lastEntryId = entriesResult.entries.at(-1)?.id ?? null;
+      noticeSync.seed(lastEntryId);
       const resolvedState = freshSummary?.state ?? summary?.state ?? { status: "reclaimed" as const };
 
       set((state) => ({
@@ -533,27 +597,43 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
       connectSessionWebSocket(sessionId);
     } catch (error) {
-      if (token === switchToken) handleApiError(error, "加载会话历史失败");
+      if (token === sessionGeneration) handleApiError(error, "加载会话历史失败");
+    } finally {
+      load.finish();
+      if (sessionLoad === load) sessionLoad = null;
     }
   },
 
   async resumeSession(sessionId) {
     const targetId = sessionId ?? get().activeSessionId;
     if (!targetId) return false;
+    const project = projectGeneration;
+    const selection = sessionGeneration;
+    const wasActive = get().activeSessionId === targetId;
+    if (wasActive && sessionLoad) {
+      await sessionLoad.ready;
+      if (selection !== sessionGeneration) return false;
+    }
     try {
       const opened = await transport.api.openSession(targetId);
+      if (project !== projectGeneration) return false;
+      const isCurrent = wasActive && selection === sessionGeneration && get().activeSessionId === targetId;
       set((state) => ({
         lastError: null,
-        sessionState: state.activeSessionId === targetId ? opened.state : state.sessionState,
-        sessions: state.sessions.map((item) => (item.id === targetId ? opened : item)),
+        sessionState: isCurrent ? opened.state : state.sessionState,
+        sessions: state.sessions.map((item) =>
+          item.id === targetId && (isCurrent || state.activeSessionId !== targetId) ? opened : item,
+        ),
       }));
-      if (get().activeSessionId === targetId) {
+      if (isCurrent) {
         connectSessionWebSocket(targetId);
       }
       return true;
     } catch (error) {
-      handleApiError(error, "恢复会话失败");
-      if (get().activeSessionId === targetId && !activeClient) {
+      if (project === projectGeneration && selection === sessionGeneration) {
+        handleApiError(error, "恢复会话失败");
+      }
+      if (selection === sessionGeneration && get().activeSessionId === targetId && !activeClient) {
         set({ connectionStatus: "dormant" });
       }
       return false;
@@ -586,20 +666,28 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   async refreshSessions() {
     const projectId = get().activeProjectId;
     if (!projectId) return;
+    const project = projectGeneration;
+    const selection = sessionGeneration;
+    const canUpdateActive = !activeClient;
+    const activeState = get().sessionState;
+    const request = ++sessionListRequest;
     try {
       const sessions = await transport.api.listSessions(projectId);
-      if (get().activeProjectId !== projectId) return;
-      const activeId = get().activeSessionId;
-      const activeSummary = sessions.find((item) => item.id === activeId);
-      set((state) => ({
-        sessions,
-        sessionState: activeSummary ? activeSummary.state : state.sessionState,
-      }));
-      if (activeSummary?.state.status === "reclaimed" && activeClient) {
-        useUiRequestStore.getState().clearPendingDialogs();
-        disconnectClient();
-        set({ connectionStatus: "dormant" });
-      }
+      if (project !== projectGeneration || request !== sessionListRequest) return;
+      set((state) => {
+        const activeSummary = sessions.find((item) => item.id === state.activeSessionId);
+        if (canUpdateActive && !activeClient && selection === sessionGeneration && activeState === state.sessionState) {
+          return { sessions, sessionState: activeSummary?.state ?? state.sessionState };
+        }
+        const current = state.sessions.find((item) => item.id === state.activeSessionId);
+        if (!current) return { sessions };
+        return {
+          sessions: activeSummary
+            ? sessions.map((item) => item.id === current.id
+              ? { ...item, name: current.name, state: current.state } : item)
+            : [current, ...sessions],
+        };
+      });
     } catch {
       // 后台轮询失败静默忽略，等待下次同步
     }
@@ -622,6 +710,11 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   async sendPrompt(input) {
     const sid = get().activeSessionId;
     if (!sid) return false;
+    const selection = sessionGeneration;
+    if (sessionLoad) {
+      await sessionLoad.ready;
+      if (selection !== sessionGeneration) return false;
+    }
 
     if (
       !activeClient ||
@@ -630,12 +723,12 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       get().sessionState?.status === "reclaimed"
     ) {
       const resumed = await get().resumeSession(sid);
-      if (!resumed || get().activeSessionId !== sid) return false;
+      if (!resumed || selection !== sessionGeneration) return false;
     }
 
     const ready = await waitForConnected();
-    if (!ready || !activeClient || get().activeSessionId !== sid) {
-      if (get().activeSessionId === sid) {
+    if (!ready || !activeClient || selection !== sessionGeneration) {
+      if (selection === sessionGeneration) {
         const message = "WebSocket 连接尚未就绪，请稍后重试";
         set({ lastError: message });
         useUiRequestStore.getState().pushNotification(message, "warning");
@@ -680,7 +773,11 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   },
 
   dispose() {
-    switchToken += 1;
+    bootstrapGeneration += 1;
+    projectGeneration += 1;
+    sessionGeneration += 1;
+    cancelSessionLoad();
+    noticeHistory = null;
     stopSidebarTimer();
     disconnectClient();
     set({

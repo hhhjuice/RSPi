@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { useAssetStore } from "@/stores/asset-store";
@@ -159,6 +159,34 @@ describe("App three-column workbench", () => {
     render(<App autoBootstrap={false} />);
     expect(screen.getByText(/需要身份令牌/)).toBeInTheDocument();
     expect(screen.getByText(/\?token=/)).toBeInTheDocument();
+  });
+
+  test("发送旧附件后保留期间新增和重新引用的附件", async () => {
+    const user = userEvent.setup();
+    let finishSend!: (ok: boolean) => void;
+    const sendSpy = vi.spyOn(useSessionStore.getState(), "sendPrompt").mockImplementation(
+      () => new Promise<boolean>((resolve) => { finishSend = resolve; }),
+    );
+    try {
+      useSessionStore.setState({ activeProjectId: "p1", activeSessionId: "s1", connectionStatus: "dormant" });
+      useAssetStore.getState().hydrateAssets([
+        { assetId: "a1", kind: "raster" }, { assetId: "a2", kind: "vector" },
+      ]);
+      render(<App autoBootstrap={false} />);
+      await user.click(screen.getByRole("tab", { name: /资产/ }));
+      const [firstAsset, secondAsset] = screen.getAllByRole("button", { name: "引用" });
+      await user.click(firstAsset);
+      await user.type(screen.getByRole("textbox"), "分析影像{Enter}");
+      expect(sendSpy).toHaveBeenCalledWith({ text: "分析影像", attachments: ["a1"] });
+      await user.click(screen.getByRole("button", { name: "移除引用 a1" }));
+      await user.click(firstAsset);
+      await user.click(secondAsset);
+      await act(async () => finishSend(true));
+      expect(screen.getByText("@a1")).toBeInTheDocument();
+      expect(screen.getByText("@a2")).toBeInTheDocument();
+    } finally {
+      sendSpy.mockRestore();
+    }
   });
 
   test("移除项目前需二次确认，且发送消息后清空已引用的 @assetId 附件", async () => {

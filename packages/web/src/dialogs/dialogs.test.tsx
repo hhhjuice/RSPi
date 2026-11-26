@@ -13,6 +13,32 @@ describe("approval & plan confirmation dialogs", () => {
     usePlanStore.getState().reset();
   });
 
+  test.each(["task-a-long", "task-a、task-b", ""])("计划标题没有唯一关联时仅展示选项 %s", async (reference) => {
+    const user = userEvent.setup();
+    const onRespond = vi.fn(() => true);
+    for (const taskId of ["task-a", "task-b"]) {
+      usePlanStore.getState().setTaskDetail({
+        taskId,
+        goal: `计划摘要 ${taskId}`,
+        status: "draft",
+        manifest: null,
+        plan: { taskId, goal: `计划摘要 ${taskId}`, status: "draft", inputs: [], steps: [], revisions: [] },
+      });
+    }
+    usePlanStore.getState().setActiveTask("task-a");
+    useUiRequestStore.getState().receiveRequest({
+      type: "extension_ui_request",
+      id: "confirm-plan",
+      method: "select",
+      title: `确认执行计划 ${reference}`.trim(),
+      options: ["执行", "取消"],
+    });
+    render(<><InlineUiRequestList onRespond={onRespond} /><UiRequestModal onRespond={onRespond} /></>);
+    expect(screen.queryAllByText(/计划摘要/)).toEqual([]);
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "执行" }));
+    expect(onRespond).toHaveBeenCalledWith({ type: "extension_ui_response", id: "confirm-plan", value: "执行" });
+  });
+
   test("权限审批 confirm 同时呈现内联卡片与弹窗，允许/拒绝发送对应回复并防止重复提交", async () => {
     const user = userEvent.setup();
     const responses: RpcExtensionUIResponse[] = [];

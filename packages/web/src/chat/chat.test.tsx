@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { useChatStore, type ToolCallState } from "@/stores/chat-store";
@@ -138,6 +138,26 @@ describe("Composer", () => {
   beforeEach(() => {
     useChatStore.getState().reset();
     useUiRequestStore.getState().resetSessionState();
+  });
+
+  test.each(["edit", "prefill"])("发送完成后保留等待期间的草稿 %s", async (source) => {
+    const user = userEvent.setup();
+    let finishSend!: (ok: boolean) => void;
+    const onSend = vi.fn(() => new Promise<boolean>((resolve) => { finishSend = resolve; }));
+    render(<Composer isRunning={false} isDormant disabled={false} onSend={onSend} onAbort={() => {}} />);
+    const input = screen.getByRole("textbox");
+    await user.type(input, "正在发送{Enter}");
+    expect(onSend).toHaveBeenCalledWith({ text: "正在发送", attachments: [] });
+    if (source === "edit") {
+      await user.clear(input);
+      await user.type(input, "后续草稿");
+    } else {
+      act(() => useUiRequestStore.getState().receiveRequest({
+        type: "extension_ui_request", method: "set_editor_text", id: "next", text: "后续草稿",
+      }));
+    }
+    await act(async () => finishSend(true));
+    expect(input).toHaveValue("后续草稿");
   });
 
   test("空闲态支持 Enter 发送与 Shift+Enter 换行，运行态支持 steer / followUp / abort", async () => {

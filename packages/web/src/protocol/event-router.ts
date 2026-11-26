@@ -10,6 +10,7 @@ export interface SessionRouterCallbacks {
   onSessionRenamed?: (sessionId: string, name: string | undefined) => void;
   onCommandError?: (message: string) => void;
   onRefreshSessions?: () => void;
+  onCustomMessageEnd?: () => void;
 }
 
 export function replayCustomEntries(entries: readonly SessionEntry[]): void {
@@ -64,6 +65,8 @@ export function dispatchServerMessage(
         callbacks.onSessionRenamed?.(sessionId, payload.name);
       } else if (payload.type === "agent_settled") {
         callbacks.onRefreshSessions?.();
+      } else if (payload.type === "message_end" && payload.message?.role === "custom" && payload.message.display) {
+        callbacks.onCustomMessageEnd?.();
       }
       return;
     }

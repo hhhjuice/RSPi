@@ -82,6 +82,7 @@ export interface ChatStoreState {
   reset(): void;
   hydrateEntries(entries: readonly SessionEntry[], leafId?: string | null): void;
   mergeHistory(entries: readonly SessionEntry[], leafId?: string | null): void;
+  mergeCustomNotices(entries: readonly SessionEntry[]): void;
   applyEvent(event: JsonAgentSessionEvent): void;
 }
 
@@ -141,9 +142,6 @@ function extractMessageKeys(message: RawRecord): string[] {
       }
     }
     return keys;
-  }
-  if (role === "custom" && ts !== undefined) {
-    return [`custom:${ts}:${String(message.customType ?? "")}`];
   }
   if (role === "bashExecution" && ts !== undefined) {
     return [`bash:${ts}:${String(message.command ?? "")}`];
@@ -280,7 +278,7 @@ function upsertAgentMessage(
   options: { entryId?: string; isStreaming: boolean; phase: "history" | "start" | "end" },
 ): InternalChatState {
   const role = message.role;
-  if (role === "system") return state;
+  if (role === "system" || role === "custom") return state;
 
   if (role === "toolResult") {
     return {
@@ -427,32 +425,6 @@ function upsertAgentMessage(
     };
   }
 
-  if (role === "custom") {
-    if (message.display !== true) return state;
-    const { text } = extractUserContent(message.content);
-    const title = typeof message.customType === "string" ? message.customType : "扩展消息";
-    if (matchedId) {
-      const items = state.items.map((item) =>
-        item.id === matchedId && item.kind === "notice"
-          ? { ...item, entryId: options.entryId ?? item.entryId, text: text || item.text }
-          : item,
-      );
-      for (const key of keys) nextKeyMap[key] = matchedId;
-      return { ...state, items, keyToItemId: nextKeyMap };
-    }
-    const id = options.entryId ? `entry-${options.entryId}` : `msg-${state.nextLocalId}`;
-    for (const key of keys) nextKeyMap[key] = id;
-    return {
-      ...state,
-      items: [
-        ...state.items,
-        { id, kind: "notice", entryId: options.entryId, timestamp, title, text, tone: "info" },
-      ],
-      keyToItemId: nextKeyMap,
-      nextLocalId: options.entryId ? state.nextLocalId : state.nextLocalId + 1,
-    };
-  }
-
   if (role === "bashExecution") {
     const command = typeof message.command === "string" ? message.command : "";
     const output = typeof message.output === "string" ? message.output : "";
@@ -490,17 +462,41 @@ function upsertAgentMessage(
   return state;
 }
 
+function visibleCustomNotice(entry: SessionEntry): SystemNoticeItem | null {
+  const message = entry.type === "custom_message" ? entry
+    : entry.type === "message" && entry.message?.role === "custom" ? entry.message
+    : null;
+  if (!message?.display) return null;
+  return {
+    id: `entry-${entry.id}`,
+    kind: "notice",
+    entryId: entry.id,
+    timestamp: parseTimestamp(entry.timestamp),
+    title: message.customType,
+    text: extractUserContent(message.content).text,
+    tone: "info",
+  };
+}
+
 function ingestSessionEntries(
   base: InternalChatState,
   entries: readonly SessionEntry[],
+  noticesOnly = false,
 ): InternalChatState {
   let state = base;
   for (const entry of entries) {
     if (state.knownEntryIds[entry.id]) continue;
+    const notice = visibleCustomNotice(entry);
+    if (noticesOnly && !notice) continue;
     const knownEntryIds = { ...state.knownEntryIds, [entry.id]: true as const };
     state = { ...state, knownEntryIds };
 
-    if (entry.type === "message" && isRecord(entry.message)) {
+    if (notice) {
+      const items = [...state.items];
+      const before = noticesOnly ? items.findIndex((item) => item.timestamp > notice.timestamp) : -1;
+      items.splice(before < 0 ? items.length : before, 0, notice);
+      state = { ...state, items };
+    } else if (entry.type === "message" && isRecord(entry.message)) {
       state = upsertAgentMessage(state, entry.message, {
         entryId: entry.id,
         isStreaming: false,
@@ -534,23 +530,6 @@ function ingestSessionEntries(
             timestamp: parseTimestamp(entry.timestamp),
             title: "分支摘要",
             text: entry.summary,
-            tone: "info",
-          },
-        ],
-      };
-    } else if (entry.type === "custom_message" && entry.display) {
-      const { text } = extractUserContent(entry.content);
-      state = {
-        ...state,
-        items: [
-          ...state.items,
-          {
-            id: `entry-${entry.id}`,
-            kind: "notice",
-            entryId: entry.id,
-            timestamp: parseTimestamp(entry.timestamp),
-            title: entry.customType,
-            text,
             tone: "info",
           },
         ],
@@ -869,6 +848,9 @@ export const useChatStore = create<ChatStoreState & InternalChatState>((set) => 
   },
   mergeHistory(entries) {
     set((state) => ingestSessionEntries(state, entries));
+  },
+  mergeCustomNotices(entries) {
+    set((state) => ingestSessionEntries(state, entries, true));
   },
   applyEvent(event) {
     set((state) => reduceEvent(state, event));

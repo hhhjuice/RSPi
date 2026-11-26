@@ -111,6 +111,28 @@ function makeMockApi(overrides: Partial<RestApi> = {}): RestApi {
   };
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((complete) => { resolve = complete; });
+  return { promise, resolve };
+}
+
+function configureMockTransport(api: RestApi) {
+  configureSessionTransport({
+    api,
+    WebSocketImpl: MockWebSocket as unknown as typeof WebSocket,
+    wsBaseUrl: "ws://localhost:5173",
+    sidebarRefreshMs: 0,
+  });
+}
+
+function emitApproval(socket: MockWebSocket, id: string) {
+  socket.emitMessage({
+    type: "ui_request",
+    request: { type: "extension_ui_request", id, method: "confirm", title: id, message: id },
+  });
+}
+
 describe("useSessionStore & event router", () => {
   beforeEach(() => {
     MockWebSocket.instances = [];
@@ -126,6 +148,226 @@ describe("useSessionStore & event router", () => {
   afterEach(() => {
     useSessionStore.getState().dispose();
     configureSessionTransport({});
+  });
+
+  test("REST 旧快照不会覆盖活动连接收到的新审批或错误回收会话", async () => {
+    const api = makeMockApi();
+    const initial = await api.getSession("s1");
+    const sync = deferred<SessionListItem>();
+    const list = deferred<SessionListItem[]>();
+    configureMockTransport({
+      ...api,
+      getSession: vi.fn(async () => sync.promise).mockResolvedValueOnce(initial),
+      listSessions: vi.fn(async () => list.promise).mockResolvedValueOnce([initial]),
+    });
+    const store = useSessionStore.getState();
+    await store.bootstrap();
+    const socket = MockWebSocket.instances[0];
+    socket.emitOpen();
+    window.dispatchEvent(new Event("online"));
+    const refreshing = store.refreshSessions();
+    emitApproval(socket, "new");
+    socket.emitMessage({ type: "session_state", state: { status: "running", pendingUiCount: 1 } });
+    sync.resolve({ ...initial, state: { status: "idle", pendingUiCount: 0 } });
+    list.resolve([
+      { ...initial, state: { status: "reclaimed" } },
+      { ...initial, id: "another", state: { status: "idle", pendingUiCount: 2 } },
+    ]);
+    await refreshing;
+    expect(useUiRequestStore.getState().pendingDialogs.map((dialog) => dialog.id)).toEqual(["new"]);
+    expect(useSessionStore.getState()).toMatchObject({
+      connectionStatus: "connected",
+      sessionState: { status: "running", pendingUiCount: 1 },
+      sessions: [
+        { id: "s1", state: { status: "running", pendingUiCount: 1 } },
+        { id: "another", state: { status: "idle", pendingUiCount: 2 } },
+      ],
+    });
+  });
+
+  test("重连只保留服务端重放的审批，并恢复其弹窗", async () => {
+    configureMockTransport(makeMockApi());
+    const store = useSessionStore.getState();
+    await store.bootstrap();
+    const first = MockWebSocket.instances[0];
+    first.emitOpen();
+    emitApproval(first, "handled");
+    emitApproval(first, "remaining");
+    expect(store.respondUi({ type: "extension_ui_response", id: "handled", confirmed: true })).toBe(true);
+    first.close(1006);
+    store.reconnect();
+    const reconnect = MockWebSocket.instances[1];
+    reconnect.emitOpen();
+    reconnect.emitMessage({ type: "session_state", state: { status: "running", pendingUiCount: 1 } });
+    emitApproval(reconnect, "remaining");
+    expect(useUiRequestStore.getState()).toMatchObject({
+      pendingDialogs: [{ id: "remaining" }],
+      activeModalId: "remaining",
+      submittingIds: {},
+    });
+  });
+
+  test("项目资源和 MCP 可以晚于会话选择加载，REST 快照保留实时更新", async () => {
+    const assets = deferred<Awaited<ReturnType<RestApi["listAssets"]>>>();
+    const tasks = deferred<Awaited<ReturnType<RestApi["listTasks"]>>>();
+    const mcp = deferred<Awaited<ReturnType<RestApi["getMcpSettings"]>>>();
+    const api = makeMockApi({
+      listAssets: async () => assets.promise,
+      listTasks: async () => tasks.promise,
+      getMcpSettings: async () => mcp.promise,
+    });
+    configureMockTransport(api);
+    await useSessionStore.getState().bootstrap();
+    const socket = MockWebSocket.instances[0];
+    socket.emitOpen();
+    socket.emitMessage({
+      type: "event",
+      seq: 10,
+      payload: {
+        type: "entry_appended",
+        entry: {
+          type: "custom", id: "e2", parentId: "e1", timestamp: "2026-11-26T12:00:01Z",
+          customType: "rspi-asset", data: { assetId: "a1", kind: "raster", localPath: "live.tif" },
+        },
+      },
+    });
+    assets.resolve([
+      { assetId: "a1", kind: "raster", localPath: "old.tif" },
+      { assetId: "a2", kind: "vector" },
+    ]);
+    tasks.resolve([{ taskId: "t1", goal: "g", status: "draft" }]);
+    mcp.resolve({ servers: [{ name: "demo", enabled: true, state: "connected", tools: [] }], errorCount: 0 });
+    await vi.waitFor(() => {
+      expect(api.getTask).toHaveBeenCalledWith("p1", "t1");
+      expect(usePlanStore.getState().tasks.map((task) => task.taskId)).toEqual(["t1"]);
+      expect(useAssetStore.getState().assetsById).toMatchObject({
+        a1: { localPath: "live.tif" }, a2: { kind: "vector" },
+      });
+      expect(useSessionStore.getState().mcpSummary).toEqual({ online: 1, total: 1, errorCount: 0 });
+    });
+  });
+
+  test("切换项目后丢弃先前项目的资源和任务详情", async () => {
+    const oldAssets = deferred<Awaited<ReturnType<RestApi["listAssets"]>>>();
+    const oldTask = deferred<Awaited<ReturnType<RestApi["getTask"]>>>();
+    const api = makeMockApi({
+      listSessions: async () => [],
+      listAssets: async (projectId) => projectId === "p1" ? oldAssets.promise : [{ assetId: "new", kind: "raster" }],
+      listTasks: async (projectId) => projectId === "p1" ? [{ taskId: "old", goal: "old", status: "draft" }] : [],
+      getTask: vi.fn(async () => oldTask.promise),
+    });
+    configureMockTransport(api);
+    const store = useSessionStore.getState();
+    await store.selectProject("p1");
+    oldAssets.resolve([{ assetId: "old", kind: "vector" }]);
+    await vi.waitFor(() => expect(api.getTask).toHaveBeenCalledWith("p1", "old"));
+    await store.selectProject("p2");
+    oldTask.resolve({ taskId: "old", goal: "late", status: "draft", plan: null, manifest: null });
+    await vi.waitFor(() => expect(useAssetStore.getState().assets.map((asset) => asset.assetId)).toEqual(["new"]));
+    expect(usePlanStore.getState().tasks).toEqual([]);
+  });
+
+  test("项目的旧会话列表返回时保留随后创建的会话选择", async () => {
+    const pendingList = deferred<SessionListItem[]>();
+    const base = makeMockApi();
+    const api = makeMockApi({
+      listSessions: async () => pendingList.promise,
+      getSession: (id) => id === "s-new" ? base.createSession("p1", "新会话") : base.getSession(id),
+    });
+    const oldSession = await api.getSession("s1");
+    configureMockTransport(api);
+    const store = useSessionStore.getState();
+    const selecting = store.selectProject("p1");
+    const created = await store.createSession("新会话");
+    expect(created?.id).toBe("s-new");
+    expect(useSessionStore.getState().activeSessionId).toBe("s-new");
+
+    pendingList.resolve([oldSession]);
+    await selecting;
+    expect(useSessionStore.getState().activeSessionId).toBe("s-new");
+    expect(useSessionStore.getState().sessions.map((item) => item.id)).toEqual(["s-new", "s1"]);
+  });
+
+  test("休眠会话历史加载完成后再恢复并发送，旧快照不能覆盖连接", async () => {
+    const history = deferred<Awaited<ReturnType<RestApi["getSessionEntries"]>>>();
+    const api = makeMockApi({ getSessionEntries: () => history.promise });
+    configureMockTransport(api);
+    const store = useSessionStore.getState();
+    const selecting = store.selectSession("s-cold");
+    const sending = store.sendPrompt({ text: "继续分析" });
+    await Promise.resolve();
+    expect(api.openSession).not.toHaveBeenCalled();
+
+    history.resolve({ entries: [], leafId: null });
+    await selecting;
+    await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+    MockWebSocket.instances[0].emitOpen();
+    await expect(sending).resolves.toBe(true);
+    expect(useSessionStore.getState().connectionStatus).toBe("connected");
+    expect(MockWebSocket.instances[0].sent.map((data) => JSON.parse(data)))
+      .toEqual([{ type: "prompt", text: "继续分析" }]);
+  });
+
+  test.each([false, true])("扩展消息按落盘 ID 去重，先回放持久历史 %s", async (historyFirst) => {
+    const api = makeMockApi();
+    const initial = await api.getSessionEntries("s1");
+    const firstNotice = {
+      type: "custom_message", customType: "status", content: "就绪", display: true,
+      id: "notice-1", parentId: "e1", timestamp: "2026-11-26T12:00:01Z",
+    } satisfies SessionEntry;
+    const secondNotice = { ...firstNotice, id: "notice-2", parentId: firstNotice.id };
+    const getEntries = vi.fn<RestApi["getSessionEntries"]>(async () => ({
+      entries: [firstNotice, secondNotice], leafId: secondNotice.id,
+    })).mockResolvedValueOnce({
+      entries: historyFirst ? [...initial.entries, firstNotice] : initial.entries,
+      leafId: historyFirst ? firstNotice.id : initial.leafId,
+    });
+    configureMockTransport({ ...api, getSessionEntries: getEntries });
+    await useSessionStore.getState().bootstrap();
+    const socket = MockWebSocket.instances[0];
+    socket.emitOpen();
+    const message = { role: "custom", customType: "status", content: "就绪", display: true, timestamp: 100 } as const;
+    socket.emitMessage({ type: "event", seq: 10, payload: { type: "message_start", message } });
+    socket.emitMessage({ type: "event", seq: 11, payload: { type: "message_end", message } });
+    if (!historyFirst) {
+      socket.emitMessage({ type: "history", seq: 11, entries: [firstNotice], leafId: firstNotice.id });
+    }
+    await vi.waitFor(() => expect(useChatStore.getState().items.filter((item) => item.kind === "notice")
+      .map((item) => item.entryId)).toEqual(["notice-1", "notice-2"]));
+    expect(getEntries).toHaveBeenLastCalledWith("s1", historyFirst ? "notice-1" : "e1");
+  });
+
+  test("扩展消息补齐合并并发事件，失败后重试且保留 WS 游标", async () => {
+    const api = makeMockApi();
+    const initial = await api.getSessionEntries("s1");
+    const firstRead = deferred<Awaited<ReturnType<RestApi["getSessionEntries"]>>>();
+    const notice = {
+      type: "custom_message", id: "notice-1", parentId: "e1", timestamp: "2026-11-26T12:00:01Z",
+      customType: "status", content: "就绪", display: true,
+    } satisfies SessionEntry;
+    const getEntries = vi.fn<RestApi["getSessionEntries"]>()
+      .mockResolvedValueOnce(initial)
+      .mockImplementationOnce(() => firstRead.promise)
+      .mockRejectedValueOnce(new ApiError(502, "暂时无法读取会话"))
+      .mockResolvedValueOnce({ entries: [{ ...notice, id: "notice-2", parentId: "notice-1" }], leafId: "notice-2" });
+    configureMockTransport({ ...api, getSessionEntries: getEntries });
+    await useSessionStore.getState().bootstrap();
+    const socket = MockWebSocket.instances[0];
+    socket.emitOpen();
+    const message = { role: "custom", customType: "status", content: "就绪", display: true, timestamp: 100 } as const;
+    for (const seq of [10, 11, 12]) {
+      socket.emitMessage({ type: "event", seq, payload: { type: "message_end", message } });
+    }
+    expect(getEntries).toHaveBeenCalledTimes(2);
+    firstRead.resolve({ entries: [notice], leafId: notice.id });
+    await vi.waitFor(() => expect(getEntries).toHaveBeenCalledTimes(3));
+    expect(getEntries).toHaveBeenLastCalledWith("s1", "notice-1");
+    window.dispatchEvent(new Event("online"));
+    await vi.waitFor(() => expect(useChatStore.getState().items.filter((item) => item.kind === "notice")
+      .map((item) => item.entryId)).toEqual(["notice-1", "notice-2"]));
+    expect(getEntries).toHaveBeenCalledTimes(4);
+    expect(getEntries).toHaveBeenLastCalledWith("s1", "notice-1");
+    expect(useSessionStore.getState()).toMatchObject({ lastEntryId: "e1", lastSeq: 12 });
   });
 
   test("刷新页面按 URL hash 恢复活动会话历史，并携带 lastSeq=0&lastEntryId 恢复挂起审批", async () => {

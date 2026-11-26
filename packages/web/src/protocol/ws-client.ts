@@ -223,6 +223,10 @@ export class SessionWsClient {
     this.options.onStatusChange("closed");
   }
 
+  isDisconnected(): boolean {
+    return this.socket === null;
+  }
+
   send(message: WsClientMessage): boolean {
     if (!this.socket || this.socket.readyState !== this.WebSocketCtor.OPEN) return false;
     this.socket.send(JSON.stringify(message));

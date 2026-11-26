@@ -26,7 +26,7 @@ export function App({ autoBootstrap = true }: AppProps) {
   const selectAsset = useAssetStore((s) => s.selectAsset);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTabId>("map");
-  const [attachments, setAttachments] = useState<string[]>([]);
+  const [attachments, setAttachments] = useState<Array<{ assetId: string }>>([]);
 
   useEffect(() => {
     setAttachments([]);
@@ -45,11 +45,17 @@ export function App({ autoBootstrap = true }: AppProps) {
   }, [windowTitle]);
 
   const handleInsertAssetRef = (assetId: string) => {
-    setAttachments((prev) => (prev.includes(assetId) ? prev : [...prev, assetId]));
+    setAttachments((prev) => prev.some((attachment) => attachment.assetId === assetId)
+      ? prev : [...prev, { assetId }]);
   };
 
   const handleRemoveAttachment = (assetId: string) => {
-    setAttachments((prev) => prev.filter((id) => id !== assetId));
+    setAttachments((prev) => prev.filter((attachment) => attachment.assetId !== assetId));
+  };
+
+  const handleAttachmentsSent = (assetIds: readonly string[]) => {
+    const submitted = attachments.filter((attachment) => assetIds.includes(attachment.assetId));
+    setAttachments((prev) => prev.filter((attachment) => !submitted.includes(attachment)));
   };
 
   const handleOpenAsset = (assetId: string) => {
@@ -85,9 +91,9 @@ export function App({ autoBootstrap = true }: AppProps) {
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <SessionSidebar />
         <ChatPane
-          attachments={attachments}
+          attachments={attachments.map((attachment) => attachment.assetId)}
           onRemoveAttachment={handleRemoveAttachment}
-          onClearAttachments={() => setAttachments([])}
+          onAttachmentsSent={handleAttachmentsSent}
           onOpenAsset={handleOpenAsset}
         />
         <WorkspacePanel
