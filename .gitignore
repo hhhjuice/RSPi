@@ -1,0 +1,17 @@
+.DS_Store
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.pnpm-store/
+
+.env
+.env.*
+!.env.example
+auth.json
+mcp-auth.json
+.npmrc.local
+
+/.rspi/
+/.pi/
+/outputs/

@@ -1,0 +1,10 @@
+{
+  "name": "@rspi/extension-plan",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --target node24 --clean",
+    "test": "vitest run --passWithNoTests"
+  }
+}
