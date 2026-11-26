@@ -6,5 +6,8 @@
   "scripts": {
     "build": "tsup src/app.ts --format esm --target node24 --clean",
     "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@rspi/protocol": "workspace:*"
   }
 }

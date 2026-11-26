@@ -6,5 +6,14 @@
   "scripts": {
     "build": "tsup src/index.ts --format esm --target node24 --clean",
     "test": "vitest run --passWithNoTests"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.6.1"
   }
 }

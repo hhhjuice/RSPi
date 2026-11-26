@@ -1,1 +1,57 @@
-export {};
+import type {
+  ContextUsage,
+  CustomEntry,
+  JsonAgentSessionEvent,
+  RpcCommand,
+  RpcExtensionUIRequest,
+  RpcExtensionUIResponse,
+  SessionStats,
+} from "@earendil-works/pi-coding-agent";
+import type { GeoAsset, Plan } from "./domain.js";
+
+export type { GeoAsset, Plan, PlanStep, Project, RemoteRef, SessionSummary } from "./domain.js";
+
+export interface RspiEntryData {
+  "rspi-plan": Plan;
+  "rspi-asset": GeoAsset;
+  "rspi-task": { taskId: string; status: "running" | "done" | "failed" | "cancelled" };
+  "rspi-report": { taskId: string; path: string; summary: string };
+}
+
+/** 已知 RSPi 条目，保留 Pi 的 id、parentId 和 timestamp 用于重放。 */
+export type RspiEntry = {
+  [K in keyof RspiEntryData]: CustomEntry<RspiEntryData[K]> & {
+    customType: K;
+    data: RspiEntryData[K];
+  };
+}[keyof RspiEntryData];
+
+export interface SessionState {
+  status: "running" | "idle" | "reclaimed";
+  model?: { provider: string; modelId: string };
+  contextUsage?: ContextUsage;
+  usage?: Pick<SessionStats, "tokens" | "cost">;
+}
+
+// 清除状态栏或组件时，RPC 的 JSON 序列化会省略 undefined 字段。
+type WireUiRequest = Exclude<RpcExtensionUIRequest, { method: "setStatus" | "setWidget" }>
+  | (Omit<Extract<RpcExtensionUIRequest, { method: "setStatus" }>, "statusText"> & { statusText?: string })
+  | (Omit<Extract<RpcExtensionUIRequest, { method: "setWidget" }>, "widgetLines"> & { widgetLines?: string[] });
+
+export type WsServerMessage =
+  | { type: "event"; seq: number; payload: JsonAgentSessionEvent }
+  | { type: "ui_request"; request: WireUiRequest }
+  | { type: "session_state"; state: SessionState };
+
+type RpcPrompt = Extract<RpcCommand, { type: "prompt" }>;
+
+export type WsClientMessage =
+  | {
+      type: "prompt";
+      text: string;
+      images?: RpcPrompt["images"];
+      attachments?: string[];
+      mode?: RpcPrompt["streamingBehavior"];
+    }
+  | Extract<RpcCommand, { type: "abort" | "set_model" | "compact" }>
+  | { type: "ui_response"; response: RpcExtensionUIResponse };

@@ -1,0 +1,91 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { loadConfig } from "./config.js";
+
+let workspace: string;
+let agentDir: string;
+beforeEach(() => {
+  workspace = mkdtempSync(join(tmpdir(), "rspi-config-"));
+  agentDir = join(workspace, "global");
+  mkdirSync(agentDir);
+  mkdirSync(join(workspace, ".pi"));
+});
+afterEach(() => rmSync(workspace, { recursive: true, force: true }));
+
+it("loads independent defaults when both files are absent", () => {
+  const { config, errors } = loadConfig({ workspace, agentDir, trusted: true });
+  expect(errors).toEqual([]);
+  expect(config.permissions.uploadConfirmBytes).toBe(524288000);
+  expect(config.imageBudget).toEqual({ keep: 3, slack: 3 });
+  expect(config.transfer.servers).toEqual({});
+  config.permissions.bashAllowlist.pop();
+  expect(loadConfig({ workspace, agentDir }).config.permissions.bashAllowlist).toContain("du");
+});
+
+it("merges trusted nested overrides before validation and replaces arrays", () => {
+  writeFileSync(join(agentDir, "rspi.json"), JSON.stringify({
+    imageBudget: { keep: 5 }, permissions: { bashAllowlist: ["ls", "du"] },
+    transfer: { servers: { demo: { adapter: "http", upload: { url: "https://example.test/u",
+      method: "POST", body: "raw", receipt: { handle: "$.path" } } } } }
+  }));
+  writeFileSync(join(workspace, ".pi/rspi.json"), JSON.stringify({
+    imageBudget: { slack: 0 }, permissions: { bashAllowlist: ["cat"] },
+    transfer: { servers: { demo: { download: { urlPattern: "^https://example", range: true } } } }
+  }));
+  const { config, errors } = loadConfig({ workspace, agentDir, trusted: true });
+  expect(errors).toEqual([]);
+  expect(config.imageBudget).toEqual({ keep: 5, slack: 0 });
+  expect(config.permissions.bashAllowlist).toEqual(["cat"]);
+  expect(config.transfer.servers.demo).toMatchObject({ upload: { method: "POST" }, download: { range: true } });
+});
+
+it("skips an unreadable project configuration unless trust was granted", () => {
+  writeFileSync(join(agentDir, "rspi.json"), '{"language":"en"}');
+  mkdirSync(join(workspace, ".pi/rspi.json"));
+  expect(loadConfig({ workspace, agentDir })).toMatchObject({ config: { language: "en" }, errors: [] });
+});
+
+it.each(['{"permissions":{"rules":[{"tool":"bash","action":"unknown"}]}}', '{', '{"imageBudget":{"keep":-1}}'])(
+  "reports unusable configuration and returns defaults for %s", (data) => {
+    writeFileSync(join(workspace, ".pi/rspi.json"), data);
+    const { config, errors } = loadConfig({ workspace, agentDir, trusted: true });
+    expect(errors.join(" ")).toContain(join(workspace, ".pi/rspi.json"));
+    expect(config.imageBudget.keep).toBe(3);
+    expect(config.permissions.rules).toEqual([]);
+  }
+);
+
+it.each(['{', '{"imageBudget":{"keep":-1}}'])(
+  "preserves global deny rules when the project layer is invalid (%s)", (badProject) => {
+    writeFileSync(join(agentDir, "rspi.json"), JSON.stringify({
+      permissions: { rules: [{ tool: "write", action: "deny" }] },
+    }));
+    writeFileSync(join(workspace, ".pi/rspi.json"), badProject);
+    const { config, errors } = loadConfig({ workspace, agentDir, trusted: true });
+    expect(config.permissions.rules).toEqual([{ tool: "write", action: "deny" }]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain(join(workspace, ".pi/rspi.json"));
+    expect(errors[0]).not.toContain(join(agentDir, "rspi.json"));
+  }
+);
+
+it("applies a valid project layer after an invalid global layer", () => {
+  writeFileSync(join(agentDir, "rspi.json"), '{"language":false}');
+  writeFileSync(join(workspace, ".pi/rspi.json"), '{"language":"ja","imageBudget":{"keep":4}}');
+  const { config, errors } = loadConfig({ workspace, agentDir, trusted: true });
+  expect(config.language).toBe("ja");
+  expect(config.imageBudget).toEqual({ keep: 4, slack: 3 });
+  expect(errors.join(" ")).toContain(join(agentDir, "rspi.json"));
+});
+
+it("reports both layers if neither can be applied", () => {
+  writeFileSync(join(agentDir, "rspi.json"), "{");
+  writeFileSync(join(workspace, ".pi/rspi.json"), "[]");
+  const { config, errors } = loadConfig({ workspace, agentDir, trusted: true });
+  expect(config.imageBudget).toEqual({ keep: 3, slack: 3 });
+  expect(errors).toHaveLength(2);
+  expect(errors[0]).toContain(join(agentDir, "rspi.json"));
+  expect(errors[1]).toContain(join(workspace, ".pi/rspi.json"));
+});

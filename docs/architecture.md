@@ -850,6 +850,13 @@ sequenceDiagram
 | 14 | 多个 RPC 子进程同时运行，再加上子智能体，内存占用较大 | 限制最大活动会话数；空闲回收 |
 | 15 | 审批无限期挂起，导致会话一直无法回收 | 挂起期间不回收；前端在侧栏显示“待处理”标记 |
 
+**阶段 0 实测（2026-11-26，Pi 1.6.1）**
+
+- Node 24.22.3 的 `node:sqlite` 支持 FTS5 建表、写入和 `MATCH` 查询。10 轮并发验证中，每轮由 12 个独立进程打开同一新账本，累计写入 7,200 条记录。每轮的行数和 `integrity_check` 均通过。
+- `rspi --mode rpc` 可响应 `get_state`。`RpcClient.onEvent` 收到的自定义条目形如 `{type: "entry_appended", entry: {type: "custom", customType: "rspi-task", id, data, …}}`。`get_entries` 返回的历史中含有相同 ID 的条目。
+- `ctx.ui.notify` 和 `ctx.ui.confirm` 均产生独立的 `extension_ui_request`。已通过 RPC 标准输入发送带原请求 ID 和 `confirmed: true` 的 `extension_ui_response`，并验证扩展收到了确认。Pi 1.6.1 的 `RpcClient.onEvent` 监听器类型只声明了会话事件，且客户端缺少公开的 UI 回复方法。M14 实现审批桥接时需要访问 RPC 标准输入。
+- 通过 Streamable HTTP 连接 ERS，Pi 与服务端协商使用 `2025-11-25`，`tools/list` 返回 37 个工具。可用 `pnpm rspi doctor` 对当前配置重新检查。
+
 ---
 
 ## 11. 演进路线（v1 不做，但已预留接口）
