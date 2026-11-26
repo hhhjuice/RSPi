@@ -406,4 +406,80 @@ describe("useChatStore", () => {
       expect(last.errorMessage).toBe("上游模型超时");
     }
   });
+
+  test("长回复溢出缺失 message_start 时，message_end 命中已持久化条目后清除临时占位项不重复", () => {
+    const store = useChatStore.getState();
+    store.hydrateEntries([
+      {
+        type: "message",
+        id: "e-long",
+        parentId: null,
+        timestamp: "2026-11-26T12:00:00.000Z",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "text", text: "完整长回复内容" },
+            { type: "toolCall", id: "tc-long", name: "bash", arguments: { command: "ls" } },
+          ],
+          api: "openai-completions",
+          provider: "mock",
+          model: "qwen3",
+          usage: emptyUsage,
+          stopReason: "toolUse",
+          timestamp: 777,
+        },
+      } as SessionEntry,
+    ]);
+
+    // 模拟环形缓冲挤掉了 message_start，tail 直接从 message_update 进来
+    store.applyEvent({
+      type: "message_update",
+      usage: emptyUsage,
+      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "尾部片段" },
+    } as JsonAgentSessionEvent);
+    expect(useChatStore.getState().items).toHaveLength(2);
+
+    // 紧接着 message_end 到达并按指纹命中 e-long，应清理临时流式气泡
+    store.applyEvent({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "完整长回复内容" },
+          { type: "toolCall", id: "tc-long", name: "bash", arguments: { command: "ls" } },
+        ],
+        api: "openai-completions",
+        provider: "mock",
+        model: "qwen3",
+        usage: emptyUsage,
+        stopReason: "toolUse",
+        timestamp: 777,
+      },
+    } as JsonAgentSessionEvent);
+
+    const state = useChatStore.getState();
+    expect(state.items).toHaveLength(1);
+    expect(state.items[0].entryId).toBe("e-long");
+    expect(state.streamingMessageId).toBeNull();
+  });
+
+  test("工具参数流式中断（stopReason aborted/error）时工具卡片退出 streaming_args 收口为 error", () => {
+    const store = useChatStore.getState();
+    store.applyEvent({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "tc-aborted", name: "bash", arguments: { command: "sleep 99" } }],
+        api: "openai-completions",
+        provider: "mock",
+        model: "qwen3",
+        usage: emptyUsage,
+        stopReason: "aborted",
+        timestamp: 888,
+      },
+    } as JsonAgentSessionEvent);
+
+    expect(useChatStore.getState().toolCalls["tc-aborted"].status).toBe("error");
+    expect(useChatStore.getState().toolCalls["tc-aborted"].isError).toBe(true);
+  });
 });

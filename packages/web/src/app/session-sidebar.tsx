@@ -58,6 +58,7 @@ export function SessionSidebar() {
   const activePendingCount = useUiRequestStore((s) => s.pendingDialogs.length);
 
   const [registerOpen, setRegisterOpen] = useState(false);
+  const [removeConfirmOpen, setRemoveConfirmOpen] = useState(false);
   const [rootPath, setRootPath] = useState("");
   const [projectName, setProjectName] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -106,7 +107,8 @@ export function SessionSidebar() {
           {activeProject && (
             <button
               type="button"
-              onClick={() => void removeProject(activeProject.id)}
+              aria-label="移除当前项目"
+              onClick={() => setRemoveConfirmOpen(true)}
               title="从列表移除项目（不删除本地文件）"
               className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-destructive cursor-pointer"
             >
@@ -254,7 +256,7 @@ export function SessionSidebar() {
                       e.stopPropagation();
                       void closeSession(session.id);
                     }}
-                    className="absolute right-1.5 top-1.5 rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-destructive group-hover:opacity-100 cursor-pointer"
+                    className="absolute right-1.5 top-1.5 rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-destructive group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 cursor-pointer"
                   >
                     <PowerOff className="h-3 w-3" />
                   </button>
@@ -264,6 +266,33 @@ export function SessionSidebar() {
           })
         )}
       </nav>
+
+      <Dialog open={removeConfirmOpen} onOpenChange={setRemoveConfirmOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>确认移除项目</DialogTitle>
+            <DialogDescription>
+              将从项目列表移除「{activeProject?.name}」并关闭其活动会话进程，本地目录与会话文件不会被删除。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setRemoveConfirmOpen(false)}>
+              取消
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() => {
+                if (!activeProject) return;
+                setRemoveConfirmOpen(false);
+                void removeProject(activeProject.id);
+              }}
+            >
+              确认移除
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={registerOpen} onOpenChange={setRegisterOpen}>
         <DialogContent>

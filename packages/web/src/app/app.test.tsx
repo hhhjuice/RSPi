@@ -160,4 +160,52 @@ describe("App three-column workbench", () => {
     expect(screen.getByText(/需要身份令牌/)).toBeInTheDocument();
     expect(screen.getByText(/\?token=/)).toBeInTheDocument();
   });
+
+  test("移除项目前需二次确认，且发送消息后清空已引用的 @assetId 附件", async () => {
+    const user = userEvent.setup();
+    const removeSpy = vi.spyOn(useSessionStore.getState(), "removeProject").mockResolvedValue(undefined);
+    const sendSpy = vi.spyOn(useSessionStore.getState(), "sendPrompt").mockResolvedValue(true);
+
+    useSessionStore.setState({
+      projects: [{ id: "p1", name: "遥感项目", rootPath: "/data/rs" }],
+      activeProjectId: "p1",
+      sessions: [
+        {
+          id: "s1",
+          projectId: "p1",
+          name: "主会话",
+          updatedAt: "2026-11-26T12:00:00Z",
+          state: { status: "idle", pendingUiCount: 0 },
+        },
+      ],
+      activeSessionId: "s1",
+      connectionStatus: "connected",
+      sessionState: { status: "idle", pendingUiCount: 0 },
+    });
+    useAssetStore.getState().hydrateAssets([
+      { assetId: "a1", kind: "raster", localPath: "data/scene.tif" },
+    ]);
+
+    render(<App autoBootstrap={false} />);
+
+    // 点击移除项目图标先弹确认框，不直接调用 removeProject
+    await user.click(screen.getByRole("button", { name: /移除当前项目/ }));
+    expect(removeSpy).not.toHaveBeenCalled();
+    const confirmDialog = screen.getByRole("dialog");
+    await user.click(within(confirmDialog).getByRole("button", { name: /确认移除/ }));
+    expect(removeSpy).toHaveBeenCalledWith("p1");
+
+    // 引用资产并发送后，@a1 芯片应清空，第二次发送不再携带 @a1
+    await user.click(screen.getByRole("tab", { name: /资产/ }));
+    await user.click(screen.getByRole("button", { name: "引用" }));
+    expect(screen.getByText("@a1")).toBeInTheDocument();
+
+    const textarea = screen.getByPlaceholderText(/输入遥感分析指令/i);
+    await user.type(textarea, "分析影像{Enter}");
+    expect(sendSpy).toHaveBeenLastCalledWith({ text: "分析影像", attachments: ["a1"] });
+    expect(screen.queryByText("@a1")).not.toBeInTheDocument();
+
+    removeSpy.mockRestore();
+    sendSpy.mockRestore();
+  });
 });

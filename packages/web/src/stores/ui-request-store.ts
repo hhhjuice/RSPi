@@ -27,6 +27,8 @@ export interface UiRequestStoreState {
   dismissModal(): void;
   openModal(id: string): void;
   setSubmitting(id: string, value: boolean): void;
+  clearSubmitting(id?: string): void;
+  clearPendingDialogs(): void;
   pushNotification(message: string, level?: UiNotification["level"]): void;
   dismissNotification(id: string): void;
   consumeEditorPrefill(): void;
@@ -81,8 +83,11 @@ export const useUiRequestStore = create<UiRequestStoreState>((set) => ({
         const pendingDialogs = exists
           ? state.pendingDialogs.map((item) => (item.id === request.id ? request : item))
           : [...state.pendingDialogs, request];
+        const submittingIds = { ...state.submittingIds };
+        delete submittingIds[request.id];
         return {
           pendingDialogs,
+          submittingIds,
           activeModalId: request.id,
         };
       });
@@ -166,6 +171,26 @@ export const useUiRequestStore = create<UiRequestStoreState>((set) => ({
       if (value) next[id] = true;
       else delete next[id];
       return { submittingIds: next };
+    });
+  },
+
+  clearSubmitting(id) {
+    set((state) => {
+      if (id === undefined) {
+        return Object.keys(state.submittingIds).length > 0 ? { submittingIds: {} } : state;
+      }
+      if (!state.submittingIds[id]) return state;
+      const next = { ...state.submittingIds };
+      delete next[id];
+      return { submittingIds: next };
+    });
+  },
+
+  clearPendingDialogs() {
+    set({
+      pendingDialogs: [],
+      activeModalId: null,
+      submittingIds: {},
     });
   },
 

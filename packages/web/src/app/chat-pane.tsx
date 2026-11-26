@@ -50,10 +50,16 @@ function ConnectionBadge({ status }: { status: string }) {
 export interface ChatPaneProps {
   attachments: string[];
   onRemoveAttachment: (assetId: string) => void;
+  onClearAttachments: () => void;
   onOpenAsset?: (assetId: string) => void;
 }
 
-export function ChatPane({ attachments, onRemoveAttachment, onOpenAsset }: ChatPaneProps) {
+export function ChatPane({
+  attachments,
+  onRemoveAttachment,
+  onClearAttachments,
+  onOpenAsset,
+}: ChatPaneProps) {
   const sessions = useSessionStore((s) => s.sessions);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const connectionStatus = useSessionStore((s) => s.connectionStatus);
@@ -165,7 +171,11 @@ export function ChatPane({ attachments, onRemoveAttachment, onOpenAsset }: ChatP
         disabled={!activeSessionId}
         attachments={attachments}
         onRemoveAttachment={onRemoveAttachment}
-        onSend={sendPrompt}
+        onSend={async (input) => {
+          const ok = await sendPrompt(input);
+          if (ok && attachments.length > 0) onClearAttachments();
+          return ok;
+        }}
         onAbort={abortRun}
       />
     </main>

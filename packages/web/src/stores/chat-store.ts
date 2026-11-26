@@ -182,12 +182,16 @@ function parseAssistantBlocks(
       const name = typeof block.name === "string" ? block.name : "tool";
       const args = isRecord(block.arguments) ? block.arguments : {};
       const existing = nextToolCalls[id];
+      const abortedOrFailed =
+        stopReason === "error" || stopReason === "aborted" || stopReason === "length";
       const defaultStatus: ToolCallState["status"] =
         existing && existing.status !== "streaming_args"
           ? existing.status
           : stopReason === "toolUse"
             ? "running"
-            : "streaming_args";
+            : abortedOrFailed
+              ? "error"
+              : "streaming_args";
       nextToolCalls = {
         ...nextToolCalls,
         [id]: {
@@ -198,7 +202,7 @@ function parseAssistantBlocks(
           status: defaultStatus,
           partialResult: existing?.partialResult,
           result: existing?.result,
-          isError: existing?.isError,
+          isError: existing?.isError ?? (abortedOrFailed && defaultStatus === "error" ? true : undefined),
           durationMs: existing?.durationMs,
           parentToolCallId: existing?.parentToolCallId,
         },
@@ -372,7 +376,15 @@ function upsertAgentMessage(
         errorMessage,
         isStreaming: options.isStreaming,
       };
-      const items = state.items.map((item) => (item.id === existingItem.id ? updated : item));
+      const orphanStreamingId =
+        options.phase === "end" &&
+        state.streamingMessageId &&
+        state.streamingMessageId !== existingItem.id
+          ? state.streamingMessageId
+          : null;
+      const items = state.items
+        .filter((item) => !(orphanStreamingId && item.id === orphanStreamingId && !item.entryId))
+        .map((item) => (item.id === existingItem.id ? updated : item));
       for (const key of keys) nextKeyMap[key] = existingItem.id;
       return {
         ...state,

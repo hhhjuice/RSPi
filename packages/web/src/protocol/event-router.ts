@@ -69,6 +69,9 @@ export function dispatchServerMessage(
     }
 
     case "session_state": {
+      if (frame.state.status === "reclaimed" || frame.state.pendingUiCount === 0) {
+        useUiRequestStore.getState().clearPendingDialogs();
+      }
       callbacks.onSessionState?.(sessionId, frame.state);
       return;
     }
@@ -85,6 +88,9 @@ export function dispatchServerMessage(
     }
 
     case "command_error": {
+      if (!frame.command || frame.command === "ui_response") {
+        useUiRequestStore.getState().clearSubmitting();
+      }
       callbacks.onCommandError?.(frame.message);
       useUiRequestStore.getState().pushNotification(frame.message, "error");
       return;

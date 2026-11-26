@@ -20,11 +20,17 @@ export function App({ autoBootstrap = true }: AppProps) {
   const dispose = useSessionStore((s) => s.dispose);
   const respondUi = useSessionStore((s) => s.respondUi);
   const authRequired = useSessionStore((s) => s.authRequired);
+  const activeProjectId = useSessionStore((s) => s.activeProjectId);
+  const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const windowTitle = useUiRequestStore((s) => s.windowTitle);
   const selectAsset = useAssetStore((s) => s.selectAsset);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTabId>("map");
   const [attachments, setAttachments] = useState<string[]>([]);
+
+  useEffect(() => {
+    setAttachments([]);
+  }, [activeProjectId, activeSessionId]);
 
   useEffect(() => {
     if (!autoBootstrap) return;
@@ -81,6 +87,7 @@ export function App({ autoBootstrap = true }: AppProps) {
         <ChatPane
           attachments={attachments}
           onRemoveAttachment={handleRemoveAttachment}
+          onClearAttachments={() => setAttachments([])}
           onOpenAsset={handleOpenAsset}
         />
         <WorkspacePanel

@@ -135,4 +135,28 @@ describe("useUiRequestStore", () => {
     expect(isPlanConfirmation(genericSelect)).toBe(false);
     expect(isPlanConfirmation(confirmReq)).toBe(false);
   });
+
+  test("重连重发同 id 清除提交锁，clearPendingDialogs 清理所有幽灵挂起项", () => {
+    const store = useUiRequestStore.getState();
+    const req: InteractiveUiRequest = {
+      type: "extension_ui_request",
+      id: "u-lock",
+      method: "confirm",
+      title: "允许？",
+      message: "echo 1",
+    };
+    store.receiveRequest(req);
+    store.setSubmitting("u-lock", true);
+    expect(useUiRequestStore.getState().submittingIds["u-lock"]).toBe(true);
+
+    // 断线重连重放同 id 时应解除旧提交锁允许再次操作
+    store.receiveRequest(req);
+    expect(useUiRequestStore.getState().submittingIds["u-lock"]).toBeUndefined();
+
+    store.setSubmitting("u-lock", true);
+    store.clearPendingDialogs();
+    expect(useUiRequestStore.getState().pendingDialogs).toEqual([]);
+    expect(useUiRequestStore.getState().activeModalId).toBeNull();
+    expect(useUiRequestStore.getState().submittingIds).toEqual({});
+  });
 });
