@@ -8,11 +8,12 @@
   },
   "scripts": {
     "build": "tsup src/bin.ts src/doctor-probe.ts --format esm --target node24 --clean --publicDir ../../resources",
-    "test": "vitest run --passWithNoTests"
+    "test": "pnpm --filter @rspi/cli... run build && vitest run --passWithNoTests"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.6.1",
-    "@rspi/core": "workspace:*"
+    "@rspi/core": "workspace:*",
+    "@rspi/server": "workspace:*"
   },
   "tsup": {
     "removeNodeProtocol": false

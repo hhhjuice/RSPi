@@ -9,7 +9,7 @@
   "scripts": {
     "build": "pnpm -r run build",
     "typecheck": "tsc -p tsconfig.json && tsc -p packages/web/tsconfig.json",
-    "test": "vitest run --passWithNoTests",
+    "test": "pnpm --filter @rspi/cli... run build && vitest run --passWithNoTests",
     "rspi": "node packages/cli/dist/bin.js"
   },
   "devDependencies": {

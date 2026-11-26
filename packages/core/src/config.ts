@@ -44,6 +44,7 @@ export const RspiConfigSchema = Type.Object({
     maxConcurrency: Type.Integer({ minimum: 1, maximum: 4 }),
   }, closed),
   limits: Type.Object({ geoIndexMaxPixels: Type.Integer({ minimum: 1 }) }, closed),
+  web: Type.Object({ dataRoots: strings }, closed),
   language: text,
 }, closed);
 
@@ -62,6 +63,7 @@ export function defaultConfig(): RspiConfig {
     memory: { reflectOnSessionEnd: false },
     subagent: { maxTasks: 8, maxConcurrency: 4 },
     limits: { geoIndexMaxPixels: 16_000_000 },
+    web: { dataRoots: [] },
     language: "zh-CN",
   };
 }

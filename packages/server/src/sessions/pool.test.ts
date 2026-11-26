@@ -1,0 +1,416 @@
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
+import type { WsServerMessage } from "@rspi/protocol";
+import { afterEach, expect, it, vi } from "vitest";
+import { SessionPool } from "./pool.js";
+
+const cliPath = fileURLToPath(new URL("./__fixtures__/rpc.mjs", import.meta.url));
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); });
+
+async function setup(options: { idleTtlMs?: number; bufferSize?: number } = {}) {
+  const rootPath = await realpath(await mkdtemp(join(tmpdir(), "rspi-session-")));
+  const target = { rootPath, sessionFile: join(rootPath, "session.jsonl"), id: "s" };
+  const pool = new SessionPool({ cliPath, agentDir: rootPath, maxSessions: 1, ...options });
+  cleanups.push(async () => { await pool.shutdown(); await rm(rootPath, { recursive: true, force: true }); });
+  return { pool, target, rootPath };
+}
+
+it("shares startup, enforces capacity, and releases the slot after close or exit", async () => {
+  const { pool, target, rootPath } = await setup();
+  const a = pool.open(target);
+  const b = pool.open(target);
+  await expect(pool.open({ ...target, id: "other" })).rejects.toMatchObject({ status: 503 });
+  const [session, copy] = await Promise.all([a, b]);
+  expect(session).toBe(copy);
+  const starts = (await readFile(join(rootPath, "start.log"), "utf8")).trim().split("\n");
+  expect(starts.map((line) => JSON.parse(line))).toEqual([{
+    args: ["--mode", "rpc", "--extension", fileURLToPath(new URL("./dialog-lifecycle.ts", import.meta.url)), "--session", target.sessionFile],
+    cwd: rootPath, agent: rootPath,
+  }]);
+  const replaced = Promise.all([pool.close(target.id), pool.close(target.id)]);
+  await replaced;
+  const fresh = await pool.open(target);
+  await expect(fresh.dispatch({ type: "prompt", text: "exit" })).rejects.toThrow();
+  await expect.poll(() => fresh.state.status).toBe("reclaimed");
+  expect(await pool.open(target)).not.toBe(fresh);
+});
+
+it("preserves prompt fields, cumulative usage and idle after settled precedes acknowledgement", async () => {
+  const { pool, target } = await setup();
+  const session = await pool.open(target);
+  const images = [{ type: "image" as const, mimeType: "image/png", data: "AA==" }];
+  await session.dispatch({ type: "prompt", text: "look", attachments: ["asset-a", "asset-b"], images, mode: "steer" });
+  const { entries } = await session.getEntries();
+  expect(entries[0]).toMatchObject({ data: { message: expect.stringMatching(/look\s+@asset-a\s+@asset-b/), images, streamingBehavior: "steer" } });
+  await expect.poll(() => session.state).toMatchObject({ status: "idle", usage: { tokens: { total: 3 }, cost: 0.01 }, model: { provider: "p", modelId: "m" } });
+});
+
+it("keeps all four dialogs pending while offline and accepts only the first valid reply", async () => {
+  const { pool, target, rootPath } = await setup({ idleTtlMs: 100 });
+  const session = await pool.open(target);
+  await session.dispatch({ type: "prompt", text: "dialogs" });
+  await delay(180);
+  expect(session.state.status).not.toBe("reclaimed");
+  const frames: WsServerMessage[] = [];
+  await session.subscribe(undefined, (m) => frames.push(m));
+  expect(frames.flatMap(m => m.type === "ui_request" ? [m.request.method] : [])).toEqual(["select", "confirm", "input", "editor"]);
+  await expect(session.dispatch({ type: "ui_response", response: { type: "extension_ui_response", id: "select", value: "B" } })).rejects.toMatchObject({ status: 400 });
+  const reply = { type: "ui_response" as const, response: { type: "extension_ui_response" as const, id: "select", value: "A" } };
+  const results = await Promise.allSettled([session.dispatch(reply), session.dispatch(reply)]);
+  expect(results.some(r => r.status === "fulfilled")).toBe(true);
+  for (const id of ["confirm", "input", "editor"]) {
+    await session.dispatch({ type: "ui_response", response: { type: "extension_ui_response", id, cancelled: true } });
+  }
+  await expect.poll(async () => (await readFile(join(rootPath, "answers.log"), "utf8")).trim().split("\n").length).toBe(4);
+  expect(frames.filter(m => m.type === "ui_resolved")).toHaveLength(4);
+  await expect.poll(() => session.state.status).toBe("reclaimed");
+});
+
+it("does not reclaim a running agent between agent_end and agent_settled", async () => {
+  const { pool, target } = await setup({ idleTtlMs: 100 });
+  const s = await pool.open(target);
+  await s.dispatch({ type: "prompt", text: "hang" });
+  await delay(180);
+  expect(s.state.status).toBe("running");
+  await s.dispatch({ type: "abort" });
+  await expect.poll(() => s.state.status).toBe("reclaimed");
+});
+
+it("replays the ring or persisted entries, then delivers concurrent events in sequence", async () => {
+  const { pool, target, rootPath } = await setup({ bufferSize: 3 });
+  const s = await pool.open(target);
+  const messages: WsServerMessage[] = [];
+  const stop = await s.subscribe(undefined, (m) => messages.push(m));
+  await s.dispatch({ type: "prompt", text: "first" });
+  const first = messages.filter(m => m.type === "event");
+  expect(first.map(m => m.payload.type)).toEqual(["entry_appended", "agent_settled"]);
+  stop();
+  await s.dispatch({ type: "prompt", text: "second" });
+  const replay: WsServerMessage[] = [];
+  const detach = await s.subscribe(first[1].seq, (m) => replay.push(m));
+  expect(replay.filter(m => m.type === "event").map(m => m.seq)).toEqual([first[1].seq + 1, first[1].seq + 2]);
+  detach();
+  await s.dispatch({ type: "prompt", text: "third" });
+  replay.length = 0;
+  const subscribing = s.subscribe(first[1].seq, (m) => replay.push(m), "1");
+  await expect.poll(async () => readFile(join(rootPath, "reads.log"), "utf8"), { interval: 2 }).toContain('"since":"1"');
+  await s.dispatch({ type: "prompt", text: "fourth" });
+  await subscribing;
+  const history = replay.find(m => m.type === "history");
+  expect(history).toMatchObject({ entries: [{ id: "2" }, { id: "3" }], leafId: "3" });
+  expect(replay.filter(m => m.type === "event").map(m => m.seq)).toEqual([first[1].seq + 5, first[1].seq + 6]);
+});
+
+it("releases a completed manual compaction even without an agent_settled event", async () => {
+  const { pool, target } = await setup({ idleTtlMs: 90 });
+  const s = await pool.open(target);
+  await s.dispatch({ type: "compact" });
+  expect(s.state.status).toBe("idle");
+  await expect.poll(() => s.state.status).toBe("reclaimed");
+});
+
+it("rejects overlapping compact commands and leaves abort available", async () => {
+  const { pool, target } = await setup();
+  const s = await pool.open(target);
+  const frames: WsServerMessage[] = [];
+  await s.subscribe(undefined, m => frames.push(m));
+  const first = s.dispatch({ type: "compact", customInstructions: "wait for abort" });
+  void first.catch(() => {});
+  try {
+    await expect.poll(() => frames.some(m => m.type === "event" && m.payload.type === "compaction_start")).toBe(true);
+    await expect(s.dispatch({ type: "compact" })).rejects.toMatchObject({ status: 409 });
+    await s.dispatch({ type: "abort" });
+    await first;
+  } finally {
+    if (s.state.status === "running") await s.dispatch({ type: "abort" }).catch(() => {});
+  }
+  expect(frames.filter(m => m.type === "event" && m.payload.type === "compaction_start")).toHaveLength(1);
+  await s.dispatch({ type: "compact" });
+});
+
+it("peeks without spawning and closes project sessions including a session still starting", async () => {
+  const { pool, target } = await setup();
+  expect(pool.peek(target.id)).toBeUndefined();
+  const starting = pool.open(target);
+  const closing = pool.closeProject(target.rootPath);
+  expect(pool.peek(target.id)).toBeUndefined();
+  await Promise.allSettled([starting, closing]);
+  const reopened = await pool.open(target);
+  expect(pool.peek(target.id)).toBe(reopened);
+  await pool.closeProject(target.rootPath);
+  expect(reopened.state.status).toBe("reclaimed");
+});
+
+it("does not reopen a closing session when its project authorization is withdrawn", async () => {
+  const { pool, target, rootPath } = await setup();
+  const current = await pool.open(target);
+  const closing = pool.close(target.id);
+  const registration = new AbortController();
+  const opening = pool.open(target, registration.signal);
+  registration.abort(new Error("project removed"));
+  await expect(opening).rejects.toThrow("project removed");
+  await closing;
+  expect(current.state.status).toBe("reclaimed");
+  expect(pool.peek(target.id)).toBeUndefined();
+  expect((await readFile(join(rootPath, "start.log"), "utf8")).trim().split("\n")).toHaveLength(1);
+});
+
+it("restores all entries for an unknown sequence from another process", async () => {
+  const { pool, target } = await setup();
+  const s = await pool.open(target);
+  await s.dispatch({ type: "prompt", text: "existing" });
+  const frames: WsServerMessage[] = [];
+  await s.subscribe(Number.MAX_SAFE_INTEGER, message => frames.push(message));
+  expect(frames.find(m => m.type === "history")).toMatchObject({ entries: [{ id: "1" }] });
+});
+
+it("recovers an invalid entry cursor and stops delivery when a replaying socket disconnects", async () => {
+  const { pool, target } = await setup();
+  const s = await pool.open(target);
+  await s.dispatch({ type: "prompt", text: "existing" });
+  const frames: WsServerMessage[] = [];
+  const cancel = new AbortController();
+  const replay = s.subscribe(0, message => frames.push(message), undefined, cancel.signal);
+  cancel.abort();
+  await replay;
+  expect(frames).toEqual([]);
+  await s.subscribe(0, message => frames.push(message), "unknown");
+  expect(frames.find(m => m.type === "history")).toMatchObject({ entries: [{ id: "1" }] });
+});
+
+it("resumes a real Pi session and answers its extension dialog while the prompt is pending", async () => {
+  vi.stubEnv("PI_OFFLINE", "1");
+  cleanups.push(async () => { vi.unstubAllEnvs(); });
+  const rootPath = await realpath(await mkdtemp(join(tmpdir(), "rspi-real-session-")));
+  const sessionFile = join(rootPath, "session.jsonl");
+  const id = "8f2156c7-53c7-42c6-a299-fd419f027715";
+  const timestamp = "2026-01-01T00:00:00.000Z";
+  const header = { type: "session", version: 3, id, timestamp, cwd: rootPath };
+  const saved = { type: "custom", customType: "rspi-task", id: "00112233", parentId: null, timestamp, data: { taskId: "test", status: "done" } };
+  await writeFile(sessionFile, [header, saved].map(row => JSON.stringify(row)).join("\n") + "\n");
+  const extensionDir = join(rootPath, "agent/extensions");
+  await mkdir(extensionDir, { recursive: true });
+  await copyFile(new URL("./__fixtures__/approval.ts", import.meta.url), join(extensionDir, "approval.ts"));
+  const piCli = fileURLToPath(new URL("cli.js", import.meta.resolve("@earendil-works/pi-coding-agent")));
+  const pool = new SessionPool({ cliPath: piCli, agentDir: join(rootPath, "agent") });
+  cleanups.push(async () => { await pool.shutdown(); await rm(rootPath, { recursive: true, force: true }); });
+  const s = await pool.open({ id, rootPath, sessionFile });
+  const initial = await s.getEntries();
+  expect(initial.entries).toContainEqual(saved);
+  expect(initial.entries).toContainEqual(expect.objectContaining({ customType: "fixture-loaded" }));
+  const frames: WsServerMessage[] = [];
+  await s.subscribe(undefined, m => frames.push(m));
+  const prompt = s.dispatch({ type: "prompt", text: "/fixture-approval" });
+  const dialog = () => frames.filter(m => m.type === "ui_request").find(m => m.request.method === "confirm");
+  await expect.poll(dialog).toBeDefined();
+  await s.dispatch({ type: "ui_response", response: { type: "extension_ui_response", id: dialog()!.request.id, confirmed: true } });
+  await prompt;
+  expect((await s.getEntries()).entries).toContainEqual(expect.objectContaining({ customType: "fixture-answered", data: { confirmed: true } }));
+  await expect(s.dispatch({ type: "set_model", provider: "missing", modelId: "missing" })).rejects.toThrow(/Model not found/);
+});
+
+it("clears only the real Pi dialog cancelled by the extension and then reclaims the idle session", async () => {
+  vi.stubEnv("PI_OFFLINE", "1");
+  cleanups.push(async () => { vi.unstubAllEnvs(); });
+  const rootPath = await realpath(await mkdtemp(join(tmpdir(), "rspi-cancel-dialog-")));
+  const agentDir = join(rootPath, "agent");
+  const extensionDir = join(agentDir, "extensions");
+  await mkdir(extensionDir, { recursive: true });
+  await copyFile(new URL("./__fixtures__/approval.ts", import.meta.url), join(extensionDir, "approval.ts"));
+  const piCli = fileURLToPath(new URL("cli.js", import.meta.resolve("@earendil-works/pi-coding-agent")));
+  const pool = new SessionPool({ cliPath: piCli, agentDir, idleTtlMs: 400 });
+  cleanups.push(async () => { await pool.shutdown(); await rm(rootPath, { recursive: true, force: true }); });
+  const s = await pool.open({ id: "cancel-dialog", rootPath, sessionFile: join(rootPath, "session.jsonl") });
+  const frames: WsServerMessage[] = [];
+  await s.subscribe(undefined, m => frames.push(m));
+  const prompt = s.dispatch({ type: "prompt", text: "/fixture-cancel-dialog" });
+  void prompt.catch(() => {});
+  try {
+    const dialogs = () => frames.flatMap(m =>
+      m.type === "ui_request" && m.request.method === "confirm" ? [m.request] : []);
+    await expect.poll(dialogs).toHaveLength(2);
+    const [cancelled, kept] = dialogs();
+    expect([cancelled.title, kept.title]).toEqual(["Cancel me", "Keep me"]);
+    await expect.poll(() => frames).toContainEqual({ type: "ui_resolved", id: cancelled.id });
+    const reconnect: WsServerMessage[] = [];
+    await s.subscribe(undefined, m => reconnect.push(m));
+    expect(reconnect.filter(m => m.type === "ui_request")).toEqual([{ type: "ui_request", request: kept }]);
+    await expect(s.dispatch({ type: "ui_response", response: {
+      type: "extension_ui_response", id: cancelled.id, confirmed: true,
+    } })).rejects.toMatchObject({ status: 409 });
+    await s.dispatch({ type: "ui_response", response: { type: "extension_ui_response", id: kept.id, confirmed: true } });
+    await prompt;
+    await expect.poll(() => s.state.status).toBe("reclaimed");
+  } finally {
+    await pool.shutdown();
+    await prompt.catch(() => {});
+  }
+});
+
+it("kills all children synchronously during process exit and rejects future opens", async () => {
+  const { pool, target } = await setup();
+  const session = await pool.open(target);
+  await session.dispatch({ type: "prompt", text: "hang" });
+  pool.terminateChildren();
+  await expect(pool.open(target)).rejects.toMatchObject({ status: 503 });
+  await expect.poll(() => session.state.status).toBe("reclaimed");
+});
+
+it("keeps a session while a live RSPi task continues after the agent has settled", async () => {
+  const { pool, target } = await setup({ idleTtlMs: 90 });
+  const s = await pool.open(target);
+  await s.dispatch({ type: "prompt", text: "task:a:running" });
+  await s.dispatch({ type: "prompt", text: "task:b:running" });
+  await s.dispatch({ type: "prompt", text: "task:b:cancelled" });
+  await delay(150);
+  expect(s.state.status).toBe("running");
+  await s.dispatch({ type: "prompt", text: "task:a:done" });
+  await expect.poll(() => s.state.status).toBe("reclaimed");
+});
+
+it("rejects an RPC process that exits before opening its session file", async () => {
+  const { pool, target } = await setup();
+  await expect(pool.open({ ...target, sessionFile: join(target.rootPath, "invalid.jsonl") })).rejects.toMatchObject({ status: 502 });
+  const recovered = await pool.open(target);
+  expect(pool.peek(target.id)).toBe(recovered);
+});
+
+
+it("preserves a partial run on overflow and emits a concurrently persisted entry once", async () => {
+  const { pool, target, rootPath } = await setup({ bufferSize: 3 });
+  const s = await pool.open({ ...target, sessionFile: join(rootPath, "late.jsonl") });
+  await s.dispatch({ type: "prompt", text: "saved" });
+  await s.dispatch({ type: "prompt", text: "stream" });
+  const frames: WsServerMessage[] = [];
+  const replay = s.subscribe(0, m => frames.push(m));
+  await expect.poll(() => readFile(join(rootPath, "reads.log"), "utf8")).toContain("get_entries");
+  await s.dispatch({ type: "prompt", text: "arrived during recovery" });
+  await replay;
+  const history = frames.find(m => m.type === "history");
+  expect(history?.entries.map(e => e.id)).toEqual(["1", "2"]);
+  const events = frames.filter(m => m.type === "event");
+  expect(events.map(m => m.payload.type)).toEqual(["agent_start", "message_update", "agent_settled"]);
+  expect(events[0].seq).toBe(history!.seq + 1);
+  expect(events[1].seq).toBe(events[0].seq + 1);
+  expect(events[2].seq).toBeGreaterThan(events[1].seq);
+});
+
+it("delivers the startup dialog to a reconnect before history can be read", async () => {
+  const { pool, target, rootPath } = await setup();
+  const s = await pool.open({ ...target, sessionFile: join(rootPath, "dialog.jsonl") });
+  const frames: WsServerMessage[] = [];
+  const replay = s.subscribe(0, m => frames.push(m));
+  void replay.catch(() => {});
+  await expect.poll(() => frames.find(m => m.type === "ui_request")?.request.id).toBe("startup");
+  await s.dispatch({ type: "ui_response", response: { type: "extension_ui_response", id: "startup", confirmed: true } });
+  await replay;
+  expect(frames.filter(m => m.type === "ui_request")).toHaveLength(1);
+  expect(frames).toContainEqual({ type: "ui_resolved", id: "startup" });
+  expect(frames.find(m => m.type === "history")).toBeDefined();
+});
+
+it.each(["close", "shutdown"] as const)("cancels a blocked startup handshake on %s", async action => {
+  const { pool, target, rootPath } = await setup();
+  const opened = pool.open({ ...target, sessionFile: join(rootPath, "slow.jsonl") });
+  const settled = Promise.allSettled([opened]);
+  await expect.poll(() => readFile(join(rootPath, "waiting"), "utf8")).toBe("ready");
+  await (action === "close" ? pool.close(target.id) : pool.shutdown());
+  expect((await settled)[0].status).toBe("rejected");
+  expect(pool.peek(target.id)).toBeUndefined();
+}, 2500);
+
+it("rejects a second target with the same id during startup or while active", async () => {
+  const { pool, target, rootPath } = await setup();
+  const pending = pool.open(target);
+  await expect(pool.open({ ...target, sessionFile: join(rootPath, "other.jsonl") }).then(() => true)).rejects.toMatchObject({ status: 409 });
+  await pending;
+  await expect(pool.open({ ...target, rootPath: join(rootPath, "other") }).then(() => true)).rejects.toMatchObject({ status: 409 });
+});
+
+
+it("expires only the Pi dialog with an explicit timeout without sending an answer", async () => {
+  const { pool, target, rootPath } = await setup({ idleTtlMs: 80 });
+  const s = await pool.open(target);
+  const frames: WsServerMessage[] = [];
+  await s.subscribe(undefined, m => frames.push(m));
+  await s.dispatch({ type: "prompt", text: "timed-dialogs" });
+  await delay(160);
+  expect(frames).toContainEqual({ type: "ui_resolved", id: "short" });
+  await expect(readFile(join(rootPath, "answers.log"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(s.state.status).not.toBe("reclaimed");
+  const reconnect: WsServerMessage[] = [];
+  await s.subscribe(undefined, m => reconnect.push(m));
+  expect(reconnect.filter(m => m.type === "ui_request").map(m => m.request.id)).toEqual(["long"]);
+});
+
+it("reports a real Pi session_start hook blocked before stdin binding and reclaims its process", async () => {
+  vi.stubEnv("PI_OFFLINE", "1");
+  cleanups.push(async () => { vi.unstubAllEnvs(); });
+  const rootPath = await realpath(await mkdtemp(join(tmpdir(), "rspi-blocked-start-")));
+  const agentDir = join(rootPath, "agent");
+  await mkdir(join(agentDir, "extensions"), { recursive: true });
+  await writeFile(join(agentDir, "extensions", "blocked.ts"), `
+    export default function(pi) {
+      pi.on("session_start", async (_event, ctx) => {
+        const timer = setInterval(() => {}, 1000);
+        try { await ctx.ui.confirm("Startup?", "Continue startup"); }
+        finally { clearInterval(timer); }
+      });
+    }
+  `);
+  const piCli = fileURLToPath(new URL("cli.js", import.meta.resolve("@earendil-works/pi-coding-agent")));
+  const pool = new SessionPool({ cliPath: piCli, agentDir });
+  cleanups.push(async () => { await pool.shutdown(); await rm(rootPath, { recursive: true, force: true }); });
+  const s = await pool.open({ id: "boot", rootPath, sessionFile: join(rootPath, "startup.jsonl") });
+  const frames: WsServerMessage[] = [];
+  const recovery = Promise.allSettled([s.subscribe(0, m => frames.push(m))]);
+  const id = frames.find(m => m.type === "ui_request")!.request.id;
+  // 仅推进父进程已知的 RPC 30 秒响应期限；子进程运行的是未经替换的 Pi。
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const response = s.dispatch({ type: "ui_response", response: { type: "extension_ui_response", id, confirmed: true } });
+    const outcome = Promise.allSettled([response]);
+    await delay(25);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect((await outcome)[0]).toMatchObject({ status: "rejected", reason: { status: 502 } });
+  } finally { vi.useRealTimers(); }
+  await recovery;
+  expect(frames.filter(m => m.type === "ui_resolved")).toEqual([]);
+  expect(frames).toContainEqual(expect.objectContaining({ type: "command_error", message: expect.stringContaining("session_start") }));
+  await expect.poll(() => s.state.status).toBe("reclaimed");
+});
+
+
+it("keeps the active process when another file reuses its session ID", async () => {
+  const { pool, target, rootPath } = await setup();
+  const session = await pool.open(target);
+  expect(pool.peek(target.id, target)).toBe(session);
+  const alternate = { ...target, sessionFile: join(rootPath, "different.jsonl") };
+  expect(() => pool.peek(target.id, alternate)).toThrow();
+  await expect(pool.close(target.id, alternate)).rejects.toMatchObject({ status: 409 });
+  expect(pool.peek(target.id, target)).toBe(session);
+});
+
+it("rejects outstanding reads when a stubborn process requires SIGKILL", async () => {
+  const { pool, target, rootPath } = await setup();
+  const s = await pool.open({ ...target, sessionFile: join(rootPath, "stubborn.jsonl") });
+  let outcome = "waiting";
+  const reading = s.getEntries().then(() => { outcome = "resolved"; }, () => { outcome = "rejected"; });
+  await expect.poll(() => readFile(join(rootPath, "reads.log"), "utf8")).toContain("get_entries");
+  await pool.close(target.id);
+  await expect.poll(() => outcome).toBe("rejected");
+  await reading;
+}, 3500);
+
+it("starts the child with the server's Node installation when PATH omits node", async () => {
+  const { pool, target } = await setup();
+  vi.stubEnv("PATH", target.rootPath);
+  try {
+    const s = await pool.open(target);
+    expect((await s.getEntries()).entries).toEqual([]);
+  } finally { vi.unstubAllEnvs(); }
+});

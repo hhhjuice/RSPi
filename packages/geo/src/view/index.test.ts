@@ -1,0 +1,265 @@
+import { mkdtemp, open, rm, truncate, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { writeArrayBuffer, type GeotiffWriterMetadata } from "geotiff";
+import { PNG } from "pngjs";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { renderRasterView } from "./index.js";
+
+let dir: string;
+beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), "rspi-raster-")); });
+afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
+
+async function tiff(extra: GeotiffWriterMetadata = {}) {
+  const path = join(dir, "data.tif");
+  const bytes = writeArrayBuffer(new Uint8Array([0, 10, 20, 30, 40, 50, 60, 70]), {
+    width: 4, height: 2, ModelTiepoint: [0, 0, 0, 110, 45, 0], ModelPixelScale: [0.5, 0.5, 0],
+    GeographicTypeGeoKey: 4326, GDAL_NODATA: "0", ...extra,
+  });
+  await writeFile(path, new Uint8Array(bytes));
+  return path;
+}
+
+it("renders original pixels and transparent nodata with the geographic extent", async () => {
+  const { png, metadata } = await renderRasterView(await tiff(), { mode: "overview" });
+  expect(metadata).toMatchObject({ bbox: [110, 44, 112, 45], crs: "EPSG:4326", pixelWindow: [0, 0, 4, 2] });
+  const image = PNG.sync.read(Buffer.from(png));
+  expect([image.width, image.height]).toEqual([4, 2]);
+  expect(image.data[3]).toBe(0);
+  expect(image.data[7]).toBe(255);
+  expect(image.data[4]).toBeLessThan(image.data[28]);
+});
+
+it("clips a native bbox to pixel edges and downsamples the requested region", async () => {
+  const { metadata } = await renderRasterView(await tiff(), { mode: "window", bbox: [110.6, 43, 113, 44.8], maxSize: 2 });
+  expect(metadata).toMatchObject({ width: 2, height: 1, bbox: [110.5, 44, 112, 45], pixelWindow: [1, 0, 3, 2] });
+});
+
+it("handles pixel-is-point and tiepoints away from pixel zero", async () => {
+  const path = await tiff({ ModelTiepoint: [1, 1, 0, 110, 45, 0], GTRasterTypeGeoKey: 2 });
+  const { metadata } = await renderRasterView(path, { mode: "overview" });
+  expect(metadata.bbox).toEqual([109.25, 44.75, 111.25, 45.75]);
+});
+
+it("returns pixel coordinates for unknown projections and rejects geographic crop", async () => {
+  const path = await tiff({ ProjectedCSTypeGeoKey: 32767 });
+  const view = await renderRasterView(path, { mode: "window", bbox: [1, 0, 3, 1], bboxCrs: "pixel" });
+  expect(view.metadata).toMatchObject({ crs: null, bbox: [1, 0, 3, 1], frame: "pixel", pixelWindow: [1, 0, 2, 1] });
+  await expect(renderRasterView(path, { mode: "window", bbox: [110, 44, 112, 45], bboxCrs: "EPSG:4326" })).rejects.toThrow();
+});
+
+it("rejects empty windows, invalid dimensions and out-of-range bands", async () => {
+  const path = await tiff();
+  for (const options of [
+    { mode: "window", bbox: [1, 2, 3, 4] }, { mode: "overview", maxSize: 20000 }, { mode: "overview", bands: [3] },
+  ] as const) await expect(renderRasterView(path, options)).rejects.toThrow();
+});
+
+it("converts WGS84 crop bounds to a projected image's native extent", async () => {
+  const path = await tiff({
+    ProjectedCSTypeGeoKey: 3857, GTModelTypeGeoKey: 1,
+    ModelTiepoint: [0, 0, 0, 0, 100000, 0], ModelPixelScale: [50000, 50000, 0]
+  });
+  const { metadata } = await renderRasterView(path, {
+    mode: "window", bboxCrs: "EPSG:4326", bbox: [0, 0.45, 0.89, 0.89],
+  });
+  expect(metadata).toMatchObject({
+    crs: "EPSG:3857", frame: "projected", pixelWindow: [0, 0, 2, 1],
+    bbox: [0, 50000, 100000, 100000]
+  });
+});
+
+it("converts WGS84 crop bounds into the CGCS2000 raster CRS", async () => {
+  const path = await tiff({ GeographicTypeGeoKey: 4490, GTModelTypeGeoKey: 2 });
+  const { metadata } = await renderRasterView(path, {
+    mode: "window", bboxCrs: "EPSG:4326", bbox: [110.6, 44.1, 111.4, 44.4],
+  });
+  expect(metadata).toMatchObject({
+    crs: "EPSG:4490", frame: "geographic", pixelWindow: [1, 1, 2, 1], bbox: [110.5, 44, 111.5, 44.5],
+  });
+});
+
+it("converts WGS84 crop bounds into CGCS2000 Gauss-Kruger coordinates", async () => {
+  const path = await tiff({
+    ProjectedCSTypeGeoKey: 4547, GTModelTypeGeoKey: 1,
+    ModelTiepoint: [0, 0, 0, 499800, 100, 0], ModelPixelScale: [100, 100, 0],
+  });
+  const { metadata } = await renderRasterView(path, {
+    mode: "window", bboxCrs: "EPSG:4326", bbox: [113.9995, -0.0003, 114.0005, 0.0003],
+  });
+  expect(metadata).toMatchObject({
+    crs: "EPSG:4547", pixelWindow: [1, 0, 2, 2], bbox: [499900, -100, 500100, 100],
+  });
+});
+
+it("converts crop bounds from a registered polar CRS into a geographic raster", async () => {
+  const path = await tiff({ ModelTiepoint: [0, 0, 0, -50, 90, 0], ModelPixelScale: [2.5, 0.5, 0] });
+  const { metadata } = await renderRasterView(path, {
+    mode: "window", bboxCrs: "EPSG:3413", bbox: [-1000, -60000, 1000, -55000],
+  });
+  expect(metadata).toMatchObject({
+    crs: "EPSG:4326", pixelWindow: [1, 1, 2, 1], bbox: [-47.5, 89, -42.5, 89.5],
+  });
+});
+
+it("names the unknown bbox CRS and suggests a supported coordinate space", async () => {
+  await expect(renderRasterView(await tiff(), {
+    mode: "window", bboxCrs: "EPSG:999999", bbox: [110.6, 44.1, 111.4, 44.4],
+  })).rejects.toThrow(/EPSG:999999.*像素坐标/);
+});
+
+it("names both coordinate systems when an offline datum grid is unavailable", async () => {
+  const path = await tiff({ ModelTiepoint: [0, 0, 0, -3, 54, 0] });
+  await expect(renderRasterView(path, {
+    mode: "window", bboxCrs: "EPSG:27700", bbox: [428000, 442000, 429000, 443000],
+  })).rejects.toThrow(/EPSG:27700.*EPSG:4326.*像素坐标/);
+});
+
+it("rejects non-degree geographic units before interpreting a bbox", async () => {
+  const path = await tiff({ ModelTiepoint: [0, 0, 0, 0, 50, 0] });
+  await expect(renderRasterView(path, {
+    mode: "window", bboxCrs: "EPSG:4807", bbox: [0.1, 48.8, 0.2, 48.9],
+  })).rejects.toThrow(/EPSG:4807.*角度单位/);
+});
+
+it("respects explicit one-based band order in a three-channel preview", async () => {
+  const path = join(dir, "rgb.tif");
+  await writeFile(path, new Uint8Array(writeArrayBuffer(new Uint8Array([255, 0, 42, 0, 255, 42]), { width: 2, height: 1 })));
+  const { png } = await renderRasterView(path, { mode: "overview", bands: [3, 2, 1] });
+  expect(Array.from(PNG.sync.read(png).data)).toEqual([42, 0, 255, 255, 42, 255, 0, 255]);
+});
+
+it("does not place geocentric coordinates in a geographic layer", async () => {
+  const path = await tiff({ GTModelTypeGeoKey: 3 });
+  const view = await renderRasterView(path, { mode: "overview" });
+  expect(view.metadata).toMatchObject({ crs: null, frame: "pixel", bbox: [0, 0, 4, 2] });
+});
+
+it("renders a sparse large strip-organized TIFF by reading only the sampled strips", async () => {
+  // The 144 MB raster contains blank 12 kB rows. The sparse file avoids a full test allocation.
+  const path = join(dir, "large.tif");
+  const size = 12000;
+  const offsetTable = 128, countTable = offsetTable + 4 * size, pixels = countTable + 4 * size;
+  const header = Buffer.alloc(pixels);
+  header.write("II"); header.writeUInt16LE(42, 2); header.writeUInt32LE(8, 4);
+  const tags = [[256, 4, 1, size], [257, 4, 1, size], [258, 3, 1, 8], [259, 3, 1, 1],
+  [262, 3, 1, 1], [273, 4, size, offsetTable], [277, 3, 1, 1], [278, 4, 1, 1], [279, 4, size, countTable]];
+  header.writeUInt16LE(tags.length, 8);
+  tags.forEach(([tag, type, count, value], i) => {
+    const offset = 10 + i * 12;
+    header.writeUInt16LE(tag, offset); header.writeUInt16LE(type, offset + 2);
+    header.writeUInt32LE(count, offset + 4); header.writeUInt32LE(value, offset + 8);
+  });
+  for (let i = 0; i < size; i++) {
+    header.writeUInt32LE(pixels + i * size, offsetTable + 4 * i);
+    header.writeUInt32LE(size, countTable + 4 * i);
+  }
+  await writeFile(path, header);
+  await truncate(path, pixels + size * size);
+  const { metadata, png } = await renderRasterView(path, { mode: "overview", maxSize: 8 });
+  expect(metadata).toMatchObject({ width: 8, height: 8, pixelWindow: [0, 0, size, size] });
+  expect(PNG.sync.read(png).data.length).toBe(256);
+
+  // Mark the same raster as a single strip. The declared decoded block is now 144 MB.
+  const stripTag = 10 + 7 * 12;
+  header.writeUInt32LE(size, stripTag + 8);
+  for (const [i, value] of [[5, pixels], [8, size * size]]) {
+    header.writeUInt32LE(1, 10 + i * 12 + 4);
+    header.writeUInt32LE(value, 10 + i * 12 + 8);
+  }
+  await writeFile(path, header);
+  await truncate(path, pixels + size * size);
+  const handle = await open(path, "r+");
+  try {
+    // Far from the start of the 144 MB strip. Only two adjacent bytes matter for this crop.
+    await handle.write(Buffer.from([200, 20]), 0, 2, pixels + 10000 * size + 1000);
+    const crop = await renderRasterView(handle, { mode: "window", bbox: [1000, 10000, 1002, 10001] });
+    expect(Array.from(PNG.sync.read(crop.png).data)).toEqual([255, 255, 255, 255, 0, 0, 0, 255]);
+    const overview = await renderRasterView(handle, { mode: "overview", maxSize: 8 });
+    expect([overview.metadata.width, overview.metadata.height]).toEqual([8, 8]);
+
+    // Compressed contents cannot be decoded at arbitrary offsets. Reject the oversized
+    // block before the decoder tries to access the payload.
+    const compression = Buffer.alloc(4);
+    compression.writeUInt16LE(5);
+    await handle.write(compression, 0, 4, 10 + 3 * 12 + 8);
+    await expect(renderRasterView(handle, { mode: "overview", maxSize: 8 })).rejects.toThrow(/条带过大/);
+  } finally { await handle.close(); }
+});
+
+
+it("preserves dark RGB colors, zero-valued channels and all-channel nodata", async () => {
+  const path = join(dir, "dark.tif");
+  const values = new Uint8Array([0, 0, 0, 0, 35, 12, 255, 0, 0]);
+  await writeFile(path, new Uint8Array(writeArrayBuffer(values, { width: 3, height: 1, GDAL_NODATA: "0" })));
+  const { png } = await renderRasterView(path, { mode: "overview" });
+  expect(Array.from(PNG.sync.read(png).data)).toEqual([0, 0, 0, 0, 0, 35, 12, 255, 255, 0, 0, 255]);
+});
+
+it("retains the alpha channel of an unassociated RGBA image", async () => {
+  const path = join(dir, "rgba.tif");
+  const values = new Uint8Array([0, 25, 40, 64, 255, 35, 20, 255]);
+  await writeFile(path, new Uint8Array(writeArrayBuffer(values, {
+    width: 2, height: 1, PhotometricInterpretation: 2, ExtraSamples: [2],
+  })));
+  const { png } = await renderRasterView(path, { mode: "overview" });
+  expect(Array.from(PNG.sync.read(png).data)).toEqual(Array.from(values));
+});
+
+it.each([
+  { format: 2, bits: 16, planar: 1, littleEndian: true },
+  { format: 3, bits: 32, planar: 2, littleEndian: false },
+])("reads typed oversized strips in planar configuration $planar using file endianness", async ({ format, bits, planar, littleEndian }) => {
+  const path = join(dir, "large-multiband.tif");
+  const width = 4096, height = 2050, bytes = bits / 8;
+  const pixels = 256;
+  const planeSize = width * height * bytes;
+  const header = new Uint8Array(pixels);
+  const tiff = new DataView(header.buffer);
+  const u16 = (pos: number, value: number) => tiff.setUint16(pos, value, littleEndian);
+  const u32 = (pos: number, value: number) => tiff.setUint32(pos, value, littleEndian);
+  const planes = planar === 1 ? 1 : 3;
+  const tags = [
+    [256, 4, 1, width], [257, 4, 1, height], [258, 3, 3, 192], [259, 3, 1, 1], [262, 3, 1, 2],
+    [273, 4, planes, planes === 1 ? pixels : 208], [277, 3, 1, 3], [278, 4, 1, height],
+    [279, 4, planes, planes === 1 ? 3 * planeSize : 224], [284, 3, 1, planar], [339, 3, 3, 200],
+  ];
+  u16(0, littleEndian ? 0x4949 : 0x4d4d);
+  u16(2, 42); u32(4, 8); u16(8, tags.length);
+  for (const [i, [tag, type, count, value]] of tags.entries()) {
+    const pos = 10 + i * 12;
+    u16(pos, tag); u16(pos + 2, type); u32(pos + 4, count);
+    if (type === 3 && count === 1) u16(pos + 8, value);
+    else u32(pos + 8, value);
+  }
+  for (let band = 0; band < 3; band++) {
+    u16(192 + 2 * band, bits); u16(200 + 2 * band, format);
+    u32(208 + 4 * band, pixels + band * planeSize); u32(224 + 4 * band, planeSize);
+  }
+  await writeFile(path, header);
+  await truncate(path, pixels + 3 * planeSize);
+  const handle = await open(path, "r+");
+  try {
+    const points = [[-250, 0, 150], [0, 200, 0], [250, 400, -150]];
+    for (const [x, point] of points.entries()) {
+      for (const [band, value] of point.entries()) {
+        const pos = (1999 * width + 111 + x) * bytes;
+        const location = planar === 1 ? pos * 3 + band * bytes : band * planeSize + pos;
+        const sample = new Uint8Array(bytes);
+        const cell = new DataView(sample.buffer);
+        if (format === 2) cell.setInt16(0, value, littleEndian);
+        else cell.setFloat32(0, value / 16, littleEndian);
+        await handle.write(sample, 0, bytes, pixels + location);
+      }
+    }
+    const reads = vi.spyOn(handle, "read");
+    const crop = await renderRasterView(handle, { mode: "window", bbox: [111, 1999, 114, 2000], bands: [3, 2, 1] });
+    const lengths = (reads.mock.calls as readonly unknown[][]).map(call => Number(call[2]));
+    expect(lengths.reduce((sum, length) => sum + length, 0)).toBeLessThan(8192);
+    expect(Array.from(PNG.sync.read(crop.png).data)).toEqual([255, 0, 0, 255, 128, 128, 128, 255, 0, 255, 255, 255]);
+    const truncated = new Uint8Array(4);
+    new DataView(truncated.buffer).setUint32(0, 4, littleEndian);
+    await handle.write(truncated, 0, 4, planes === 1 ? 10 + 8 * 12 + 8 : 224);
+    await expect(renderRasterView(handle, { mode: "window", bbox: [111, 1999, 114, 2000] })).rejects.toThrow(/条带读取越界/);
+  } finally { await handle.close(); }
+});

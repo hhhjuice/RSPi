@@ -3,14 +3,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeAll, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test } from "vitest";
 import { checkMcp } from "./doctor.js";
 
 const cli = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
-const root = fileURLToPath(new URL("../../../", import.meta.url));
-beforeAll(() => {
-  execFileSync("pnpm", ["--filter", "@rspi/cli...", "run", "build"], { cwd: root });
-}, 30_000);
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "rspi-doctor-test-")); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));

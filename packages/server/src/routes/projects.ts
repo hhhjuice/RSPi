@@ -1,0 +1,66 @@
+import { CURRENT_SESSION_VERSION } from "@earendil-works/pi-coding-agent";
+import { Hono, type Context } from "hono";
+import { HTTPException } from "hono/http-exception";
+import type { SessionPool } from "../sessions/pool.js";
+import { Catalog, type StoredSession } from "./catalog.js";
+import { jsonObject } from "./json-store.js";
+
+function nameFrom(value: unknown) {
+  if (value === undefined) return;
+  if (typeof value !== "string" || !value.trim()) throw new HTTPException(400, { message: "名称不能为空" });
+  return value.trim();
+}
+
+export function projectRoutes(catalog: Catalog, pool: SessionPool) {
+  const app = new Hono();
+  const summary = (session: StoredSession) => {
+    const { id, projectId, name, updatedAt } = session;
+    return { id, projectId, name, updatedAt, state: pool.peek(id, session)?.state ?? { status: "reclaimed" as const } };
+  };
+  app.get("/api/projects", async c => c.json(await catalog.projects()));
+  app.post("/api/projects", async c => {
+    const body = await jsonObject(c);
+    if (typeof body.rootPath !== "string") throw new HTTPException(400, { message: "缺少 rootPath" });
+    return c.json(await catalog.register(body.rootPath, nameFrom(body.name)), 201);
+  });
+  async function unregister(c: Context, id: unknown) {
+    if (typeof id !== "string" || !id) throw new HTTPException(400, { message: "缺少项目 ID" });
+    const project = await catalog.remove(id);
+    await pool.closeProject(project.rootPath, project.id);
+    return c.body(null, 204);
+  }
+  app.delete("/api/projects/:pid", c => unregister(c, c.req.param("pid")));
+  app.delete("/api/projects", async c => unregister(c, c.req.query("id") ?? (await jsonObject(c)).id));
+  app.get("/api/projects/:pid/sessions", async c => {
+    const project = await catalog.project(c.req.param("pid"));
+    return c.json((await catalog.sessions(project)).map(summary));
+  });
+  app.post("/api/projects/:pid/sessions", async c => {
+    const project = await catalog.project(c.req.param("pid"));
+    const raw = await c.req.text();
+    let name: string | undefined;
+    if (raw.trim()) name = nameFrom((await jsonObject(c)).name);
+    return c.json(summary(await catalog.createSession(project, name)), 201);
+  });
+  app.get("/api/sessions/:sid", async c => c.json(summary(await catalog.session(c.req.param("sid")))));
+  app.post("/api/sessions/:sid", async c => {
+    const session = await catalog.session(c.req.param("sid"));
+    await catalog.openSession(session, pool);
+    return c.json(summary(session));
+  });
+  app.delete("/api/sessions/:sid", async c => {
+    const session = await catalog.session(c.req.param("sid"), false);
+    await pool.close(session.id, session);
+    return c.body(null, 204);
+  });
+  app.get("/api/sessions/:sid/entries", async c => {
+    const session = await catalog.session(c.req.param("sid"), false);
+    const since = c.req.query("since");
+    // 旧格式会生成新的条目 ID。由同一 RPC 子进程执行并持久化 Pi 原生迁移，
+    // 后续的 REST 分页与 WebSocket 重放才能共享同一组游标。
+    const live = pool.peek(session.id, session) ??
+      (session.formatVersion < CURRENT_SESSION_VERSION ? await catalog.openSession(session, pool) : undefined);
+    return c.json(live ? await live.getEntries(since) : await catalog.history(session, since));
+  });
+  return app;
+}

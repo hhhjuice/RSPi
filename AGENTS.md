@@ -15,12 +15,13 @@
 
 ## 构建、测试和开发命令
 
-脚手架初始化后在根目录执行：
+在根目录执行：
 
 - `pnpm install`：安装依赖（Pi 版本必须精确锁定，禁写 `^`/`~`）
 - `pnpm build`：使用 `tsup`/`vite` 构建全部包
+- `pnpm typecheck`：运行全仓库 TypeScript 类型检查
 - `pnpm test` / `pnpm --filter <pkg> test`：运行 Vitest 全量或单包测试
-- `rspi web` / `rspi doctor`：启动本地 Web 服务 / 运行环境自检
+- `pnpm rspi web` / `pnpm rspi doctor`：启动本地 Web 服务 / 运行环境自检
 
 ## 编码风格 & 命名规范
 
@@ -30,7 +31,7 @@
 ## 测试指南
 
 - 框架：Vitest，测试文件命名为 `*.test.ts`，通过 `pnpm test` 执行。
-- 关键模块需覆盖：扩展加载顺序、矢量 CRS 守卫、`bashAllowlist` 元字符拦截、SQLite WAL 单飞上传与路径改写。
+- 关键模块需覆盖：扩展加载顺序、矢量 CRS 守卫、`bashAllowlist` 元字符拦截、SQLite WAL 单飞上传与路径改写，以及 Web 后端的会话池/断线恢复/审批挂起、Range 文件服务与 `realpath` 校验、栅格视图渲染与 CRS 查询。
 
 ## 架构与安全约束
 
@@ -39,4 +40,4 @@
 
 ## 提交 & 提交请求指南
 
-仓库尚未初始化 Git 历史，约定使用 Conventional Commits（如 `feat(geo): add CRS guard`）。PR 需包含改动说明、关联问题或架构章节、测试结果，涉及 `packages/web` 时附界面截图。
+约定使用 Conventional Commits（如 `feat(geo): add CRS guard`）。PR 需包含改动说明、关联问题或架构章节、测试结果，涉及 `packages/web` 时附界面截图。

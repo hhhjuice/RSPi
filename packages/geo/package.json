@@ -4,7 +4,26 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsup src/extension.ts --format esm --target node24 --clean",
+    "build": "tsup src/extension.ts src/view/index.ts src/crs/index.ts --format esm --target node24 --clean",
     "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "epsg-index": "2.0.0",
+    "geotiff": "3.0.5",
+    "pngjs": "7.0.0",
+    "proj4": "2.23.0"
+  },
+  "devDependencies": {
+    "@types/pngjs": "6.0.5"
+  },
+  "exports": {
+    "./crs": {
+      "types": "./src/crs/index.ts",
+      "import": "./dist/crs/index.js"
+    },
+    "./view": {
+      "types": "./src/view/index.ts",
+      "import": "./dist/view/index.js"
+    }
   }
 }

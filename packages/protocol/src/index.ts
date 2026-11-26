@@ -5,6 +5,7 @@ import type {
   RpcCommand,
   RpcExtensionUIRequest,
   RpcExtensionUIResponse,
+  SessionEntry,
   SessionStats,
 } from "@earendil-works/pi-coding-agent";
 import type { GeoAsset, Plan } from "./domain.js";
@@ -40,7 +41,11 @@ type WireUiRequest = Exclude<RpcExtensionUIRequest, { method: "setStatus" | "set
 
 export type WsServerMessage =
   | { type: "event"; seq: number; payload: JsonAgentSessionEvent }
+  /** 缓冲未命中时按条目 id 合并历史，再从 seq 接收实时事件。 */
+  | { type: "history"; seq: number; entries: SessionEntry[]; leafId: string | null }
   | { type: "ui_request"; request: WireUiRequest }
+  | { type: "ui_resolved"; id: string }
+  | { type: "command_error"; command?: WsClientMessage["type"]; message: string }
   | { type: "session_state"; state: SessionState };
 
 type RpcPrompt = Extract<RpcCommand, { type: "prompt" }>;

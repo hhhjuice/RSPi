@@ -1,4 +1,5 @@
 {
   "language": "zh-CN",
-  "transfer": { "servers": {} }
+  "transfer": { "servers": {} },
+  "web": { "dataRoots": [] }
 }

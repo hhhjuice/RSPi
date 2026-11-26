@@ -3,7 +3,7 @@
 > 轻量化遥感 Agent 系统。基座：`@earendil-works/pi-coding-agent` **1.6.1**（2026-11-25 核实为 npm 最新版）。
 > 能力来源：Pi 原生能力 + RSPi 扩展（Pi Extension）+ 远程遥感算法 MCP 服务（ERS-MCP 只是其中之一）。
 >
-> v2 变更来源：[architecture-review.md](./architecture-review.md) 评审意见（取舍见附录 B）+ 对 Pi 源码的进一步核实。
+> v2 变更来源：[architecture-review.md](./archive/architecture-review.md) 评审意见（取舍见附录 B）+ 对 Pi 源码的进一步核实。
 > v3 变更：交互界面由终端 TUI 改为 **Web 界面**（变更清单见附录 C）。
 
 ---
@@ -144,14 +144,17 @@ rspi/
 │   │       ├── bin.ts           # 设置环境变量 → 分发 init/web/doctor → 调用 Pi main()
 │   │       ├── extensions.ts    # 按顺序组装 inline extensions
 │   │       ├── init.ts          # 生成 ~/.rspi 骨架
+│   │       ├── web.ts           # rspi web 参数解析、服务启动与浏览器打开
 │   │       └── doctor.ts        # 检查 Node、FTS5、模型、MCP、传输端点、本地 GDAL
 │   ├── server/                  # rspi web 后端（Hono + @hono/node-server + ws）
 │   │   └── src/
-│   │       ├── app.ts           # 路由组装、token 鉴权、静态资源（web 构建产物）
-│   │       ├── sessions/        # 会话管理器：RpcClient 进程池、事件缓冲、游标恢复、TTL 回收
-│   │       ├── ws/              # 每会话 WebSocket：事件下行、命令和 UI 响应上行
-│   │       ├── routes/          # projects / sessions / assets / plans / files / views / settings / memory
-│   │       └── files/           # Range 文件服务、路径白名单、上传落盘
+│   │       ├── app.ts           # 路由组装、CRS 接口、静态资源（web 构建产物）与优雅关闭
+│   │       ├── security.ts      # token/cookie 鉴权、本地 Host/同源校验与路径安全拦截
+│   │       ├── sessions/        # 会话管理器：RpcClient 进程池、事件缓冲、游标恢复、对话生命周期与 TTL 回收
+│   │       ├── ws/              # 每会话 WebSocket 网关：事件/历史下行、命令和 UI 响应上行
+│   │       ├── routes/          # projects / sessions / catalog / ledger（assets/tasks/views）/ settings
+│   │       ├── files/           # Range 文件服务、路径白名单、上传落盘与项目记忆文件
+│   │       └── views/           # node:worker_threads 栅格视图渲染与缓存
 │   ├── web/                     # 前端（React + Vite + shadcn/ui + Zustand + OpenLayers）
 │   │   └── src/
 │   │       ├── app/             # 布局、路由
@@ -251,7 +254,7 @@ else {
 ```
 
 - 自动获得 Pi 原生的全部能力：`--mode rpc|json`、`-p`、会话与分支、斜杠命令（`/compact`、`/model` 等，Web 端通过 `prompt` 命令发送）、`rspi mcp list|add`。Pi 自带的交互式 TUI 仍然可以运行，但只用于调试，**不做任何 TUI 专属开发**；扩展只使用 RPC 模式下可用的 UI 能力（`select/confirm/input/editor/notify/setStatus`）。
-- `rspi web [--port 8765] [--host 127.0.0.1] [--no-open]`：启动 Web 后端并自动打开浏览器。
+- `rspi web [--host 127.0.0.1] [--port 8765] [--no-open] [--token TOKEN] [--data-root DIR ...] [--max-sessions 4] [--idle-ttl-ms 1800000]`：启动 Web 后端并自动打开浏览器；绑定非 `127.0.0.1` 地址时必须提供 `--token` 或 `RSPI_WEB_TOKEN`。
 - `buildExtensions()` 返回 `{ name, factory }[]`。**加载顺序有语义**（见 §8）。
 - 环境变量 `RSPI_SUBAGENT=1` 表示子进程模式：不注册 `dispatch`，审批改为无人值守。
 - `rspi doctor` 检查：Node 版本、`node:sqlite` 是否支持 FTS5、模型连通性、`rspi mcp list`（包括协议版本协商）、各 TransferAdapter 端点是否可达、本地 `gdalinfo` 是否存在（只用于报告 ComputeBackend 的可用性）。
@@ -672,8 +675,8 @@ flowchart LR
   - 回收：会话**空闲**（没有任务在跑、也没有挂起的审批）超过 TTL（默认 30 分钟）才回收子进程，下次打开时从会话文件恢复；
   - 后端退出时结束所有子进程。
 - **事件缓冲**：每个会话在内存中保留最近的事件环形缓冲（按序号），并记录最后一个会话条目 ID。多个标签页可以同时订阅同一会话。
-- **断线恢复**：前端重连时带上最后看到的序号 → 先补发缓冲中的事件；序号已超出缓冲范围时，用 RPC `get_entries { since }` 从会话文件补齐 → 再重新下发所有挂起的 `extension_ui_request`。
-- **审批挂起**：扩展 UI 对话框请求在后端登记为“挂起”，直到有任意一个标签页回复；**不会自动超时拒绝**。
+- **断线恢复**：前端重连时带上 `lastSeq`（及可选 `lastEntryId`）→ 先补发缓冲中的事件；序号已超出缓冲范围时，用 RPC `get_entries { since }` 从会话文件补齐并下发 `history` 帧，再衔接未落盘的尾部实时事件，最后重新下发所有挂起的 `extension_ui_request`。
+- **审批挂起**：扩展 UI 对话框请求在后端登记为“挂起”，直到有任意一个标签页回复、超时或结束（同时向其余标签页广播 `ui_resolved`）；未设超时时**不会自动超时拒绝**。
 
 **结构化状态的三条通道**（RPC 扩展 UI 的 `setWidget` 只支持字符串行，不适合传结构化数据）：
 
@@ -685,12 +688,15 @@ flowchart LR
 
 全量查询走 REST：后端以**只读方式**打开项目的 `index.db`（WAL 模式下读写互不阻塞），提供资产、计划、任务列表；写入始终由 Agent 进程负责。
 
-**WebSocket 消息**（`packages/protocol` 定义共享类型）：
+**WebSocket 消息**（`packages/protocol` 定义共享类型，连接路径 `/ws/sessions/:id?lastSeq=&lastEntryId=`）：
 
 | 方向 | 类型 | 说明 |
 |---|---|---|
 | 下行 | `event` | `{ seq, payload }`：透传 Pi 会话事件（message/tool/agent/compaction/entry_appended 等） |
+| 下行 | `history` | `{ seq, entries, leafId }`：缓冲未命中时按条目 ID 合并历史，再从 `seq` 衔接实时事件 |
 | 下行 | `ui_request` | 扩展对话框或通知 |
+| 下行 | `ui_resolved` | `{ id }`：对话框已被答复、超时或结束，通知其他订阅标签页关闭弹窗 |
+| 下行 | `command_error` | `{ command?, message }`：上行命令校验或 RPC 执行失败时的错误反馈 |
 | 下行 | `session_state` | 运行中 / 空闲 / 已回收、模型、上下文占用、累计用量 |
 | 上行 | `prompt` | `{ text, images?, attachments?: assetId[], mode?: "steer" \| "followUp" }` |
 | 上行 | `abort` / `ui_response` / `set_model` / `compact` | 对应 RPC 命令 |
@@ -699,26 +705,28 @@ flowchart LR
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET / POST / DELETE | `/api/projects` | 项目（工作区目录）登记，存于 `~/.rspi/projects.json` |
+| GET / POST / DELETE | `/api/projects`（及 `DELETE /api/projects/:pid`） | 项目（工作区目录）登记，存于 `~/.rspi/projects.json` |
 | GET / POST | `/api/projects/:pid/sessions` | 列出会话（读取 `.pi/sessions`）/ 新建会话 |
-| POST / DELETE | `/api/sessions/:sid` | 打开（恢复）/ 关闭会话 |
+| GET / POST / DELETE | `/api/sessions/:sid` | 查询状态 / 打开（恢复）/ 关闭会话 |
 | GET | `/api/sessions/:sid/entries?since=` | 会话条目（用于首次加载历史） |
-| GET | `/api/projects/:pid/assets` / `/assets/:aid` | 资产账本（含 `bboxWgs84`、CRS、远程句柄） |
-| GET | `/api/projects/:pid/tasks` / `/tasks/:tid` | 任务列表、`plan.json`、`manifest.json` |
+| GET | `/api/projects/:pid/assets` / `/assets/:aid` | 资产账本（含 `bboxWgs84`、CRS、远程句柄；支持 `taskId`/`kind`/`q` 过滤） |
+| GET | `/api/projects/:pid/tasks` / `/tasks/:tid` | 任务列表（支持 `status` 过滤）、`plan.json`、`manifest.json` |
 | GET | `/api/projects/:pid/tree?path=` | 工作区文件树 |
 | POST | `/api/projects/:pid/uploads` | 拖拽上传 → 写入 `inputs/`，响应中返回路径；在会话中引用时由 Agent 勘查并登记 |
-| GET | `/api/files/:pid/*` | 文件读取，**支持 HTTP Range**（供 OpenLayers 读取 COG） |
-| GET | `/api/projects/:pid/views/overview?asset=` | 生成或读取缓存的概览 PNG + bbox（用于大的非 COG 文件） |
-| GET | `/api/projects/:pid/views/window?asset=&bbox=&size=` | 按需生成窗口视图 |
-| GET / PUT | `/api/settings/{models,mcp,permissions}` | 模型列表与切换、MCP 服务器状态（调用 `rspi mcp list`）、审批规则（写 `rspi.json`） |
-| GET / PUT | `/api/projects/:pid/memory/:file` | 查看和编辑记忆文件 |
+| GET | `/api/files/:pid/*` | 文件读取，**支持 HTTP Range**（供 OpenLayers 读取 COG）与 `?download` 下载 |
+| GET | `/api/projects/:pid/views/overview?asset=&size=&bands=` | 生成或读取缓存的概览 PNG URL + 元数据（bbox / pixelWindow / crs / frame） |
+| GET | `/api/projects/:pid/views/window?asset=&bbox=&bboxCrs=&size=&bands=` | 按需生成窗口视图 |
+| GET | `/api/crs/:code` | 按数字 EPSG 编号获取 `{ crs, definition }`，供前端用 proj4 注册。例如 `/api/crs/4547`。缺少离线转换条件时返回 422 |
+| GET / PUT | `/api/settings/{models,mcp,permissions}` | 模型列表与切换、MCP 服务器状态（调用 `rspi mcp list`）与启停、审批规则（写 `rspi.json`） |
+| GET / PUT | `/api/projects/:pid/memory/:file` | 查看和编辑项目记忆文件（`project.md` / `datasets.md` / `lessons.md`） |
 
 **安全**：
-- 默认只监听 `127.0.0.1`；绑定其他地址时必须设置 token（Bearer 头，或首次通过 URL 参数换取 cookie）。
+- 默认只监听 `127.0.0.1`（并校验本地 Host 与同源 Origin / `Sec-Fetch-Site`）；绑定其他地址时必须通过 `--token` 或 `RSPI_WEB_TOKEN` 设置 token（Bearer 头，或首次通过 `/?token=` 换取 `HttpOnly` + `SameSite=Strict` cookie）。
 - 文件接口限定在项目目录和配置的数据根目录内（realpath 校验），拒绝 `..` 和符号链接越界。
+- Web 文件读取和栅格视图在启动时读取全局 `rspi.json` 的 `web.dataRoots`。相对路径以全局配置目录为基准，可重复传入的 `--data-root` 会替换该列表，其相对路径以启动目录为基准。
 - 静态前端资源由同一个服务托管。
 
-**视图生成**：概览图和窗口视图复用 `packages/geo/view` 的渲染逻辑，在后端的 worker 线程中执行（`node:worker_threads`），避免阻塞事件循环；结果按（资产哈希 + 参数）缓存到 `.pi/rspi/views-cache/`。
+**视图生成**：概览图和窗口视图复用 `packages/geo/view` 的渲染逻辑，在后端的 worker 线程中执行（`node:worker_threads`，并发上限 2），避免阻塞事件循环；结果按（资产哈希 + 文件版本 + 参数）缓存到 `.pi/rspi/views-cache/`，并通过文件接口 URL 返回给前端。
 
 ### M15 · Web 前端（`packages/web`）
 
@@ -823,7 +831,7 @@ sequenceDiagram
 | `~/.rspi/settings.json` | Pi | `sessionDir: ".pi/sessions"`、`defaultTools`、`defaultModel`、`compaction.*`、`defaultProjectTrust` |
 | `~/.rspi/models.json` | Pi | provider 和模型（视觉模型声明 `input`） |
 | `~/.rspi/mcp.json` | Pi | 服务器、`exposure`/`toolExposure`、`autoEnableCodemode: false` |
-| `~/.rspi/rspi.json` | RSPi | `roles`、`transfer`、`permissions`、`imageBudget`、`memory`、`subagent`、`limits`（例如 `geo_index` 像元上限）、`language` |
+| `~/.rspi/rspi.json` | RSPi | `roles`、`transfer`、`permissions`、`imageBudget`、`memory`、`subagent`、`limits`（例如 `geo_index` 像元上限）、`web.dataRoots`、`language` |
 | `.pi/*` | 项目覆盖 | 按 Pi 规则覆盖；`.pi/rspi.json` 与全局 `rspi.json` 深合并 |
 
 `rspi.json` 使用 TypeBox schema 校验；出错时报告并回退到默认值，不阻塞启动。
@@ -856,6 +864,12 @@ sequenceDiagram
 - `rspi --mode rpc` 可响应 `get_state`。`RpcClient.onEvent` 收到的自定义条目形如 `{type: "entry_appended", entry: {type: "custom", customType: "rspi-task", id, data, …}}`。`get_entries` 返回的历史中含有相同 ID 的条目。
 - `ctx.ui.notify` 和 `ctx.ui.confirm` 均产生独立的 `extension_ui_request`。已通过 RPC 标准输入发送带原请求 ID 和 `confirmed: true` 的 `extension_ui_response`，并验证扩展收到了确认。Pi 1.6.1 的 `RpcClient.onEvent` 监听器类型只声明了会话事件，且客户端缺少公开的 UI 回复方法。M14 实现审批桥接时需要访问 RPC 标准输入。
 - 通过 Streamable HTTP 连接 ERS，Pi 与服务端协商使用 `2025-11-25`，`tools/list` 返回 37 个工具。可用 `pnpm rspi doctor` 对当前配置重新检查。
+
+**阶段 1 实现（2026-11-26，Web 后端）**
+
+- `packages/server`：完成 M14 Web 后端全部核心能力，包括安全策略（本地 Host/同源校验、`--token`/`RSPI_WEB_TOKEN` 与 cookie 鉴权、路径穿越拦截）、RPC 会话池与 `LiveSession`（事件环形缓冲、`lastSeq`/`lastEntryId` 游标及 `history` 恢复、多标签页审批挂起与 `ui_resolved` 同步、空闲 TTL 回收）、WebSocket 网关、项目/会话目录、只读账本与任务接口、支持 Range 的文件服务与上传、项目记忆读写、模型/MCP/权限设置接口、`node:worker_threads` 栅格视图渲染缓存与 `/api/crs/:code`。
+- `packages/geo` / `packages/protocol` / `packages/core` / `packages/cli`：补齐 `geo/crs`（离线 `epsg-index` + `proj4`）与 `geo/view` 栅格视图渲染，扩展 WS 协议帧（`history`/`ui_resolved`/`command_error`），增加 `web.dataRoots` 配置与 `rspi web` 子命令。
+- 已核实 Pi 1.6.1 行为：`session_start` 钩子返回后 RPC 才绑定 stdin 接收对话回复，后端已在启动握手中处理该场景。
 
 ---
 
