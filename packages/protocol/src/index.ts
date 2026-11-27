@@ -8,9 +8,9 @@ import type {
   SessionEntry,
   SessionStats,
 } from "@earendil-works/pi-coding-agent";
-import type { GeoAsset, Plan, SessionSummary } from "./domain.js";
+import type { GeoAsset, Plan, SessionSummary, SlashCommandItem } from "./domain.js";
 
-export type { GeoAsset, Plan, PlanStep, Project, RemoteRef, SessionSummary } from "./domain.js";
+export type { GeoAsset, Plan, PlanStep, Project, RemoteRef, SessionSummary, SlashCommandItem } from "./domain.js";
 export type {
   ContextUsage,
   JsonAgentSessionEvent,

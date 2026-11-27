@@ -88,6 +88,12 @@ function makeMockApi(overrides: Partial<RestApi> = {}): RestApi {
       state: { status: "idle" as const, pendingUiCount: 0 },
     })),
     closeSession: vi.fn(async () => undefined),
+    updateSession: vi.fn(async (sid: string, patch: { name?: string; archived?: boolean }) => ({
+      ...(sid === "s1" ? liveSession : coldSession),
+      ...patch,
+    })),
+    deleteSession: vi.fn(async () => undefined),
+    getSessionCommands: vi.fn(async () => ({ commands: [] })),
     getSessionEntries: vi.fn(async () => ({
       entries: [
         {
@@ -240,7 +246,7 @@ describe("useSessionStore & event router", () => {
     emitApproval(reconnect, "remaining");
     expect(useUiRequestStore.getState()).toMatchObject({
       pendingDialogs: [{ id: "remaining" }],
-      activeModalId: "remaining",
+      activeModalId: null,
       submittingIds: {},
     });
   });
@@ -518,7 +524,7 @@ describe("useSessionStore & event router", () => {
     });
 
     expect(useUiRequestStore.getState().pendingDialogs).toHaveLength(1);
-    expect(useUiRequestStore.getState().activeModalId).toBe("appr-1");
+    expect(useUiRequestStore.getState().activeModalId).toBeNull();
     expect(useSessionStore.getState().sessionState?.model).toEqual({ provider: "mock", modelId: "qwen3" });
     expect(useSessionStore.getState().mcpSummary).toEqual({ online: 1, total: 1, errorCount: 0 });
   });
@@ -748,5 +754,34 @@ describe("useSessionStore & event router", () => {
     });
     await expect(sending).resolves.toBe(false);
     expect(MockWebSocket.instances[0].sent).toEqual([]);
+  });
+
+  test("支持重命名、归档切换、删除会话以及冷会话 /compact 自动唤醒压缩", async () => {
+    const api = makeMockApi();
+    configureMockTransport(api);
+    const store = useSessionStore.getState();
+    await store.bootstrap();
+
+    // 重命名
+    expect(await store.renameSession("s1", "新标题")).toBe(true);
+    expect(useSessionStore.getState().sessions.find((s) => s.id === "s1")?.name).toBe("新标题");
+
+    // 归档当前活动会话自动切到下一个未归档会话 s-cold
+    expect(await store.archiveSession("s1", true)).toBe(true);
+    expect(useSessionStore.getState().activeSessionId).toBe("s-cold");
+
+    // 冷会话触发 compactSession 自动唤醒并发送 compact 命令
+    const compacting = store.compactSession("保留关键结论");
+    await vi.waitFor(() => expect(api.openSession).toHaveBeenCalledWith("s-cold"));
+    MockWebSocket.instances.at(-1)!.emitOpen();
+    await expect(compacting).resolves.toBe(true);
+    expect(MockWebSocket.instances.at(-1)!.sent.map((d) => JSON.parse(d))).toContainEqual({
+      type: "compact",
+      customInstructions: "保留关键结论",
+    });
+
+    // 删除当前会话后清空列表中的该项
+    expect(await store.deleteSession("s-cold")).toBe(true);
+    expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual(["s1"]);
   });
 });

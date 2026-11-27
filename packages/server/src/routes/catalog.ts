@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
-import { link, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { basename, isAbsolute, join } from "node:path";
+import { constants, existsSync, realpathSync } from "node:fs";
+import { link, lstat, open, readdir, realpath, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { createInterface } from "node:readline";
 import {
   hasTrustRequiringProjectResources,
@@ -15,12 +15,21 @@ import { getProjectPaths } from "@rspi/core/paths";
 import type { Project, SessionSummary } from "@rspi/protocol";
 import { HTTPException } from "hono/http-exception";
 import { ensureProjectDirectory, fileError, openAllowedFile, resolveAllowedFile } from "../files/paths.js";
-import type { SessionPool, SessionTarget } from "../sessions/pool.js";
+import type { LiveSession, SessionPool, SessionTarget } from "../sessions/pool.js";
 import { readJson, updateJson } from "./json-store.js";
 
 export type StoredSession = SessionSummary & SessionTarget & { formatVersion: number };
 
+interface SessionMetaMap {
+  archived?: Record<string, true>;
+}
+
 const missingProject = () => new HTTPException(404, { message: "项目不存在" });
+
+function insideDirectory(directory: string, target: string): boolean {
+  const rel = relative(directory, target);
+  return rel !== "" && rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel);
+}
 
 async function verifyRoot(project: Project) {
   const canonical = await realpath(project.rootPath).catch(fileError);
@@ -65,13 +74,33 @@ async function describe(project: Project, sessionFile: string, wantedId?: string
 export class Catalog {
   private readonly agentDir: string;
   private readonly registry: string;
+  private readonly sessionMeta: string;
   private readonly trustStore: ProjectTrustStore;
   private readonly opening = new Map<string, Set<AbortController>>();
 
   constructor(agentDir: string) {
     this.agentDir = agentDir;
     this.registry = join(agentDir, "projects.json");
+    this.sessionMeta = join(agentDir, "session-meta.json");
     this.trustStore = new ProjectTrustStore(agentDir);
+  }
+
+  private async archivedIds(): Promise<Set<string>> {
+    try {
+      const meta = await readJson<SessionMetaMap>(this.sessionMeta, {});
+      return new Set(Object.keys(meta?.archived ?? {}));
+    } catch {
+      return new Set();
+    }
+  }
+
+  async setSessionArchived(sessionId: string, archived: boolean): Promise<void> {
+    await updateJson<SessionMetaMap>(this.sessionMeta, {}, current => {
+      const next = { ...(current?.archived ?? {}) };
+      if (archived) next[sessionId] = true;
+      else delete next[sessionId];
+      return { archived: next };
+    });
   }
 
   projectTrust(rootPath: string): { trusted: boolean; needsTrust: boolean } {
@@ -169,17 +198,84 @@ export class Catalog {
       if (error instanceof HTTPException && error.status === 404) return [];
       throw error;
     }
+    const archived = await this.archivedIds();
     const sessions: StoredSession[] = [];
     for (const file of await readdir(directory, { withFileTypes: true })) {
       if (!file.isFile() || !file.name.endsWith(".jsonl")) continue;
       try {
         const summary = await describe(project, join(directory, file.name), wantedId, readName);
-        if (summary) sessions.push(summary);
+        if (summary) sessions.push(archived.has(summary.id) ? { ...summary, archived: true } : summary);
       } catch (error) {
         if (!(error instanceof HTTPException && error.status === 404)) throw error;
       }
     }
     return sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  async renameSession(target: StoredSession, name: string, live?: LiveSession): Promise<StoredSession> {
+    const trimmed = name.replace(/[\r\n]+/g, " ").trim();
+    if (!trimmed) throw new HTTPException(400, { message: "名称不能为空" });
+    const canonicalRoot = await realpath(target.rootPath).catch(fileError);
+    if (canonicalRoot !== target.rootPath) throw new HTTPException(403, { message: "项目根目录已改变" });
+    if (live) {
+      await live.setSessionName(trimmed);
+      return { ...target, name: trimmed, updatedAt: new Date().toISOString() };
+    }
+    const sessionsDir = await resolveAllowedFile(target.rootPath, getProjectPaths(target.rootPath).sessionsDir);
+    const linkInfo = await lstat(target.sessionFile).catch(fileError);
+    if (linkInfo.isSymbolicLink() || !linkInfo.isFile()) throw new HTTPException(403, { message: "无效的会话文件" });
+    const canonical = await resolveAllowedFile(target.rootPath, target.sessionFile);
+    if (!insideDirectory(sessionsDir, canonical)) throw new HTTPException(403, { message: "会话文件不在允许目录内" });
+    const { handle } = await openAllowedFile(target.rootPath, canonical);
+    let entryLine: string;
+    let originalStat: Awaited<ReturnType<typeof handle.stat>>;
+    try {
+      originalStat = await handle.stat();
+      const records = parseSessionEntries(await handle.readFile("utf8"));
+      if (records[0]?.type !== "session" || records[0].id !== target.id) {
+        throw new HTTPException(409, { message: "会话文件已改变" });
+      }
+      const manager = SessionManager.inMemory(target.rootPath, undefined, records);
+      const entryId = manager.appendSessionInfo(trimmed);
+      const appended = manager.getEntries().find(entry => entry.id === entryId);
+      if (!appended) throw new HTTPException(500, { message: "写入会话名称失败" });
+      entryLine = JSON.stringify(appended) + "\n";
+    } finally {
+      await handle.close();
+    }
+    const writer = await open(canonical, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW).catch(fileError);
+    try {
+      const currentStat = await writer.stat();
+      if (!currentStat.isFile() || currentStat.dev !== originalStat.dev || currentStat.ino !== originalStat.ino) {
+        throw new HTTPException(409, { message: "会话文件已改变" });
+      }
+      await writer.writeFile(entryLine, "utf8");
+      const updated = await writer.stat();
+      return { ...target, name: trimmed, updatedAt: updated.mtime.toISOString() };
+    } finally {
+      await writer.close();
+    }
+  }
+
+  async deleteSession(target: StoredSession): Promise<void> {
+    const canonicalRoot = await realpath(target.rootPath).catch(fileError);
+    if (canonicalRoot !== target.rootPath) throw new HTTPException(403, { message: "项目根目录已改变" });
+    const sessionsDir = await resolveAllowedFile(target.rootPath, getProjectPaths(target.rootPath).sessionsDir);
+    const linkInfo = await lstat(target.sessionFile).catch(fileError);
+    if (linkInfo.isSymbolicLink() || !linkInfo.isFile()) throw new HTTPException(403, { message: "无效的会话文件" });
+    const canonical = await resolveAllowedFile(target.rootPath, target.sessionFile);
+    if (!insideDirectory(sessionsDir, canonical)) throw new HTTPException(403, { message: "会话文件不在允许目录内" });
+    const { handle } = await openAllowedFile(target.rootPath, canonical);
+    try {
+      const records = parseSessionEntries(await handle.readFile("utf8"));
+      if (records[0]?.type !== "session" || records[0].id !== target.id) {
+        throw new HTTPException(409, { message: "会话文件已改变" });
+      }
+    } finally {
+      await handle.close();
+    }
+    await unlink(canonical).catch(fileError);
+    await this.setSessionArchived(target.id, false);
   }
 
   async session(id: string, readName = true): Promise<StoredSession> {

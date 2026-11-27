@@ -20,15 +20,15 @@ describe("tool card registry & DefaultToolCard", () => {
     durationMs: 120,
   };
 
-  test("未注册工具回退到默认折叠卡片，点击展开展示参数、增量输出与最终结果", async () => {
+  test("未注册工具回退到默认折叠卡片，展示友好中文动作名，点击展开展示参数与结果", async () => {
     const user = userEvent.setup();
     render(<ToolCardHost toolCall={sampleToolCall} />);
 
-    expect(screen.getByText("bash")).toBeInTheDocument();
+    expect(screen.getByText("执行本地命令")).toBeInTheDocument();
     expect(screen.getByText("120ms")).toBeInTheDocument();
     expect(screen.queryByText("Size is 1024, 1024")).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /bash/i }));
+    await user.click(screen.getByRole("button", { name: /执行本地命令/i }));
     expect(screen.getByText(/"command": "gdalinfo scene\.tif"/)).toBeInTheDocument();
     expect(screen.getByText(/Size is 1024, 1024/)).toBeInTheDocument();
   });
@@ -45,7 +45,7 @@ describe("tool card registry & DefaultToolCard", () => {
         }}
       />,
     );
-    await user.click(screen.getByRole("button", { name: /bash/i }));
+    await user.click(screen.getByRole("button", { name: /执行本地命令/i }));
     expect(screen.getByText("实时输出")).toBeInTheDocument();
     expect(screen.getByText(/scanning\.\.\./)).toBeInTheDocument();
   });
@@ -73,7 +73,7 @@ describe("tool card registry & DefaultToolCard", () => {
 
     rerender(<ToolCardHost toolCall={{ ...sampleToolCall, id: "gv1", name: "geo_view" }} />);
     expect(screen.queryByTestId("custom-geo-view")).not.toBeInTheDocument();
-    expect(screen.getByText("geo_view")).toBeInTheDocument();
+    expect(screen.getByText("生成影像视图")).toBeInTheDocument();
   });
 });
 
@@ -82,7 +82,7 @@ describe("MessageList", () => {
     useChatStore.getState().reset();
   });
 
-  test("渲染用户消息、流式助手文本、可折叠思考块、工具卡片与系统重试提示", async () => {
+  test("渲染用户消息、流式助手文本、可折叠思考块、友好工具卡片与系统重试提示", async () => {
     const user = userEvent.setup();
     useChatStore.setState({
       items: [
@@ -125,7 +125,7 @@ describe("MessageList", () => {
 
     expect(screen.getByText("分析 scene.tif 洪水范围")).toBeInTheDocument();
     expect(screen.getByText("正在调用本地勘查工具...")).toBeInTheDocument();
-    expect(screen.getByText("geo_inspect")).toBeInTheDocument();
+    expect(screen.getByText("勘查影像元数据")).toBeInTheDocument();
     expect(screen.getByText("正在自动重试 (1/3)：429")).toBeInTheDocument();
     expect(screen.getByTestId("inline-slot")).toBeInTheDocument();
 
@@ -134,30 +134,98 @@ describe("MessageList", () => {
   });
 });
 
-describe("Composer", () => {
+describe("Composer & Slash Command Popover", () => {
   beforeEach(() => {
     useChatStore.getState().reset();
     useUiRequestStore.getState().resetSessionState();
   });
 
-  test.each(["edit", "prefill"])("发送完成后保留等待期间的草稿 %s", async (source) => {
+  test("输入 / 向上弹出命令面板，支持模糊过滤、无参直达与 /compact 参数回填触发", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn(async () => true);
+    const onCompact = vi.fn(async () => true);
+
+    render(
+      <Composer
+        isRunning={false}
+        disabled={false}
+        onSend={onSend}
+        onCompact={onCompact}
+        onAbort={() => {}}
+      />,
+    );
+
+    // 不再直接暴露底部 /plan 与 /todos 按钮
+    expect(screen.queryByRole("button", { name: "/plan" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "/todos" })).not.toBeInTheDocument();
+
+    const input = screen.getByRole("textbox");
+    await user.type(input, "/");
+    expect(screen.getByRole("listbox", { name: "快捷命令列表" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /\/compact/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /\/plan/ })).toBeInTheDocument();
+
+    // 按 Esc 关闭面板
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+
+    // 模糊筛选 /plan 并回车直接执行
+    await user.clear(input);
+    await user.type(input, "/pl{Enter}");
+    expect(onSend).toHaveBeenCalledWith({ text: "/plan", attachments: [] });
+    expect(input).toHaveValue("");
+
+    // 输入 /co 选中 /compact 回填，补充保留说明后回车触发 onCompact 而非 onSend
+    await user.type(input, "/co{Enter}");
+    expect(input).toHaveValue("/compact ");
+    expect(onCompact).not.toHaveBeenCalled();
+
+    await user.type(input, "保留坐标系信息{Enter}");
+    expect(onCompact).toHaveBeenCalledWith("保留坐标系信息");
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(input).toHaveValue("");
+  });
+
+  test.each([
+    { source: "edit", submitted: "正在发送", expected: "正在发送" },
+    { source: "prefill", submitted: "正在发送", expected: "正在发送" },
+    { source: "edit", submitted: "/pl", expected: "/plan" },
+    { source: "prefill", submitted: "/pl", expected: "/plan" },
+  ])("发送 $submitted 后保留等待期间的草稿 $source", async ({ source, submitted, expected }) => {
     const user = userEvent.setup();
     let finishSend!: (ok: boolean) => void;
     const onSend = vi.fn(() => new Promise<boolean>((resolve) => { finishSend = resolve; }));
     render(<Composer isRunning={false} isDormant disabled={false} onSend={onSend} onAbort={() => {}} />);
     const input = screen.getByRole("textbox");
-    await user.type(input, "正在发送{Enter}");
-    expect(onSend).toHaveBeenCalledWith({ text: "正在发送", attachments: [] });
+    await user.type(input, `${submitted}{Enter}`);
+    expect(onSend).toHaveBeenCalledWith({ text: expected, attachments: [] });
     if (source === "edit") {
       await user.clear(input);
       await user.type(input, "后续草稿");
     } else {
-      act(() => useUiRequestStore.getState().receiveRequest({
-        type: "extension_ui_request", method: "set_editor_text", id: "next", text: "后续草稿",
-      }));
+      act(() =>
+        useUiRequestStore.getState().receiveRequest({
+          type: "extension_ui_request",
+          method: "set_editor_text",
+          id: "next",
+          text: "后续草稿",
+        }),
+      );
     }
     await act(async () => finishSend(true));
     expect(input).toHaveValue("后续草稿");
+  });
+
+  test("快捷命令发送失败后保留待重试的命令", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn(async () => false);
+    render(<Composer isRunning={false} disabled={false} onSend={onSend} onAbort={() => {}} />);
+    const input = screen.getByRole("textbox");
+
+    await user.type(input, "/pl{Enter}");
+
+    expect(onSend).toHaveBeenCalledWith({ text: "/plan", attachments: [] });
+    expect(input).toHaveValue("/plan");
   });
 
   test("空闲态支持 Enter 发送与 Shift+Enter 换行，运行态支持 steer / followUp / abort", async () => {

@@ -3,23 +3,26 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { useAssetStore } from "@/stores/asset-store";
 import { useChatStore } from "@/stores/chat-store";
+import { useLayoutStore } from "@/stores/layout-store";
 import { useMapStore } from "@/stores/map-store";
 import { usePlanStore } from "@/stores/plan-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useUiRequestStore } from "@/stores/ui-request-store";
 import { App } from "./app.js";
 
-describe("App three-column workbench", () => {
+describe("App Apple-style resizable workbench", () => {
   beforeEach(() => {
+    window.localStorage.clear();
     useSessionStore.getState().dispose();
     useChatStore.getState().reset();
     useUiRequestStore.getState().resetSessionState();
     usePlanStore.getState().reset();
     useAssetStore.getState().reset();
     useMapStore.getState().reset();
+    useLayoutStore.getState().reset();
   });
 
-  test("渲染三栏布局、6 个工作面板 Tab、底部状态栏与跨会话待审批徽章", async () => {
+  test("渲染三栏可调布局、5 个工作面板 Tab、移除终端底栏并将模型与上下文融入输入区", async () => {
     const user = userEvent.setup();
     useSessionStore.setState({
       projects: [{ id: "p1", name: "洪水监测", rootPath: "/data/flood" }],
@@ -29,23 +32,19 @@ describe("App three-column workbench", () => {
           id: "s1",
           projectId: "p1",
           name: "主分析会话",
-          updatedAt: "2026-11-26T12:00:00Z",
+          updatedAt: new Date().toISOString(),
           state: {
             status: "running",
             pendingUiCount: 0,
             model: { provider: "h100", modelId: "qwen3-32b" },
             contextUsage: { tokens: 4000, contextWindow: 32000, percent: 12.5 },
-            usage: {
-              tokens: { input: 3000, output: 1000, cacheRead: 0, cacheWrite: 0, total: 4000 },
-              cost: 0,
-            },
           },
         },
         {
           id: "s2",
           projectId: "p1",
           name: "后台批处理",
-          updatedAt: "2026-11-26T11:30:00Z",
+          updatedAt: new Date().toISOString(),
           state: { status: "running", pendingUiCount: 2 },
         },
       ],
@@ -56,10 +55,6 @@ describe("App three-column workbench", () => {
         pendingUiCount: 0,
         model: { provider: "h100", modelId: "qwen3-32b" },
         contextUsage: { tokens: 4000, contextWindow: 32000, percent: 12.5 },
-        usage: {
-          tokens: { input: 3000, output: 1000, cacheRead: 0, cacheWrite: 0, total: 4000 },
-          cost: 0,
-        },
       },
       mcpSummary: { online: 1, total: 1, errorCount: 0 },
     });
@@ -69,27 +64,122 @@ describe("App three-column workbench", () => {
 
     render(<App autoBootstrap={false} />);
 
-    // 左侧栏项目、会话与跨会话待审批标识
+    // 左侧栏会话与待确认徽章
     expect(screen.getAllByText("主分析会话").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("后台批处理")).toBeInTheDocument();
-    expect(screen.getByText("待审批 2")).toBeInTheDocument();
+    expect(screen.getByText("待确认 2")).toBeInTheDocument();
 
-    // 右侧工作面板 6 个 Tab 及切换
-    for (const label of ["地图", "计划", "资产", "文件", "报告", "设置"]) {
+    // 不再有终端式底部状态栏或顶栏「压缩上下文」按钮
+    expect(screen.queryByRole("contentinfo")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /压缩上下文/ })).not.toBeInTheDocument();
+
+    // 右侧工作面板 5 个业务 Tab，设置收敛进左下角偏好设置弹窗
+    for (const label of ["地图", "计划", "资产", "文件", "报告"]) {
       expect(screen.getByRole("tab", { name: new RegExp(label) })).toBeInTheDocument();
     }
+    expect(screen.queryByRole("tab", { name: /设置/ })).not.toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: /资产/ }));
     expect(screen.getByText("data/scene.tif")).toBeInTheDocument();
 
-    // 底部状态栏
-    const footer = screen.getByRole("contentinfo");
-    expect(within(footer).getByText("h100/qwen3-32b")).toBeInTheDocument();
-    expect(within(footer).getByText(/12\.5%/)).toBeInTheDocument();
-    expect(within(footer).getByText(/累计 Token 4,000/)).toBeInTheDocument();
-    expect(within(footer).getByText(/MCP 1\/1/)).toBeInTheDocument();
+    // 输入区展示极简模型胶囊与上下文占比
+    expect(screen.getByText("qwen3-32b")).toBeInTheDocument();
+    expect(screen.getByText("13%")).toBeInTheDocument();
+
+    // 点击左下角偏好设置打开弹窗
+    await user.click(screen.getByRole("button", { name: /偏好设置/ }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
-  test("通过侧栏弹窗登记项目并点击新建会话触发对应动作", async () => {
+  test("支持拖拽/键盘调节工作面板宽度与一键收起展开", async () => {
+    const user = userEvent.setup();
+    Object.defineProperty(window, "innerWidth", { value: 1440, configurable: true });
+    useSessionStore.setState({
+      projects: [{ id: "p1", name: "测试", rootPath: "/data/test" }],
+      activeProjectId: "p1",
+    });
+
+    render(<App autoBootstrap={false} />);
+
+    const handle = screen.getByRole("separator", { name: "调节右侧工作面板宽度" });
+    const initial = useLayoutStore.getState().workspaceWidth;
+    handle.focus();
+    await user.keyboard("{ArrowLeft}");
+    expect(useLayoutStore.getState().workspaceWidth).toBeGreaterThan(initial);
+    await user.dblClick(handle);
+    expect(useLayoutStore.getState().workspaceWidth).toBe(initial);
+
+    // 收起与重新展开工作面板
+    await user.click(screen.getByRole("button", { name: "收起工作面板" }));
+    expect(screen.queryByRole("tab", { name: /地图/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "展开工作面板" }));
+    expect(screen.getByRole("tab", { name: /地图/ })).toBeInTheDocument();
+  });
+
+  test("支持会话重命名、归档与可折叠已归档分组、以及删除二次确认", async () => {
+    const user = userEvent.setup();
+    const renameSpy = vi.spyOn(useSessionStore.getState(), "renameSession").mockResolvedValue(true);
+    const archiveSpy = vi.spyOn(useSessionStore.getState(), "archiveSession").mockResolvedValue(true);
+    const deleteSpy = vi.spyOn(useSessionStore.getState(), "deleteSession").mockResolvedValue(true);
+
+    useSessionStore.setState({
+      projects: [{ id: "p1", name: "项目", rootPath: "/data/p1" }],
+      activeProjectId: "p1",
+      sessions: [
+        {
+          id: "s1",
+          projectId: "p1",
+          name: "主分析",
+          updatedAt: new Date().toISOString(),
+          state: { status: "idle" },
+        },
+        {
+          id: "s-arch",
+          projectId: "p1",
+          name: "旧归档分析",
+          archived: true,
+          updatedAt: new Date().toISOString(),
+          state: { status: "reclaimed" },
+        },
+      ],
+      activeSessionId: "s1",
+    });
+
+    render(<App autoBootstrap={false} />);
+
+    // 归档对话
+    await user.click(screen.getByRole("button", { name: "更多操作 主分析" }));
+    await user.click(screen.getByRole("menuitem", { name: "归档对话" }));
+    expect(archiveSpy).toHaveBeenCalledWith("s1", true);
+
+    // 重命名对话
+    await user.click(screen.getByRole("button", { name: "更多操作 主分析" }));
+    await user.click(screen.getByRole("menuitem", { name: "重命名" }));
+    const renameInput = screen.getByLabelText("重命名对话");
+    await user.clear(renameInput);
+    await user.type(renameInput, "洪水提取复核{Enter}");
+    expect(renameSpy).toHaveBeenCalledWith("s1", "洪水提取复核");
+
+    // 展开已归档分组并恢复
+    await user.click(screen.getByRole("button", { name: /已归档/ }));
+    expect(screen.getByText("旧归档分析")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "更多操作 旧归档分析" }));
+    await user.click(screen.getByRole("menuitem", { name: "取消归档" }));
+    expect(archiveSpy).toHaveBeenCalledWith("s-arch", false);
+
+    // 删除需二次确认
+    await user.click(screen.getByRole("button", { name: "更多操作 主分析" }));
+    await user.click(screen.getByRole("menuitem", { name: "删除对话" }));
+    expect(deleteSpy).not.toHaveBeenCalled();
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "确认删除" }));
+    expect(deleteSpy).toHaveBeenCalledWith("s1");
+
+    renameSpy.mockRestore();
+    archiveSpy.mockRestore();
+    deleteSpy.mockRestore();
+  });
+
+  test("通过侧栏弹窗登记项目并点击新建对话触发对应动作", async () => {
     const user = userEvent.setup();
     const registerSpy = vi.spyOn(useSessionStore.getState(), "registerProject").mockResolvedValue({
       id: "p2",
@@ -113,14 +203,14 @@ describe("App three-column workbench", () => {
     await user.click(within(dialog).getByRole("button", { name: /确认登记/ }));
     expect(registerSpy).toHaveBeenCalledWith("/data/new", "新项目");
 
-    await user.click(screen.getByRole("button", { name: /新建会话/ }));
+    await user.click(screen.getByRole("button", { name: /新建对话/ }));
     expect(createSessionSpy).toHaveBeenCalledTimes(1);
 
     registerSpy.mockRestore();
     createSessionSpy.mockRestore();
   });
 
-  test("挂起审批暂退弹窗后在对话区顶部显示唤起横幅，点击可重新弹出弹窗", async () => {
+  test("挂起审批以非阻断内联卡呈现在对话流底部，点击放大查看按需打开弹窗", async () => {
     const user = userEvent.setup();
     useSessionStore.setState({
       projects: [{ id: "p1", name: "测试", rootPath: "/tmp/p1" }],
@@ -130,7 +220,7 @@ describe("App three-column workbench", () => {
           id: "s1",
           projectId: "p1",
           name: "s1",
-          updatedAt: "2026-11-26T12:00:00Z",
+          updatedAt: new Date().toISOString(),
           state: { status: "running", pendingUiCount: 1 },
         },
       ],
@@ -145,20 +235,50 @@ describe("App three-column workbench", () => {
       title: "允许执行 bash？",
       message: "ls",
     });
-    useUiRequestStore.getState().dismissModal();
 
     render(<App autoBootstrap={false} />);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    const bannerBtn = screen.getByRole("button", { name: /打开审批弹窗/ });
-    await user.click(bannerBtn);
+    expect(screen.getByText("允许执行 bash？")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "放大查看" }));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
-  test("遇到 401 鉴权失败时展示 token 登录指引", () => {
+  test("侧栏收起时仍可从聊天顶部打开待审批请求", async () => {
+    const user = userEvent.setup();
+    useLayoutStore.getState().setSidebarCollapsed(true);
+    useSessionStore.setState({ activeSessionId: "s1", connectionStatus: "connected" });
+    render(<App autoBootstrap={false} />);
+
+    const chat = within(screen.getByRole("main"));
+    expect(chat.queryByRole("button", { name: "查看待审批" })).not.toBeInTheDocument();
+    act(() => {
+      useUiRequestStore.getState().receiveRequest({
+        type: "extension_ui_request",
+        id: "pending-approval",
+        method: "confirm",
+        title: "确认导出？",
+        message: "导出分析报告",
+      });
+    });
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(chat.getByRole("status")).toHaveTextContent("1 项待确认");
+    await user.click(chat.getByRole("button", { name: "查看待审批" }));
+    expect(screen.getByRole("dialog", { name: "确认导出？" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "关闭弹窗" }));
+    expect(chat.getByRole("button", { name: "查看待审批" })).toBeVisible();
+
+    act(() => useUiRequestStore.getState().resolveRequest("pending-approval"));
+    expect(chat.queryByRole("button", { name: "查看待审批" })).not.toBeInTheDocument();
+  });
+
+  test("遇到 401 鉴权失败时展示简洁访问口令指引（无后端 Cookie 术语）", () => {
     useSessionStore.setState({ authRequired: true, lastError: "需要有效 token" });
     render(<App autoBootstrap={false} />);
-    expect(screen.getByText(/需要身份令牌/)).toBeInTheDocument();
+    expect(screen.getByText(/需要访问口令/)).toBeInTheDocument();
     expect(screen.getByText(/\?token=/)).toBeInTheDocument();
+    expect(screen.queryByText(/Cookie/i)).not.toBeInTheDocument();
   });
 
   test("发送旧附件后保留期间新增和重新引用的附件", async () => {
@@ -170,7 +290,8 @@ describe("App three-column workbench", () => {
     try {
       useSessionStore.setState({ activeProjectId: "p1", activeSessionId: "s1", connectionStatus: "dormant" });
       useAssetStore.getState().hydrateAssets([
-        { assetId: "a1", kind: "raster" }, { assetId: "a2", kind: "vector" },
+        { assetId: "a1", kind: "raster" },
+        { assetId: "a2", kind: "vector" },
       ]);
       render(<App autoBootstrap={false} />);
       await user.click(screen.getByRole("tab", { name: /资产/ }));
@@ -202,7 +323,7 @@ describe("App three-column workbench", () => {
           id: "s1",
           projectId: "p1",
           name: "主会话",
-          updatedAt: "2026-11-26T12:00:00Z",
+          updatedAt: new Date().toISOString(),
           state: { status: "idle", pendingUiCount: 0 },
         },
       ],
@@ -216,14 +337,12 @@ describe("App three-column workbench", () => {
 
     render(<App autoBootstrap={false} />);
 
-    // 点击移除项目图标先弹确认框，不直接调用 removeProject
     await user.click(screen.getByRole("button", { name: /移除当前项目/ }));
     expect(removeSpy).not.toHaveBeenCalled();
     const confirmDialog = screen.getByRole("dialog");
     await user.click(within(confirmDialog).getByRole("button", { name: /确认移除/ }));
     expect(removeSpy).toHaveBeenCalledWith("p1");
 
-    // 引用资产并发送后，@a1 芯片应清空，第二次发送不再携带 @a1
     await user.click(screen.getByRole("tab", { name: /资产/ }));
     await user.click(screen.getByRole("button", { name: "引用" }));
     expect(screen.getByText("@a1")).toBeInTheDocument();

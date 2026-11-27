@@ -230,3 +230,30 @@ it("streams file bytes to disk before the multipart request has finished", async
   expect((await result).status).toBe(201);
   expect((await stat(join(root, "inputs", "large.tif"))).size).toBe(length);
 });
+
+it("deletes uploaded files strictly within inputs/ and rejects symlinks or out-of-scope paths", async () => {
+  const changed = vi.fn();
+  const routes = fileRoutes(async () => ({ id: "p", name: "project", rootPath: root }), [data], changed);
+  await mkdir(join(root, "inputs", "sub"), { recursive: true });
+  await writeFile(join(root, "inputs", "样本.tif"), "raster");
+  await writeFile(join(outside, "secret.tif"), "secret");
+  await symlink(join(outside, "secret.tif"), join(root, "inputs", "link.tif"));
+
+  // 删除合法的 inputs/ 上传文件并触发变更通知
+  const ok = await routes.request("/api/projects/p/files/inputs/" + encodeURIComponent("样本.tif"), {
+    method: "DELETE",
+  });
+  expect(ok.status).toBe(204);
+  expect(changed).toHaveBeenCalledWith("p", { customType: "rspi-files", data: { paths: ["inputs/样本.tif"] } });
+  expect(await readdir(join(root, "inputs"))).not.toContain("样本.tif");
+
+  // 拒绝删除目录、符号链接、项目根目录文件与路径穿越
+  expect((await routes.request("/api/projects/p/files/inputs/sub", { method: "DELETE" })).status).toBe(409);
+  expect((await routes.request("/api/projects/p/files/inputs/link.tif", { method: "DELETE" })).status).toBe(403);
+  expect((await routes.request("/api/projects/p/files/r.tif", { method: "DELETE" })).status).toBe(403);
+  expect([400, 403]).toContain((await routes.request("/api/projects/p/files/inputs/../r.tif", { method: "DELETE" })).status);
+  expect([400, 403]).toContain((await routes.request("/api/projects/p/files/inputs/%2e%2e/r.tif", { method: "DELETE" })).status);
+  expect((await routes.request("/api/projects/p/files/inputs/bad%00name", { method: "DELETE" })).status).toBe(400);
+  expect(await readFile(join(outside, "secret.tif"), "utf8")).toBe("secret");
+  expect(await readFile(join(root, "r.tif"), "utf8")).toBe("0123456789");
+});

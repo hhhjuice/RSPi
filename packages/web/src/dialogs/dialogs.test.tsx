@@ -7,7 +7,7 @@ import { useUiRequestStore } from "@/stores/ui-request-store";
 import { InlineUiRequestList } from "./inline-ui-request.js";
 import { UiRequestModal } from "./ui-request-modal.js";
 
-describe("approval & plan confirmation dialogs", () => {
+describe("non-blocking approval & plan confirmation cards", () => {
   beforeEach(() => {
     useUiRequestStore.getState().resetSessionState();
     usePlanStore.getState().reset();
@@ -34,12 +34,13 @@ describe("approval & plan confirmation dialogs", () => {
       options: ["执行", "取消"],
     });
     render(<><InlineUiRequestList onRespond={onRespond} /><UiRequestModal onRespond={onRespond} /></>);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.queryAllByText(/计划摘要/)).toEqual([]);
-    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "执行" }));
+    await user.click(screen.getByRole("button", { name: "执行" }));
     expect(onRespond).toHaveBeenCalledWith({ type: "extension_ui_response", id: "confirm-plan", value: "执行" });
   });
 
-  test("权限审批 confirm 同时呈现内联卡片与弹窗，允许/拒绝发送对应回复并防止重复提交", async () => {
+  test("权限审批默认以内联操作卡呈现，允许/拒绝发送对应回复并防止重复提交", async () => {
     const user = userEvent.setup();
     const responses: RpcExtensionUIResponse[] = [];
     const onRespond = vi.fn((resp: RpcExtensionUIResponse) => {
@@ -64,18 +65,18 @@ describe("approval & plan confirmation dialogs", () => {
       </>,
     );
 
-    const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByText("允许执行 bash 命令？")).toBeInTheDocument();
-    expect(within(dialog).getByText(/rm -rf outputs\/tmp/)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    const container = screen.getByTestId("inline-ui-requests");
+    expect(within(container).getByText("允许执行 bash 命令？")).toBeInTheDocument();
+    expect(within(container).getByText(/rm -rf outputs\/tmp/)).toBeInTheDocument();
 
-    const allowBtn = within(dialog).getByRole("button", { name: /允许/ });
+    const allowBtn = within(container).getByRole("button", { name: /允许/ });
     await user.click(allowBtn);
     expect(responses).toEqual([
       { type: "extension_ui_response", id: "bash-1", confirmed: true },
     ]);
     expect(allowBtn).toBeDisabled();
 
-    // 另一请求点击拒绝
     act(() => {
       useUiRequestStore.getState().resolveRequest("bash-1");
       useUiRequestStore.getState().receiveRequest({
@@ -84,8 +85,7 @@ describe("approval & plan confirmation dialogs", () => {
         title: "允许写入文件？",
       });
     });
-    const dialog2 = screen.getByRole("dialog");
-    await user.click(within(dialog2).getByRole("button", { name: /拒绝/ }));
+    await user.click(screen.getByRole("button", { name: /拒绝/ }));
     expect(responses.at(-1)).toEqual({
       type: "extension_ui_response",
       id: "write-2",
@@ -125,19 +125,13 @@ describe("approval & plan confirmation dialogs", () => {
       options: ["执行", "修改", "取消"],
     });
 
-    render(
-      <>
-        <InlineUiRequestList onRespond={onRespond} />
-        <UiRequestModal onRespond={onRespond} />
-      </>,
-    );
+    render(<InlineUiRequestList onRespond={onRespond} />);
 
-    const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByText("提取研究区洪水淹没范围并核验")).toBeInTheDocument();
-    expect(within(dialog).getByText("调用 prithvi 洪水分割")).toBeInTheDocument();
-    expect(within(dialog).getByText("叠加矢量核验")).toBeInTheDocument();
+    expect(screen.getByText("提取研究区洪水淹没范围并核验")).toBeInTheDocument();
+    expect(screen.getByText("调用 prithvi 洪水分割")).toBeInTheDocument();
+    expect(screen.getByText("叠加矢量核验")).toBeInTheDocument();
 
-    await user.click(within(dialog).getByRole("button", { name: "执行" }));
+    await user.click(screen.getByRole("button", { name: "执行" }));
     expect(onRespond).toHaveBeenCalledWith({
       type: "extension_ui_response",
       id: "plan-confirm-1",
@@ -157,10 +151,9 @@ describe("approval & plan confirmation dialogs", () => {
       placeholder: "report.md",
     });
 
-    render(<UiRequestModal onRespond={onRespond} />);
-    const dialog = screen.getByRole("dialog");
-    await user.type(within(dialog).getByPlaceholderText("report.md"), "flood-v2.md");
-    await user.click(within(dialog).getByRole("button", { name: /提交/ }));
+    render(<InlineUiRequestList onRespond={onRespond} />);
+    await user.type(screen.getByPlaceholderText("report.md"), "flood-v2.md");
+    await user.click(screen.getByRole("button", { name: /提交/ }));
     expect(onRespond).toHaveBeenCalledWith({
       type: "extension_ui_response",
       id: "inp-1",
@@ -177,8 +170,7 @@ describe("approval & plan confirmation dialogs", () => {
         prefill: "初版修订",
       });
     });
-    const dialog2 = screen.getByRole("dialog");
-    await user.click(within(dialog2).getByRole("button", { name: /取消/ }));
+    await user.click(screen.getByRole("button", { name: /取消/ }));
     expect(onRespond).toHaveBeenCalledWith({
       type: "extension_ui_response",
       id: "ed-1",
@@ -186,7 +178,7 @@ describe("approval & plan confirmation dialogs", () => {
     });
   });
 
-  test("暂退弹窗不取消审批，重连重发自动重弹，ui_resolved 同步清除弹窗与内联卡片", async () => {
+  test("点击放大查看可打开弹窗且不含后端挂起机制说明，ui_resolved 同步清除弹窗与内联卡片", async () => {
     const user = userEvent.setup();
     const onRespond = vi.fn(() => true);
 
@@ -206,20 +198,11 @@ describe("approval & plan confirmation dialogs", () => {
       </>,
     );
 
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
-    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: /查看对话/ }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(onRespond).not.toHaveBeenCalled();
-    // 内联卡片依然存在
-    expect(screen.getByText("写入工作区文件")).toBeInTheDocument();
-
-    // 模拟断线重连后服务端再次下发挂起审批 -> 弹窗重新弹出
-    act(() => {
-      useUiRequestStore.getState().receiveRequest(req);
-    });
+    await user.click(screen.getByRole("button", { name: "放大查看" }));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.queryByText(/断线重连后会自动恢复/)).not.toBeInTheDocument();
 
-    // 模拟另一标签页答复后广播 ui_resolved -> 弹窗与内联卡片均同步消失
     act(() => {
       useUiRequestStore.getState().resolveRequest("keep-1");
     });

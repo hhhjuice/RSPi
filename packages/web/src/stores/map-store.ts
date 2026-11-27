@@ -1,5 +1,6 @@
 import type { GeoAsset } from "@rspi/protocol";
 import { create } from "zustand";
+import { useAssetStore } from "./asset-store";
 
 export type BasemapKind = "none" | "osm" | "tianditu";
 
@@ -24,6 +25,8 @@ export interface MapStoreState {
   focusBboxWgs84: [number, number, number, number] | null;
   upsertLayer(layer: MapLayerItem): void;
   removeLayer(id: string): void;
+  removeLayersByPath(path: string): void;
+  clearLayers(): void;
   toggleLayer(id: string): void;
   setOpacity(id: string, opacity: number): void;
   reorderLayers(orderedIds: readonly string[]): void;
@@ -59,8 +62,39 @@ export const useMapStore = create<MapStoreState>((set) => ({
   },
 
   removeLayer(id) {
+    set((state) => {
+      const layers = state.layers.filter((item) => item.id !== id);
+      const wasFocused = state.focusedLayerId === id;
+      const nextFocused = wasFocused ? layers.at(-1)?.id : state.focusedLayerId;
+      return {
+        layers,
+        focusedLayerId: nextFocused,
+        focusRevision: wasFocused || layers.length === 0 ? state.focusRevision + 1 : state.focusRevision,
+      };
+    });
+  },
+
+  removeLayersByPath(path) {
+    set((state) => {
+      const layers = state.layers.filter(
+        (item) => item.asset?.localPath !== path && item.viewMetadata?.path !== path,
+      );
+      if (layers.length === state.layers.length) return state;
+      const focusedStillPresent = layers.some((item) => item.id === state.focusedLayerId);
+      return {
+        layers,
+        focusedLayerId: focusedStillPresent ? state.focusedLayerId : layers.at(-1)?.id,
+        focusRevision: state.focusRevision + 1,
+      };
+    });
+  },
+
+  clearLayers() {
     set((state) => ({
-      layers: state.layers.filter((item) => item.id !== id),
+      layers: [],
+      focusedLayerId: undefined,
+      focusRevision: state.focusRevision + 1,
+      focusBboxWgs84: null,
     }));
   },
 
@@ -179,4 +213,47 @@ export function openMapAsset(asset: GeoAsset): boolean {
   });
   state.focusLayer(id);
   return true;
+}
+
+export function openMapFile(path: string): "opened" | "needs_inspect" | "unsupported" {
+  const existing = useAssetStore.getState().assets.find((asset) => asset.localPath === path);
+  if (existing && openMapAsset(existing)) return "opened";
+
+  const name = path.split("/").at(-1) ?? path;
+  const state = useMapStore.getState();
+  const id = `file:${path}`;
+
+  if (/\.(geojson|json)$/i.test(path)) {
+    state.upsertLayer({
+      id,
+      name,
+      kind: "vector",
+      asset: { assetId: id, kind: "vector", localPath: path },
+      visible: true,
+      opacity: 1,
+      order: state.layers.find((layer) => layer.id === id)?.order ?? state.layers.length,
+    });
+    state.focusLayer(id);
+    return "opened";
+  }
+
+  if (/\.(png|jpe?g|webp|bmp|gif)$/i.test(path)) {
+    state.upsertLayer({
+      id,
+      name,
+      kind: "view",
+      asset: { assetId: id, kind: "image", localPath: path },
+      visible: true,
+      opacity: 1,
+      order: state.layers.find((layer) => layer.id === id)?.order ?? state.layers.length,
+    });
+    state.focusLayer(id);
+    return "opened";
+  }
+
+  if (/\.(tiff?|img|jp2|nc|hdf5?|h5)$/i.test(path)) {
+    return "needs_inspect";
+  }
+
+  return "unsupported";
 }

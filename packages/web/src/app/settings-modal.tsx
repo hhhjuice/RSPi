@@ -1,0 +1,38 @@
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { SettingsPanel } from "@/panels/settings-panel";
+import { useLayoutStore } from "@/stores/layout-store";
+import { useSessionStore } from "@/stores/session-store";
+
+export function SettingsModal() {
+  const open = useLayoutStore((s) => s.settingsOpen);
+  const closeSettings = useLayoutStore((s) => s.closeSettings);
+  const section = useLayoutStore((s) => s.settingsSection);
+  const setSection = useLayoutStore((s) => s.setSettingsSection);
+  const activeProjectId = useSessionStore((s) => s.activeProjectId);
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) closeSettings();
+      }}
+    >
+      <DialogContent className="h-[min(580px,84vh)] max-w-[740px] gap-0 overflow-hidden p-0">
+        <DialogTitle className="sr-only">偏好设置</DialogTitle>
+        <DialogDescription className="sr-only">
+          配置默认分析模型、扩展服务、安全审批规则与项目记忆
+        </DialogDescription>
+        <SettingsPanel
+          projectId={activeProjectId}
+          section={section}
+          onSectionChange={setSection}
+        />
+      </DialogContent>
+    </Dialog>
+  );
+}

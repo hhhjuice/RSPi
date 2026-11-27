@@ -1,105 +1,255 @@
+import type { ContextUsage, SlashCommandItem } from "@rspi/protocol";
 import {
-  CornerDownLeft,
+  ArrowUp,
+  Cpu,
   ListPlus,
-  Send,
+  Slash,
   Square,
   X,
   Zap,
 } from "lucide-react";
-import { type KeyboardEvent, useEffect, useState } from "react";
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
+import { restApi } from "@/protocol/rest";
 import { useChatStore } from "@/stores/chat-store";
+import { useLayoutStore } from "@/stores/layout-store";
 import type { SendPromptInput } from "@/stores/session-store";
 import { useUiRequestStore } from "@/stores/ui-request-store";
-
 import { useWorkspaceStore } from "@/stores/workspace-store";
+import { SlashCommandMenu } from "./slash-command-menu";
+import {
+  extractSlashQuery,
+  filterSlashCommands,
+  mergeSlashCommands,
+  parseCompactCommand,
+  type ResolvedSlashCommand,
+} from "./slash-commands";
 
 export interface ComposerProps {
   isRunning: boolean;
-  isDormant: boolean;
+  isDormant?: boolean;
   disabled: boolean;
+  projectId?: string | null;
+  modelLabel?: string | null;
+  contextUsage?: ContextUsage;
+  slashCommands?: readonly SlashCommandItem[];
   attachments?: string[];
   onRemoveAttachment?: (assetId: string) => void;
   onSend: (input: SendPromptInput) => Promise<boolean> | boolean;
+  onCompact?: (customInstructions?: string) => Promise<boolean> | boolean;
   onAbort: () => void;
+}
+
+function ContextRing({ percent }: { percent: number }) {
+  const clamped = Math.max(0, Math.min(100, percent));
+  const radius = 5.5;
+  const circumference = 2 * Math.PI * radius;
+  const offset = circumference * (1 - clamped / 100);
+  const stroke = clamped >= 85 ? "#d92d20" : clamped >= 70 ? "#d97706" : "#0b5d73";
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" className="-rotate-90 shrink-0" aria-hidden="true">
+      <circle cx="8" cy="8" r={radius} fill="none" stroke="rgba(15,23,42,0.12)" strokeWidth="2" />
+      <circle
+        cx="8"
+        cy="8"
+        r={radius}
+        fill="none"
+        stroke={stroke}
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeDasharray={circumference}
+        strokeDashoffset={offset}
+      />
+    </svg>
+  );
 }
 
 export function Composer({
   isRunning,
-  isDormant,
   disabled,
+  projectId,
+  modelLabel,
+  contextUsage,
+  slashCommands = [],
   attachments = [],
   onRemoveAttachment,
   onSend,
+  onCompact,
   onAbort,
 }: ComposerProps) {
   const [draft, setDraft] = useState({ text: "" });
   const { text } = draft;
   const [sending, setSending] = useState(false);
+  const [menuDismissed, setMenuDismissed] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [draggingFile, setDraggingFile] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const queue = useChatStore((s) => s.queue);
   const editorPrefill = useUiRequestStore((s) => s.editorPrefill);
   const consumeEditorPrefill = useUiRequestStore((s) => s.consumeEditorPrefill);
   const widgets = useUiRequestStore((s) => s.widgets);
+  const statuses = useUiRequestStore((s) => s.statuses);
+  const openSettings = useLayoutStore((s) => s.openSettings);
 
   useEffect(() => {
     if (!editorPrefill) return;
     setDraft({ text: editorPrefill.text });
+    setMenuDismissed(true);
     consumeEditorPrefill();
   }, [editorPrefill, consumeEditorPrefill]);
 
-  const fileReference = useWorkspaceStore(s => s.fileReference);
+  const fileReference = useWorkspaceStore((s) => s.fileReference);
   useEffect(() => {
     if (!fileReference) return;
     const reference = JSON.stringify(fileReference.path);
-    setDraft(current => ({ text: current.text ? current.text.trimEnd() + " " + reference : reference }));
+    setDraft((current) => ({
+      text: current.text ? current.text.trimEnd() + " " + reference : reference,
+    }));
     useWorkspaceStore.setState({ fileReference: null });
+    textareaRef.current?.focus();
   }, [fileReference]);
+
+  // Smooth auto-height textarea
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  }, [text]);
+
+  const allCommands = useMemo(() => mergeSlashCommands(slashCommands), [slashCommands]);
+  const slashQuery = extractSlashQuery(text);
+  const menuOpen = !disabled && slashQuery !== null && !menuDismissed;
+  const filteredCommands = useMemo(
+    () => (slashQuery !== null ? filterSlashCommands(allCommands, slashQuery) : []),
+    [allCommands, slashQuery],
+  );
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [slashQuery]);
 
   const aboveWidgets = Object.entries(widgets).filter(
     ([, widget]) => widget.placement !== "belowEditor",
   );
+  const extraStatuses = Object.entries(statuses);
 
-  const submit = async (mode?: "steer" | "followUp") => {
-    const trimmed = text.trim();
+  const executePayload = async (submittedDraft: { text: string }, mode?: "steer" | "followUp") => {
+    const trimmed = submittedDraft.text.trim();
     if (!trimmed || disabled || sending) return;
+
+    const compact = parseCompactCommand(trimmed);
     setSending(true);
     try {
-      const ok = await onSend({
-        text: trimmed,
-        attachments: [...attachments],
-        ...(mode ? { mode } : {}),
-      });
-      if (ok) setDraft((current) => current === draft ? { text: "" } : current);
+      const ok = compact.matched && onCompact
+        ? await onCompact(compact.customInstructions)
+        : await onSend({
+            text: trimmed,
+            attachments: [...attachments],
+            ...(mode ? { mode } : {}),
+          });
+      if (ok) {
+        setDraft((current) => (current === submittedDraft ? { text: "" } : current));
+      }
     } finally {
       setSending(false);
     }
   };
 
+  const submit = (mode?: "steer" | "followUp") => executePayload(draft, mode);
+
+  const selectCommand = (command: ResolvedSlashCommand, forcePrefill = false) => {
+    if (!forcePrefill && command.mode === "execute") {
+      if (sending) return;
+      const commandDraft = { text: `/${command.name}` };
+      setDraft(commandDraft);
+      setMenuDismissed(true);
+      void executePayload(commandDraft, isRunning ? "followUp" : undefined);
+      return;
+    }
+    setDraft({ text: `/${command.name} ` });
+    setMenuDismissed(true);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        const len = el.value.length;
+        el.setSelectionRange(len, len);
+      }
+    });
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (menuOpen && filteredCommands.length > 0) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setActiveIndex((idx) => (idx + 1) % filteredCommands.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setActiveIndex((idx) => (idx - 1 + filteredCommands.length) % filteredCommands.length);
+        return;
+      }
+      if (event.key === "Tab") {
+        event.preventDefault();
+        selectCommand(filteredCommands[activeIndex] ?? filteredCommands[0], true);
+        return;
+      }
+      if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+        event.preventDefault();
+        selectCommand(filteredCommands[activeIndex] ?? filteredCommands[0], false);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMenuDismissed(true);
+        return;
+      }
+    }
+
+    if (event.key === "Escape" && menuOpen) {
+      event.preventDefault();
+      setMenuDismissed(true);
+      return;
+    }
+
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       void submit(isRunning ? "followUp" : undefined);
     }
   };
 
-  const insertCommand = (command: string) => {
-    setDraft(({ text }) => ({ text: text.trim() ? text.trimEnd() + "\n" + command : command }));
+  const handleFileDrop = async (files: File[]) => {
+    if (!projectId || files.length === 0) return;
+    for (const file of files) {
+      try {
+        const { path } = await restApi.uploadFile(projectId, file);
+        useWorkspaceStore.getState().invalidate([path]);
+        useWorkspaceStore.getState().insertFile(path);
+        useUiRequestStore.getState().pushNotification(`已上传并引用 ${file.name}`, "info");
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "文件上传失败";
+        useUiRequestStore.getState().pushNotification(`${file.name}：${message}`, "error");
+      }
+    }
   };
 
   const canSubmit = Boolean(text.trim()) && !disabled && !sending;
+  const ctxPercent = contextUsage?.percent ?? null;
 
   return (
-    <div className="border-t border-border bg-surface px-4 py-3">
-      <div className="mx-auto max-w-3xl space-y-2">
+    <div className="shrink-0 bg-surface px-4 pb-4 pt-2">
+      <div className="relative mx-auto max-w-3xl space-y-2">
         {aboveWidgets.length > 0 && (
           <div className="space-y-1">
             {aboveWidgets.map(([key, widget]) => (
               <div
                 key={key}
-                className="rounded border border-border bg-surface-subtle px-2.5 py-1 font-mono text-[11px] text-muted-foreground"
+                className="rounded-xl border border-border bg-background/70 px-3 py-1.5 text-[11.5px] text-muted-foreground"
               >
                 {widget.lines.join(" · ")}
               </div>
@@ -108,118 +258,210 @@ export function Composer({
         )}
 
         {(queue.steering.length > 0 || queue.followUp.length > 0) && (
-          <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-slate-200 bg-surface-subtle px-2.5 py-1.5 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-background/70 px-3 py-1.5 text-[11.5px]">
             {queue.steering.map((msg, idx) => (
               <Badge key={`steer-${idx}`} variant="warning">
-                插话队列：{msg}
+                插话：{msg}
               </Badge>
             ))}
             {queue.followUp.map((msg, idx) => (
               <Badge key={`follow-${idx}`} variant="secondary">
-                排队消息：{msg}
+                排队：{msg}
               </Badge>
             ))}
           </div>
         )}
 
-        {attachments.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {attachments.map((assetId) => (
-              <Badge key={assetId} variant="outline" className="gap-1 font-mono">
-                @{assetId}
-                {onRemoveAttachment && (
+        {/* Upward floating Slash Command Popover */}
+        {menuOpen && (
+          <SlashCommandMenu
+            commands={filteredCommands}
+            activeIndex={activeIndex}
+            onHighlight={setActiveIndex}
+            onSelect={(cmd) => selectCommand(cmd, false)}
+          />
+        )}
+
+        {/* Unified Floating Apple Composer Card */}
+        <div
+          onDragOver={(e) => {
+            if (!projectId) return;
+            e.preventDefault();
+            setDraggingFile(true);
+          }}
+          onDragLeave={() => setDraggingFile(false)}
+          onDrop={(e) => {
+            if (!projectId) return;
+            e.preventDefault();
+            setDraggingFile(false);
+            const dropped = Array.from(e.dataTransfer.files);
+            if (dropped.length > 0) void handleFileDrop(dropped);
+          }}
+          className={cn(
+            "rounded-2xl border bg-surface transition-all duration-150 shadow-float",
+            draggingFile
+              ? "border-primary ring-3 ring-primary/20 bg-accent/30"
+              : "border-black/[0.10] focus-within:border-primary/45 focus-within:ring-3 focus-within:ring-primary/12",
+            disabled && "opacity-65",
+          )}
+        >
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 px-3.5 pt-3">
+              {attachments.map((assetId) => (
+                <Badge key={assetId} variant="default" className="gap-1 pl-2.5 pr-1 font-mono text-[11.5px]">
+                  @{assetId}
+                  {onRemoveAttachment && (
+                    <button
+                      type="button"
+                      aria-label={`移除引用 ${assetId}`}
+                      onClick={() => onRemoveAttachment(assetId)}
+                      className="rounded-full p-0.5 hover:bg-primary/15 cursor-pointer"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  )}
+                </Badge>
+              ))}
+            </div>
+          )}
+
+          <textarea
+            ref={textareaRef}
+            value={text}
+            onChange={(e) => {
+              setDraft({ text: e.target.value });
+              setMenuDismissed(false);
+            }}
+            onKeyDown={handleKeyDown}
+            disabled={disabled}
+            rows={2}
+            placeholder={
+              disabled
+                ? "请先新建或选择一个对话…"
+                : isRunning
+                  ? "运行中可随时插话或排队，Enter 默认排队…"
+                  : "输入遥感分析指令，输入 / 呼出快捷命令…"
+            }
+            className="block max-h-[180px] min-h-[52px] w-full resize-none bg-transparent px-4 pt-3 pb-2 text-[14px] leading-relaxed text-foreground placeholder:text-subtle-foreground focus:outline-none disabled:cursor-not-allowed"
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2.5 pt-1">
+            {/* Left subtle meta & slash trigger */}
+            <div className="flex min-w-0 items-center gap-1.5">
+              <button
+                type="button"
+                disabled={disabled}
+                aria-label="快捷命令"
+                title="呼出快捷命令 (/)"
+                onClick={() => {
+                  if (menuOpen) {
+                    setMenuDismissed(true);
+                  } else {
+                    setDraft({ text: "/" });
+                    setMenuDismissed(false);
+                    textareaRef.current?.focus();
+                  }
+                }}
+                className={cn(
+                  "flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground disabled:opacity-40 cursor-pointer",
+                  menuOpen && "bg-accent text-primary",
+                )}
+              >
+                <Slash className="h-3.5 w-3.5" />
+              </button>
+
+              {modelLabel && (
+                <button
+                  type="button"
+                  onClick={() => openSettings("model")}
+                  title={`当前模型：${modelLabel}（点击切换）`}
+                  className="inline-flex max-w-[190px] items-center gap-1.5 rounded-full bg-black/[0.04] px-2.5 py-1 text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-black/[0.07] hover:text-foreground cursor-pointer"
+                >
+                  <Cpu className="h-3 w-3 shrink-0 text-primary/80" />
+                  <span className="truncate">{modelLabel}</span>
+                </button>
+              )}
+
+              {ctxPercent !== null && (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => {
+                    setDraft({ text: "/compact " });
+                    setMenuDismissed(true);
+                    textareaRef.current?.focus();
+                  }}
+                  title={`上下文已用 ${ctxPercent.toFixed(0)}%，点击填入 /compact 压缩`}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-[11.5px] tabular-nums transition-colors hover:bg-black/[0.05] cursor-pointer",
+                    ctxPercent >= 75 ? "text-amber-700 font-medium" : "text-subtle-foreground",
+                  )}
+                >
+                  <ContextRing percent={ctxPercent} />
+                  <span>{ctxPercent.toFixed(0)}%</span>
+                </button>
+              )}
+
+              {extraStatuses.map(([key, label]) => (
+                <Badge key={key} variant="default" className="text-[10.5px]">
+                  {label}
+                </Badge>
+              ))}
+            </div>
+
+            {/* Right action controls */}
+            <div className="flex items-center gap-1.5">
+              {isRunning ? (
+                <>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    className="rounded-full"
+                    disabled={!canSubmit}
+                    onClick={() => void submit("steer")}
+                    title="在当前步骤完成后立即插入引导"
+                  >
+                    <Zap className="h-3 w-3 text-amber-600" />
+                    插话
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    className="rounded-full"
+                    disabled={!canSubmit}
+                    onClick={() => void submit("followUp")}
+                    title="等待当前回复结束后执行"
+                  >
+                    <ListPlus className="h-3 w-3" />
+                    排队
+                  </Button>
                   <button
                     type="button"
-                    aria-label={`移除引用 ${assetId}`}
-                    onClick={() => onRemoveAttachment(assetId)}
-                    className="rounded-full p-0.5 hover:bg-muted cursor-pointer"
+                    aria-label="中止"
+                    title="停止生成"
+                    onClick={onAbort}
+                    className="flex h-8 w-8 items-center justify-center rounded-full bg-foreground text-surface shadow-xs transition-transform hover:opacity-90 active:scale-95 cursor-pointer"
                   >
-                    <X className="h-2.5 w-2.5" />
+                    <Square className="h-3 w-3 fill-current" />
                   </button>
-                )}
-              </Badge>
-            ))}
-          </div>
-        )}
-
-        <Textarea
-          value={text}
-          onChange={(e) => setDraft({ text: e.target.value })}
-          onKeyDown={handleKeyDown}
-          disabled={disabled}
-          rows={3}
-          placeholder={
-            isRunning
-              ? "运行中可输入插话（立即干预）或排队消息（Enter 默认排队，Shift+Enter 换行）..."
-              : isDormant
-                ? "当前会话已休眠，输入遥感分析指令发送后将自动恢复会话..."
-                : "输入遥感分析指令，Enter 发送，Shift+Enter 换行..."
-          }
-          className="resize-none bg-surface-subtle"
-        />
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
-            <Button
-              variant="ghost"
-              size="xs"
-              disabled={disabled}
-              onClick={() => insertCommand("/plan")}
-              className="font-mono text-muted-foreground"
-            >
-              /plan
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
-              disabled={disabled}
-              onClick={() => insertCommand("/todos")}
-              className="font-mono text-muted-foreground"
-            >
-              /todos
-            </Button>
-            {isDormant && (
-              <span className="text-[11px] text-muted-foreground">
-                发送消息将自动恢复会话
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            {isRunning ? (
-              <>
-                <Button
-                  variant="warning"
-                  size="sm"
+                </>
+              ) : (
+                <button
+                  type="button"
+                  aria-label="发送"
                   disabled={!canSubmit}
-                  onClick={() => void submit("steer")}
-                  title="在当前工具完成后立即插入引导指令"
+                  onClick={() => void submit()}
+                  className={cn(
+                    "flex h-8 w-8 items-center justify-center rounded-full transition-all duration-150 cursor-pointer",
+                    canSubmit
+                      ? "bg-primary text-primary-foreground shadow-xs hover:bg-[#094d60] active:scale-95"
+                      : "bg-black/[0.07] text-subtle-foreground cursor-not-allowed",
+                  )}
                 >
-                  <Zap className="h-3.5 w-3.5" />
-                  插话
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={!canSubmit}
-                  onClick={() => void submit("followUp")}
-                  title="等待当前任务完成后顺序执行"
-                >
-                  <ListPlus className="h-3.5 w-3.5" />
-                  排队
-                </Button>
-                <Button variant="destructive" size="sm" onClick={onAbort}>
-                  <Square className="h-3 w-3 fill-current" />
-                  中止
-                </Button>
-              </>
-            ) : (
-              <Button size="sm" disabled={!canSubmit} onClick={() => void submit()}>
-                <Send className="h-3.5 w-3.5" />
-                发送
-                <CornerDownLeft className="h-3 w-3 opacity-70" />
-              </Button>
-            )}
+                  <ArrowUp className="h-4 w-4 stroke-[2.25]" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>

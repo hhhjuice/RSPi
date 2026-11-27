@@ -1,5 +1,5 @@
-import { readdir } from "node:fs/promises";
-import { basename, extname, posix, relative, sep } from "node:path";
+import { lstat, readdir, realpath, unlink } from "node:fs/promises";
+import { basename, dirname, extname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { Readable } from "node:stream";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -82,6 +82,42 @@ export function fileRoutes(
     const path = await uploadFile(c.req.raw, project.rootPath);
     notify?.(project.id, { customType: "rspi-files", data: { paths: [path] } });
     return c.json({ path }, 201);
+  });
+  app.delete("/api/projects/:pid/files/*", async (c) => {
+    const project = await getProject(c.req.param("pid"));
+    let requested: string;
+    try {
+      requested = decodeURIComponent(new URL(c.req.url).pathname.split("/").slice(5).join("/"));
+    } catch {
+      throw new HTTPException(400, { message: "无效的文件路径" });
+    }
+    const normalized = requested.replace(/\\/g, "/");
+    if (!normalized || normalized.includes("\0") || normalized.split("/").includes("..")) {
+      throw new HTTPException(400, { message: "无效的文件路径" });
+    }
+    if (!normalized.startsWith("inputs/")) {
+      throw new HTTPException(403, { message: "仅允许删除已上传的输入文件" });
+    }
+    const root = await realpath(project.rootPath).catch(fileError);
+    const inputsDir = await resolveAllowedFile(root, "inputs");
+    const rawTarget = join(root, normalized);
+    const info = await lstat(rawTarget).catch(fileError);
+    if (info.isSymbolicLink()) throw new HTTPException(403, { message: "禁止删除符号链接" });
+    if (!info.isFile()) throw new HTTPException(409, { message: "只能删除普通文件" });
+    const parentDir = await realpath(dirname(rawTarget)).catch(fileError);
+    const parentRel = relative(inputsDir, parentDir);
+    if (parentRel === ".." || parentRel.startsWith(".." + sep) || isAbsolute(parentRel)) {
+      throw new HTTPException(403, { message: "文件不在允许删除的目录内" });
+    }
+    const canonical = await realpath(rawTarget).catch(fileError);
+    const targetRel = relative(inputsDir, canonical);
+    if (!targetRel || targetRel === ".." || targetRel.startsWith(".." + sep) || isAbsolute(targetRel)) {
+      throw new HTTPException(403, { message: "文件不在允许删除的目录内" });
+    }
+    await unlink(canonical).catch(fileError);
+    const projectRel = relative(root, canonical).split(sep).join("/");
+    notify?.(project.id, { customType: "rspi-files", data: { paths: [projectRel] } });
+    return c.body(null, 204);
   });
   app.get("/api/projects/:pid/tree", async (c) => {
     const project = await getProject(c.req.param("pid"));

@@ -37,6 +37,7 @@
 
 - 不 fork Pi、不做 TUI 专属开发；扩展严格按 `permission→assets→geo→plan→subagent→memory→report→context→prompt` 加载。
 - 核心代码禁止硬编码特定 MCP（如 ERS）路径正则；`geotiff.js` 仅限轻量窗口计算；`display_only` 资产禁入定量工具；文件接口强制 `realpath` 校验。
+- 后端的功能接口实现的技术细节不要以文字的形式在前端说明，前端只保留面向产品用户的简洁的功能使用。
 
 ## 提交 & 提交请求指南
 

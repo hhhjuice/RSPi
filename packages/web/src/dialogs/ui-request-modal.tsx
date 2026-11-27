@@ -1,7 +1,6 @@
 import type { RpcExtensionUIResponse } from "@rspi/protocol";
 import { ClipboardCheck, HelpCircle, ShieldAlert } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -50,16 +49,9 @@ export function UiRequestModal({ onRespond }: UiRequestModalProps) {
             <Badge variant={active.method === "confirm" ? "warning" : "default"}>
               {meta.label}
             </Badge>
-            {pendingDialogs.length > 1 && (
-              <span className="text-[11px] text-muted-foreground">
-                还有 {pendingDialogs.length - 1} 项待处理
-              </span>
-            )}
           </div>
           <DialogTitle>{active.title}</DialogTitle>
-          <DialogDescription>
-            该请求在答复前将持续挂起；刷新页面或断线重连后会自动恢复。
-          </DialogDescription>
+          <DialogDescription className="sr-only">请确认以下操作以继续</DialogDescription>
         </DialogHeader>
 
         <UiRequestFormBody
@@ -67,15 +59,6 @@ export function UiRequestModal({ onRespond }: UiRequestModalProps) {
           submitting={submitting}
           onRespond={onRespond}
         />
-
-        <div className="flex items-center justify-between border-t border-border pt-2">
-          <span className="text-[11px] text-muted-foreground">
-            暂退弹窗不会取消审批，可在对话区随时继续操作。
-          </span>
-          <Button variant="ghost" size="xs" onClick={dismissModal}>
-            查看对话
-          </Button>
-        </div>
       </DialogContent>
     </Dialog>
   );

@@ -1,5 +1,6 @@
+import { Check, Copy } from "lucide-react";
 import { marked, type MarkedToken, type Token } from "marked";
-import { createElement, Fragment, useMemo, type ReactNode } from "react";
+import { createElement, Fragment, useMemo, useState, type ReactNode } from "react";
 
 export interface MarkdownViewProps {
   text: string;
@@ -11,6 +12,37 @@ export interface MarkdownViewProps {
 function defaultResolveLink(href: string): string | undefined {
   if (!href || /[\\\u0000-\u001f]/.test(href)) return undefined;
   return /^https?:\/\//i.test(href) ? href : undefined;
+}
+
+function CodeBlock({ code, lang }: { code: string; lang?: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = () => {
+    void navigator.clipboard?.writeText(code).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    }).catch(() => {});
+  };
+
+  return (
+    <div className="my-2 overflow-hidden rounded-xl border border-border bg-[#f6f7f9]">
+      <div className="flex items-center justify-between border-b border-border/80 bg-black/[0.02] px-3 py-1.5 text-[11px] text-muted-foreground">
+        <span className="font-mono lowercase">{lang || "code"}</span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          aria-label="复制代码"
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground cursor-pointer"
+        >
+          {copied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+          <span>{copied ? "已复制" : "复制"}</span>
+        </button>
+      </div>
+      <pre className="overflow-auto px-3.5 py-2.5 font-mono text-[12px] leading-relaxed text-foreground">
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
 }
 
 export function MarkdownView({
@@ -44,17 +76,13 @@ export function MarkdownView({
       case "codespan":
         return <code>{t.text}</code>;
       case "code":
-        return (
-          <pre>
-            <code>{t.text}</code>
-          </pre>
-        );
+        return <CodeBlock code={t.text} lang={t.lang} />;
       case "br":
         return <br />;
       case "hr":
-        return <hr />;
+        return <hr className="my-3 border-border" />;
       case "checkbox":
-        return <input type="checkbox" checked={t.checked} disabled />;
+        return <input type="checkbox" checked={t.checked} disabled className="mr-1.5 accent-primary" />;
       case "list":
         return createElement(
           t.ordered ? "ol" : "ul",
@@ -65,7 +93,7 @@ export function MarkdownView({
         return <li>{children(t.tokens)}</li>;
       case "table":
         return (
-          <div className="overflow-auto">
+          <div className="my-2 overflow-auto rounded-xl border border-border">
             <table>
               <thead>
                 <tr>

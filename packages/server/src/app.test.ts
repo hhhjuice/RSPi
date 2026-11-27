@@ -354,3 +354,42 @@ test("父项目撤销信任先广播再回收继承信任的会话，并保留�
     await pool.shutdown();
   }
 });
+
+test("PATCH 会话重命名/归档、查询命令列表与 permanent=true 永久删除", async () => {
+  const rootPath = join(dir, "work");
+  await mkdir(rootPath);
+  const cliPath = fileURLToPath(new URL("./sessions/__fixtures__/rpc.mjs", import.meta.url));
+  const { app, pool } = createApp({ agentDir: join(dir, "agent"), cliPath });
+  try {
+    const project = await (await app.request("/api/projects", {
+      method: "POST", body: JSON.stringify({ rootPath }),
+    })).json() as Project;
+    const session = await (await app.request(`/api/projects/${project.id}/sessions`, { method: "POST" })).json() as SessionSummary;
+
+    // 冷会话查询命令返回空数组
+    expect(await (await app.request(`/api/sessions/${session.id}/commands`)).json()).toEqual({ commands: [] });
+
+    // 打开活跃会话后可查询动态命令并重命名
+    expect((await app.request(`/api/sessions/${session.id}`, { method: "POST" })).status).toBe(200);
+    const cmdRes = await (await app.request(`/api/sessions/${session.id}/commands`)).json() as { commands: Array<{ name: string }> };
+    expect(cmdRes.commands.map(c => c.name)).toEqual(["plan", "todos"]);
+
+    const renamed = await (await app.request(`/api/sessions/${session.id}`, {
+      method: "PATCH", body: JSON.stringify({ name: "已重命名对话" }),
+    })).json() as SessionSummary;
+    expect(renamed.name).toBe("已重命名对话");
+
+    // 归档自动关闭活跃进程并持久化标记
+    const archived = await (await app.request(`/api/sessions/${session.id}`, {
+      method: "PATCH", body: JSON.stringify({ archived: true }),
+    })).json() as SessionSummary;
+    expect(archived.archived).toBe(true);
+    expect(pool.peek(session.id)).toBeUndefined();
+
+    // 永久删除移除文件
+    expect((await app.request(`/api/sessions/${session.id}?permanent=true`, { method: "DELETE" })).status).toBe(204);
+    expect(await (await app.request(`/api/projects/${project.id}/sessions`)).json()).toEqual([]);
+  } finally {
+    await pool.shutdown();
+  }
+});

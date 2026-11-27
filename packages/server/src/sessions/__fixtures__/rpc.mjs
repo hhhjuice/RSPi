@@ -36,6 +36,18 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (cmd.type === "get_state") reply({ model: { provider: "p", id: "m" }, isStreaming: false, isCompacting: false });
   if (cmd.type === "get_session_stats") reply(stats);
+  if (cmd.type === "set_session_name") {
+    emit({ type: "session_info_changed", name: cmd.name });
+    reply();
+  }
+  if (cmd.type === "get_commands") {
+    reply({
+      commands: [
+        { name: "plan", description: "切换只读规划模式", source: "extension", sourceInfo: { path: "plan" } },
+        { name: "todos", description: "查看当前计划进度", source: "extension", sourceInfo: { path: "plan" } },
+      ],
+    });
+  }
   if (cmd.type === "get_entries") {
     appendFileSync("reads.log", JSON.stringify(cmd) + "\n");
     if (stubborn) continue;

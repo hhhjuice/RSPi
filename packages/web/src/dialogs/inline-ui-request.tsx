@@ -2,8 +2,8 @@ import type { InteractiveUiRequest, RpcExtensionUIResponse } from "@rspi/protoco
 import {
   Check,
   ClipboardCheck,
-  ExternalLink,
   HelpCircle,
+  Maximize2,
   ShieldAlert,
   X,
 } from "lucide-react";
@@ -38,7 +38,7 @@ export function UiRequestFormBody({ request, submitting, onRespond }: UiRequestF
     return (
       <div className="space-y-3">
         {request.message && (
-          <pre className="max-h-52 overflow-auto rounded-md border border-amber-200 bg-amber-50/70 p-2.5 font-mono text-xs leading-relaxed text-slate-900 whitespace-pre-wrap break-words">
+          <pre className="max-h-52 overflow-auto rounded-xl border border-border bg-background/80 p-3 font-mono text-[12px] leading-relaxed text-foreground whitespace-pre-wrap break-words">
             {request.message}
           </pre>
         )}
@@ -71,7 +71,7 @@ export function UiRequestFormBody({ request, submitting, onRespond }: UiRequestF
             }
           >
             <Check className="h-3.5 w-3.5" />
-            {submitting ? "提交中..." : "允许"}
+            {submitting ? "正在提交…" : "允许"}
           </Button>
         </div>
       </div>
@@ -141,7 +141,7 @@ export function UiRequestFormBody({ request, submitting, onRespond }: UiRequestF
         <Input
           value={inputValue}
           onChange={(e) => setInputValue(e.target.value)}
-          placeholder={request.placeholder ?? "请输入内容..."}
+          placeholder={request.placeholder ?? "请输入内容…"}
           disabled={submitting}
         />
         <div className="flex items-center justify-end gap-2">
@@ -160,7 +160,7 @@ export function UiRequestFormBody({ request, submitting, onRespond }: UiRequestF
             取消
           </Button>
           <Button type="submit" size="sm" disabled={submitting}>
-            {submitting ? "提交中..." : "提交"}
+            {submitting ? "正在提交…" : "提交"}
           </Button>
         </div>
       </form>
@@ -181,7 +181,7 @@ export function UiRequestFormBody({ request, submitting, onRespond }: UiRequestF
       }}
     >
       <Textarea
-        rows={5}
+        rows={6}
         value={inputValue}
         onChange={(e) => setInputValue(e.target.value)}
         disabled={submitting}
@@ -202,7 +202,7 @@ export function UiRequestFormBody({ request, submitting, onRespond }: UiRequestF
           取消
         </Button>
         <Button type="submit" size="sm" disabled={submitting}>
-          {submitting ? "提交中..." : "提交"}
+          {submitting ? "正在提交…" : "提交"}
         </Button>
       </div>
     </form>
@@ -213,10 +213,10 @@ export function requestKindMeta(
   request: InteractiveUiRequest,
   knownTaskIds: Iterable<string>,
 ): { label: string; isPlan: boolean } {
-  if (request.method === "confirm") return { label: "权限审批", isPlan: false };
-  if (isPlanConfirmation(request, knownTaskIds)) return { label: "计划确认", isPlan: true };
-  if (request.method === "select") return { label: "选择确认", isPlan: false };
-  return { label: "等待输入", isPlan: false };
+  if (request.method === "confirm") return { label: "操作确认", isPlan: false };
+  if (isPlanConfirmation(request, knownTaskIds)) return { label: "方案确认", isPlan: true };
+  if (request.method === "select") return { label: "请选择", isPlan: false };
+  return { label: "需要输入", isPlan: false };
 }
 
 export interface InlineUiRequestListProps {
@@ -233,16 +233,16 @@ export function InlineUiRequestList({ onRespond }: InlineUiRequestListProps) {
   const knownTaskIds = Object.keys(plansByTaskId);
 
   return (
-    <div className="space-y-3 pt-2" data-testid="inline-ui-requests">
+    <div className="space-y-3 pt-1" data-testid="inline-ui-requests">
       {pendingDialogs.map((request) => {
         const meta = requestKindMeta(request, knownTaskIds);
         const submitting = Boolean(submittingIds[request.id]);
         return (
           <section
             key={request.id}
-            className="rounded-lg border-2 border-amber-300 bg-surface p-3.5 shadow-sm space-y-2.5"
+            className="animate-popover-in overflow-hidden rounded-2xl border border-amber-300/75 bg-surface shadow-float"
           >
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-amber-50/45 px-4 py-2.5">
               <div className="flex min-w-0 items-center gap-2">
                 {request.method === "confirm" ? (
                   <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600" />
@@ -254,26 +254,29 @@ export function InlineUiRequestList({ onRespond }: InlineUiRequestListProps) {
                 <Badge variant={request.method === "confirm" ? "warning" : "default"}>
                   {meta.label}
                 </Badge>
-                <span className="truncate text-xs font-semibold text-foreground">
+                <span className="truncate text-[13px] font-semibold text-foreground">
                   {request.title}
                 </span>
               </div>
               <Button
                 variant="ghost"
-                size="xs"
+                size="icon"
+                className="h-7 w-7 shrink-0 text-muted-foreground"
+                aria-label="放大查看"
+                title="弹窗放大查看"
                 onClick={() => openModal(request.id)}
-                className="shrink-0 text-muted-foreground"
               >
-                <ExternalLink className="h-3 w-3" />
-                弹窗查看
+                <Maximize2 className="h-3.5 w-3.5" />
               </Button>
             </div>
 
-            <UiRequestFormBody
-              request={request}
-              submitting={submitting}
-              onRespond={onRespond}
-            />
+            <div className="p-4">
+              <UiRequestFormBody
+                request={request}
+                submitting={submitting}
+                onRespond={onRespond}
+              />
+            </div>
           </section>
         );
       })}

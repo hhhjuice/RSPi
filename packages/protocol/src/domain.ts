@@ -11,6 +11,13 @@ export interface SessionSummary {
   projectId: string;
   name?: string;
   updatedAt: string;
+  archived?: boolean;
+}
+
+export interface SlashCommandItem {
+  name: string;
+  description?: string;
+  source: "builtin" | "extension" | "prompt" | "skill";
 }
 
 export interface RemoteRef {

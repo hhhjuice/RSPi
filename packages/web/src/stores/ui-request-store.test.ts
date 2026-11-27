@@ -7,7 +7,7 @@ describe("useUiRequestStore", () => {
     useUiRequestStore.getState().resetSessionState();
   });
 
-  test("按顺序入队挂起对话框，重连重发去重并重新弹起弹窗", () => {
+  test("按顺序入队挂起请求且默认非阻断，支持重连去重与显式放大查看", () => {
     const store = useUiRequestStore.getState();
     const first: InteractiveUiRequest = {
       type: "extension_ui_request",
@@ -25,23 +25,25 @@ describe("useUiRequestStore", () => {
 
     store.receiveRequest(first);
     expect(useUiRequestStore.getState().pendingDialogs).toEqual([first]);
+    expect(useUiRequestStore.getState().activeModalId).toBeNull();
+
+    store.openModal("u1");
     expect(useUiRequestStore.getState().activeModalId).toBe("u1");
 
     store.dismissModal();
     expect(useUiRequestStore.getState().activeModalId).toBeNull();
     expect(useUiRequestStore.getState().pendingDialogs).toHaveLength(1);
 
-    // 断线重连后服务端再次推送同一 u1，应去重且自动重新拉起弹窗
+    // 断线重连后服务端再次推送同一 u1，应去重且不强行遮屏
     store.receiveRequest(first);
     expect(useUiRequestStore.getState().pendingDialogs).toHaveLength(1);
-    expect(useUiRequestStore.getState().activeModalId).toBe("u1");
+    expect(useUiRequestStore.getState().activeModalId).toBeNull();
 
     store.receiveRequest(second);
     expect(useUiRequestStore.getState().pendingDialogs.map((d) => d.id)).toEqual(["u1", "u2"]);
-    expect(useUiRequestStore.getState().activeModalId).toBe("u2");
   });
 
-  test("resolveRequest 立即移除对应请求、清除提交锁并顺延至下一个挂起弹窗", () => {
+  test("resolveRequest 立即移除对应请求、清除提交锁并顺延已打开的弹窗", () => {
     const store = useUiRequestStore.getState();
     store.receiveRequest({
       type: "extension_ui_request",
@@ -57,6 +59,7 @@ describe("useUiRequestStore", () => {
       title: "审批 2",
       message: "cmd 2",
     });
+    store.openModal("u2");
     store.setSubmitting("u2", true);
     expect(useUiRequestStore.getState().submittingIds.u2).toBe(true);
 

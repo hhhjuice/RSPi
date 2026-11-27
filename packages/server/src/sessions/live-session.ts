@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
-import type { WsClientMessage, WsServerMessage, SessionState, WorkspaceChange } from "@rspi/protocol";
+import type { WsClientMessage, WsServerMessage, SessionState, SlashCommandItem, WorkspaceChange } from "@rspi/protocol";
 import type { SessionEntry, RpcSessionState, JsonAgentSessionEvent, RpcExtensionUIRequest, RpcExtensionUIResponse } from "@earendil-works/pi-coding-agent";
 import { HTTPException } from "hono/http-exception";
 import { dialogFinished, dialogOpening } from "./dialog-lifecycle.js";
@@ -264,6 +264,39 @@ export class LiveSession {
       if (since && error instanceof Error && error.message.startsWith("Entry not found:")) {
         throw new HTTPException(404, { message: "会话条目不存在" });
       }
+      throw rpcError(error);
+    } finally {
+      this.commands--;
+      this.touch();
+    }
+  }
+
+  async setSessionName(name: string): Promise<void> {
+    this.ensureOpen();
+    this.commands++;
+    this.touch();
+    try {
+      await this.rpc.command<"set_session_name">({ type: "set_session_name", name });
+    } catch (error) {
+      throw rpcError(error);
+    } finally {
+      this.commands--;
+      this.touch();
+    }
+  }
+
+  async getCommands(): Promise<SlashCommandItem[]> {
+    this.ensureOpen();
+    this.commands++;
+    this.touch();
+    try {
+      const response = await this.rpc.command<"get_commands">({ type: "get_commands" });
+      return (response.data?.commands ?? []).map(cmd => ({
+        name: cmd.name,
+        description: cmd.description,
+        source: cmd.source,
+      }));
+    } catch (error) {
       throw rpcError(error);
     } finally {
       this.commands--;

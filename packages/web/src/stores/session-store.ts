@@ -3,6 +3,7 @@ import type {
   RpcExtensionUIResponse,
   SessionListItem,
   SessionState,
+  SlashCommandItem,
 } from "@rspi/protocol";
 import { create } from "zustand";
 import { dispatchServerMessage, replayCustomEntries } from "@/protocol/event-router";
@@ -38,6 +39,7 @@ export interface SessionStoreState {
   lastSeq: number | null;
   lastEntryId: string | null;
   sessionState: SessionState | null;
+  slashCommands: SlashCommandItem[];
   mcpSummary: McpSummary | null;
   lastError: string | null;
   authRequired: boolean;
@@ -52,13 +54,16 @@ export interface SessionStoreState {
   selectSession(sessionId: string, options?: { autoResume?: boolean }): Promise<void>;
   resumeSession(sessionId?: string): Promise<boolean>;
   closeSession(sessionId: string): Promise<void>;
+  renameSession(sessionId: string, name: string): Promise<boolean>;
+  archiveSession(sessionId: string, archived: boolean): Promise<boolean>;
+  deleteSession(sessionId: string): Promise<boolean>;
   refreshAssets(projectId: string): Promise<void>;
   refreshSessions(): Promise<void>;
   reconnect(): void;
   sendPrompt(input: SendPromptInput): Promise<boolean>;
   abortRun(): boolean;
   respondUi(response: RpcExtensionUIResponse): boolean;
-  compactSession(customInstructions?: string): boolean;
+  compactSession(customInstructions?: string): Promise<boolean>;
   setModel(provider: string, modelId: string): boolean;
   clearError(): void;
   dispose(): void;
@@ -249,6 +254,15 @@ function connectSessionWebSocket(sessionId: string): void {
         useWorkspaceStore.setState(s => ({ reconnectVersion: s.reconnectVersion + 1 }));
         flushConnectionWaiters(true);
         void noticeHistory?.sync();
+        const commandToken = sessionGeneration;
+        void transport.api
+          .getSessionCommands?.(sessionId)
+          ?.then(({ commands }) => {
+            if (commandToken === sessionGeneration && useSessionStore.getState().activeSessionId === sessionId) {
+              useSessionStore.setState({ slashCommands: commands });
+            }
+          })
+          .catch(() => {});
       } else if (effectiveStatus === "closed" || effectiveStatus === "dormant") {
         flushConnectionWaiters(false);
       }
@@ -385,6 +399,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   lastSeq: null,
   lastEntryId: null,
   sessionState: null,
+  slashCommands: [],
   mcpSummary: null,
   lastError: null,
   authRequired: false,
@@ -490,7 +505,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       useUiRequestStore
         .getState()
         .pushNotification(
-          updated.trusted ? "已信任项目。已有会话空闲后会回收，下次打开时加载项目配置。" : "已取消项目信任",
+          updated.trusted ? "已信任该项目，新对话将启用项目配置" : "已取消项目信任",
           "info",
         );
       return true;
@@ -559,7 +574,10 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       set({ sessions });
 
       const chosen =
-        sessions.find((item) => item.id === preferredSessionId) ?? sessions[0] ?? null;
+        sessions.find((item) => item.id === preferredSessionId) ??
+        sessions.find((item) => !item.archived) ??
+        sessions[0] ??
+        null;
       if (chosen) {
         await get().selectSession(chosen.id);
       } else {
@@ -612,6 +630,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     set({
       activeSessionId: sessionId,
       sessionState: summary?.state ?? null,
+      slashCommands: [],
       connectionStatus: autoResume ? "connecting" : "idle",
       lastSeq: null,
       lastEntryId: null,
@@ -713,7 +732,111 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         ),
       }));
     } catch (error) {
-      handleApiError(error, "关闭会话进程失败");
+      handleApiError(error, "未能关闭对话，请重试");
+    }
+  },
+
+  async renameSession(sessionId, name) {
+    const trimmed = name.trim();
+    if (!trimmed) return false;
+    try {
+      const updated = await transport.api.updateSession(sessionId, { name: trimmed });
+      set((state) => ({
+        lastError: null,
+        sessions: state.sessions.map((item) =>
+          item.id === sessionId ? { ...item, name: updated.name, updatedAt: updated.updatedAt } : item,
+        ),
+      }));
+      return true;
+    } catch (error) {
+      handleApiError(error, "重命名对话失败");
+      return false;
+    }
+  },
+
+  async archiveSession(sessionId, archived) {
+    try {
+      const updated = await transport.api.updateSession(sessionId, { archived });
+      const wasActive = get().activeSessionId === sessionId;
+      set((state) => ({
+        lastError: null,
+        sessions: state.sessions.map((item) =>
+          item.id === sessionId
+            ? {
+                ...item,
+                archived: updated.archived,
+                state: archived ? { ...item.state, status: "reclaimed", pendingUiCount: 0 } : item.state,
+              }
+            : item,
+        ),
+      }));
+      if (archived && wasActive) {
+        const next = get().sessions.find((item) => item.id !== sessionId && !item.archived);
+        if (next) {
+          await get().selectSession(next.id);
+        } else {
+          sessionGeneration += 1;
+          cancelSessionLoad();
+          noticeHistory = null;
+          disconnectClient();
+          useChatStore.getState().reset();
+          useUiRequestStore.getState().resetSessionState();
+          const projectId = get().activeProjectId;
+          set({
+            activeSessionId: null,
+            sessionState: null,
+            slashCommands: [],
+            connectionStatus: "idle",
+            lastSeq: null,
+            lastEntryId: null,
+          });
+          persistSelection(projectId, null);
+        }
+      }
+      useUiRequestStore
+        .getState()
+        .pushNotification(archived ? "对话已归档" : "已恢复到对话列表", "info");
+      return true;
+    } catch (error) {
+      handleApiError(error, archived ? "归档对话失败" : "恢复对话失败");
+      return false;
+    }
+  },
+
+  async deleteSession(sessionId) {
+    try {
+      await transport.api.deleteSession(sessionId);
+      const wasActive = get().activeSessionId === sessionId;
+      const remaining = get().sessions.filter((item) => item.id !== sessionId);
+      set({ sessions: remaining, lastError: null });
+      if (wasActive) {
+        const next = remaining.find((item) => !item.archived) ?? remaining[0] ?? null;
+        if (next) {
+          await get().selectSession(next.id);
+        } else {
+          sessionGeneration += 1;
+          cancelSessionLoad();
+          noticeHistory = null;
+          disconnectClient();
+          useChatStore.getState().reset();
+          useUiRequestStore.getState().resetSessionState();
+          const projectId = get().activeProjectId;
+          set({
+            activeSessionId: null,
+            sessionState: null,
+            slashCommands: [],
+            connectionStatus: "idle",
+            lastSeq: null,
+            lastEntryId: null,
+          });
+          persistSelection(projectId, null);
+        }
+      }
+      useUiRequestStore.getState().pushNotification("对话已删除", "info");
+      return true;
+    } catch (error) {
+      handleApiError(error, "删除对话失败");
+      return false;
     }
   },
 
@@ -787,7 +910,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     const ready = await waitForConnected();
     if (!ready || !activeClient || selection !== sessionGeneration) {
       if (selection === sessionGeneration) {
-        const message = "WebSocket 连接尚未就绪，请稍后重试";
+        const message = "连接尚未就绪，请稍后重试";
         set({ lastError: message });
         useUiRequestStore.getState().pushNotification(message, "warning");
       }
@@ -804,20 +927,44 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
   respondUi(response) {
     if (!activeClient) {
-      useUiRequestStore.getState().pushNotification("连接未就绪，请先重连会话", "warning");
+      useUiRequestStore.getState().pushNotification("连接未就绪，请先重试连接", "warning");
       return false;
     }
     useUiRequestStore.getState().setSubmitting(response.id, true);
     const sent = activeClient.sendUiResponse(response);
     if (!sent) {
       useUiRequestStore.getState().setSubmitting(response.id, false);
-      useUiRequestStore.getState().pushNotification("连接已断开，审批回复未送出", "warning");
+      useUiRequestStore.getState().pushNotification("连接已断开，操作未送出", "warning");
     }
     return sent;
   },
 
-  compactSession(customInstructions) {
-    if (!activeClient) return false;
+  async compactSession(customInstructions) {
+    const sid = get().activeSessionId;
+    if (!sid) return false;
+    const selection = sessionGeneration;
+    if (sessionLoad) {
+      await sessionLoad.ready;
+      if (selection !== sessionGeneration) return false;
+    }
+    if (
+      !activeClient ||
+      get().connectionStatus === "dormant" ||
+      get().connectionStatus === "closed" ||
+      get().sessionState?.status === "reclaimed"
+    ) {
+      const resumed = await get().resumeSession(sid);
+      if (!resumed || selection !== sessionGeneration) return false;
+    }
+    const ready = await waitForConnected();
+    if (!ready || !activeClient || selection !== sessionGeneration) {
+      if (selection === sessionGeneration) {
+        const message = "连接尚未就绪，暂无法压缩上下文";
+        set({ lastError: message });
+        useUiRequestStore.getState().pushNotification(message, "warning");
+      }
+      return false;
+    }
     return activeClient.sendCompact(customInstructions);
   },
 
@@ -848,6 +995,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       lastSeq: null,
       lastEntryId: null,
       sessionState: null,
+      slashCommands: [],
       mcpSummary: null,
       lastError: null,
       authRequired: false,

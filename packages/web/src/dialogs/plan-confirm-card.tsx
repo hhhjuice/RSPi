@@ -12,6 +12,13 @@ export interface PlanConfirmBodyProps {
   onRespond: (response: RpcExtensionUIResponse) => boolean;
 }
 
+const EXECUTOR_LABELS: Record<string, string> = {
+  main: "主助手",
+  "data-inspector": "数据勘查",
+  "rs-analyst": "遥感分析",
+  reporter: "报告撰写",
+};
+
 export function resolvePlanForRequest(
   title: string,
   plansByTaskId: Record<string, Plan>,
@@ -39,28 +46,23 @@ export function PlanConfirmBody({ request, submitting, onRespond }: PlanConfirmB
   const plan = resolvePlanForRequest(request.title, plansByTaskId, tasks.map((task) => task.taskId));
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3.5">
       {plan ? (
-        <div className="space-y-2.5 rounded-md border border-border bg-surface-subtle p-3">
+        <div className="space-y-3 rounded-xl border border-border bg-background/70 p-3.5">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="flex items-start gap-2">
               <ClipboardList className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
-              <div>
-                <div className="text-xs font-semibold text-foreground">{plan.goal}</div>
-                <div className="font-mono text-[11px] text-muted-foreground">
-                  任务 ID：{plan.taskId}
-                </div>
-              </div>
+              <div className="text-[13px] font-semibold text-foreground">{plan.goal}</div>
             </div>
             <Badge variant="outline">{plan.steps.length} 个步骤</Badge>
           </div>
 
           {plan.inputs.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-muted-foreground">
               <Layers className="h-3 w-3 shrink-0" />
-              <span>输入资产：</span>
+              <span>使用数据：</span>
               {plan.inputs.map((assetId) => (
-                <Badge key={assetId} variant="secondary" className="font-mono text-[10px]">
+                <Badge key={assetId} variant="secondary" className="font-mono text-[10.5px]">
                   {assetId}
                 </Badge>
               ))}
@@ -71,22 +73,22 @@ export function PlanConfirmBody({ request, submitting, onRespond }: PlanConfirmB
             {plan.steps.map((step, index) => (
               <li
                 key={step.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-surface px-2.5 py-1.5 text-xs"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-xs shadow-2xs"
               >
                 <div className="flex min-w-0 items-center gap-2">
-                  <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-muted font-mono text-[10px] font-semibold text-muted-foreground">
+                  <span className="flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-accent font-mono text-[10.5px] font-semibold text-primary">
                     {index + 1}
                   </span>
                   <span className="truncate font-medium text-foreground">{step.title}</span>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <Badge variant="secondary" className="font-mono text-[10px]">
-                    {step.executor}
+                  <Badge variant="secondary" className="text-[10.5px]">
+                    {EXECUTOR_LABELS[step.executor] ?? step.executor}
                   </Badge>
                   {step.dependsOn.length > 0 && (
-                    <span className="inline-flex items-center gap-0.5 font-mono text-[10px] text-muted-foreground">
+                    <span className="inline-flex items-center gap-0.5 font-mono text-[10.5px] text-subtle-foreground">
                       <GitBranch className="h-2.5 w-2.5" />
-                      {step.dependsOn.join(",")}
+                      {step.dependsOn.join(", ")}
                     </span>
                   )}
                 </div>

@@ -4,6 +4,7 @@ import type {
   Project,
   SessionEntry,
   SessionListItem,
+  SlashCommandItem,
 } from "@rspi/protocol";
 
 export class ApiError extends Error {
@@ -139,8 +140,20 @@ export function createRestApi(fetchImpl: FetchLike = globalThis.fetch.bind(globa
     openSession(sessionId: string): Promise<SessionListItem> {
       return request("POST", `/api/sessions/${encodeURIComponent(sessionId)}`);
     },
+    updateSession(
+      sessionId: string,
+      patch: { name?: string; archived?: boolean },
+    ): Promise<SessionListItem> {
+      return request("PATCH", `/api/sessions/${encodeURIComponent(sessionId)}`, patch);
+    },
     closeSession(sessionId: string): Promise<void> {
       return request("DELETE", `/api/sessions/${encodeURIComponent(sessionId)}`);
+    },
+    deleteSession(sessionId: string): Promise<void> {
+      return request("DELETE", `/api/sessions/${encodeURIComponent(sessionId)}?permanent=true`);
+    },
+    getSessionCommands(sessionId: string): Promise<{ commands: SlashCommandItem[] }> {
+      return request("GET", `/api/sessions/${encodeURIComponent(sessionId)}/commands`);
     },
     getSessionEntries(sessionId: string, since?: string): Promise<SessionEntriesResponse> {
       const suffix = buildQuery({ since });
@@ -171,6 +184,10 @@ export function createRestApi(fetchImpl: FetchLike = globalThis.fetch.bind(globa
       const body = new FormData();
       body.append("file", file);
       return request("POST", `/api/projects/${encodeURIComponent(projectId)}/uploads`, body);
+    },
+    deleteProjectFile(projectId: string, path: string): Promise<void> {
+      const encoded = path.split("/").map(encodeURIComponent).join("/");
+      return request("DELETE", `/api/projects/${encodeURIComponent(projectId)}/files/${encoded}`);
     },
     readFile(projectId: string, path: string): Promise<string> {
       return request("GET", fileUrl(projectId, path), undefined, true);

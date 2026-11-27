@@ -88,7 +88,6 @@ export const useUiRequestStore = create<UiRequestStoreState>((set) => ({
         return {
           pendingDialogs,
           submittingIds,
-          activeModalId: request.id,
         };
       });
       return;

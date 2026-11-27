@@ -14,8 +14,15 @@ function nameFrom(value: unknown) {
 export function projectRoutes(catalog: Catalog, pool: SessionPool) {
   const app = new Hono();
   const summary = (session: StoredSession) => {
-    const { id, projectId, name, updatedAt } = session;
-    return { id, projectId, name, updatedAt, state: pool.peek(id, session)?.state ?? { status: "reclaimed" as const } };
+    const { id, projectId, name, updatedAt, archived } = session;
+    return {
+      id,
+      projectId,
+      name,
+      updatedAt,
+      ...(archived ? { archived: true } : {}),
+      state: pool.peek(id, session)?.state ?? { status: "reclaimed" as const },
+    };
   };
   app.get("/api/projects", async c => c.json((await catalog.projects()).map(p => catalog.withTrust(p))));
   app.post("/api/projects", async c => {
@@ -57,10 +64,45 @@ export function projectRoutes(catalog: Catalog, pool: SessionPool) {
     await catalog.openSession(session, pool);
     return c.json(summary(session));
   });
+  app.patch("/api/sessions/:sid", async c => {
+    const body = await jsonObject(c);
+    const hasName = Object.hasOwn(body, "name");
+    const hasArchived = Object.hasOwn(body, "archived");
+    if (!hasName && !hasArchived) throw new HTTPException(400, { message: "缺少更新字段" });
+    const nextName = hasName ? nameFrom(body.name) : undefined;
+    if (hasName && !nextName) throw new HTTPException(400, { message: "名称不能为空" });
+    if (hasArchived && typeof body.archived !== "boolean") {
+      throw new HTTPException(400, { message: "需要布尔值 archived" });
+    }
+    let session = await catalog.session(c.req.param("sid"));
+    if (nextName) {
+      session = await catalog.renameSession(session, nextName, pool.peek(session.id, session));
+    }
+    if (hasArchived) {
+      const archived = body.archived as boolean;
+      if (archived) await pool.close(session.id, session);
+      await catalog.setSessionArchived(session.id, archived);
+      session = { ...session, archived };
+    }
+    return c.json(summary(session));
+  });
   app.delete("/api/sessions/:sid", async c => {
+    const permanent = c.req.query("permanent") === "true" || c.req.query("permanent") === "1";
     const session = await catalog.session(c.req.param("sid"), false);
     await pool.close(session.id, session);
+    if (permanent) await catalog.deleteSession(session);
     return c.body(null, 204);
+  });
+  app.get("/api/sessions/:sid/commands", async c => {
+    const session = await catalog.session(c.req.param("sid"), false);
+    const live = pool.peek(session.id, session);
+    if (!live) return c.json({ commands: [] });
+    try {
+      const commands = await live.getCommands();
+      return c.json({ commands });
+    } catch {
+      return c.json({ commands: [] });
+    }
   });
   app.get("/api/sessions/:sid/entries", async c => {
     const session = await catalog.session(c.req.param("sid"), false);

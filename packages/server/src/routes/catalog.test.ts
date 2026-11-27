@@ -55,3 +55,26 @@ test("现有 Pi 会话按头部 ID 发现，跳过越界会话文件和被替换
   await symlink(dir, root);
   await expect(catalog.project(project.id)).rejects.toMatchObject({ status: 403 });
 });
+
+test("支持冷会话重命名、归档持久化与永久删除，且不破坏 Pi JSONL", async () => {
+  const project = await catalog.register(root, "测试");
+  const session = await catalog.createSession(project, "初版名称");
+
+  const renamed = await catalog.renameSession(session, "水体监测主线");
+  expect(renamed.name).toBe("水体监测主线");
+  const reloaded = await new Catalog(join(dir, "agent")).session(session.id);
+  expect(reloaded.name).toBe("水体监测主线");
+
+  await catalog.setSessionArchived(session.id, true);
+  const archivedList = await new Catalog(join(dir, "agent")).sessions(project);
+  expect(archivedList[0]).toMatchObject({ id: session.id, name: "水体监测主线", archived: true });
+
+  await catalog.setSessionArchived(session.id, false);
+  const restoredList = await catalog.sessions(project);
+  expect(restoredList[0].archived).toBeUndefined();
+
+  await catalog.setSessionArchived(session.id, true);
+  await catalog.deleteSession(reloaded);
+  expect(await catalog.sessions(project)).toEqual([]);
+  await expect(catalog.session(session.id)).rejects.toMatchObject({ status: 404 });
+});

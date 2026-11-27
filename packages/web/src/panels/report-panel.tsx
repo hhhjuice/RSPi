@@ -1,3 +1,4 @@
+import { Download, FileText } from "lucide-react";
 import { marked, type MarkedToken, type Token } from "marked";
 import { createElement, Fragment, useCallback, useMemo, type ReactNode } from "react";
 import { fileUrl, restApi } from "@/protocol/rest";
@@ -73,7 +74,7 @@ export function ReportMarkdown({ text, projectId, path }: { text: string; projec
         return <li>{children(t.tokens)}</li>;
       case "table":
         return (
-          <div className="overflow-auto">
+          <div className="overflow-auto rounded-xl border border-border">
             <table>
               <thead>
                 <tr>
@@ -133,42 +134,63 @@ function ReportPreview({
     ...assets.filter((a) => a.taskId === taskId && a.producedBy && a.localPath).map((a) => a.localPath!),
   ]);
   artifacts.delete(report.path);
+
   return (
-    <>
-      <div className="panel-heading">
-        <h2>交付报告</h2>
-        <a className="panel-link" href={fileUrl(projectId, report.path, true)} download>
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-[14px] font-semibold tracking-tight text-foreground">分析报告</h2>
+        <a
+          className="inline-flex items-center gap-1.5 rounded-lg border border-border-strong bg-surface px-2.5 py-1 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-surface-subtle"
+          href={fileUrl(projectId, report.path, true)}
+          download
+        >
+          <Download className="h-3.5 w-3.5 text-primary" />
           下载报告
         </a>
       </div>
+
       {report.summary && (data === undefined || !data.includes(report.summary.trim())) && (
-        <p className="panel-hint">{report.summary}</p>
-      )}
-      {error ? (
-        <p role="alert">
-          {error} <button onClick={reload}>重试</button>
+        <p className="rounded-xl bg-surface px-3.5 py-2.5 text-xs leading-relaxed text-muted-foreground shadow-card">
+          {report.summary}
         </p>
-      ) : data === undefined ? (
-        <p className="panel-hint">正在读取报告…</p>
-      ) : (
-        <ReportMarkdown text={data} projectId={projectId} path={report.path} />
       )}
+
+      {error ? (
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50/75 p-3 text-xs text-red-700">
+          {error}{" "}
+          <button type="button" onClick={reload} className="ml-1 underline cursor-pointer">
+            重试
+          </button>
+        </div>
+      ) : data === undefined ? (
+        <p className="py-6 text-center text-xs text-muted-foreground">正在加载报告内容…</p>
+      ) : (
+        <div className="rounded-2xl border border-border bg-surface p-5 shadow-card">
+          <ReportMarkdown text={data} projectId={projectId} path={report.path} />
+        </div>
+      )}
+
       {artifacts.size > 0 && (
         <section className="panel-section">
-          <h3>产物下载</h3>
-          {Array.from(artifacts).map((path) => (
-            <a
-              key={path}
-              className="panel-link block break-all"
-              href={fileUrl(projectId, path, true)}
-              download
-            >
-              {path}
-            </a>
-          ))}
+          <h3 className="text-[13px] font-semibold text-foreground">关联产物</h3>
+          <div className="space-y-1.5">
+            {Array.from(artifacts).map((path) => (
+              <a
+                key={path}
+                className="flex items-center justify-between gap-2 rounded-xl border border-border bg-background/60 px-3 py-2 text-xs text-foreground transition-colors hover:bg-accent/60 hover:text-primary"
+                href={fileUrl(projectId, path, true)}
+                download
+              >
+                <span className="min-w-0 flex-1 truncate" title={path}>
+                  {path}
+                </span>
+                <Download className="h-3.5 w-3.5 shrink-0 text-primary" />
+              </a>
+            ))}
+          </div>
         </section>
       )}
-    </>
+    </div>
   );
 }
 
@@ -177,13 +199,17 @@ export function ReportPanel({ projectId }: { projectId: string }) {
   const reports = usePlanStore((s) => s.reportsByTaskId);
   const taskId = active ?? Object.keys(reports)[0];
   const report = reports[taskId ?? ""];
+
   return (
     <div className="panel-body">
       <TaskSelector projectId={projectId} />
       {report && taskId ? (
         <ReportPreview key={taskId} projectId={projectId} report={report} taskId={taskId} />
       ) : (
-        <p className="panel-hint">当前任务暂无交付报告</p>
+        <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-border-strong bg-surface/60 px-4 py-10 text-center">
+          <FileText className="h-6 w-6 text-subtle-foreground/70" />
+          <p className="text-xs text-muted-foreground">当前任务暂无交付报告</p>
+        </div>
       )}
     </div>
   );

@@ -1,16 +1,17 @@
 import type { GeoAsset, Plan, SessionEntry } from "@rspi/protocol";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { WorkspacePanel } from "@/app/workspace-panel";
 import { ToolCardHost } from "@/chat/tool-registry";
+import { MapPanel } from "@/map/map-panel";
 import { dispatchServerMessage, replayCustomEntries } from "@/protocol/event-router";
 import { createRestApi, restApi } from "@/protocol/rest";
-import { useMapStore } from "@/stores/map-store";
 import { useAssetStore } from "@/stores/asset-store";
+import { openMapAsset, useMapStore } from "@/stores/map-store";
 import { usePlanStore } from "@/stores/plan-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceStore } from "@/stores/workspace-store";
-import { WorkspacePanel } from "@/app/workspace-panel";
 import { FilePanel } from "./file-panel";
 import { PlanPanel } from "./plan-panel";
 import { ReportPanel } from "./report-panel";
@@ -102,7 +103,7 @@ test("上传每个文件使用 multipart file 字段，文件接口编码每个�
   expect(fetcher.mock.calls[1][0]).toBe("/api/files/p1/outputs/%E5%9B%BE%20%23.md");
 });
 
-test("展开文件树后可引用路径，拖入文件与重放事件刷新目录", async () => {
+test("展开文件树后可引用路径、拖入上传、并安全删除 inputs/ 上传文件且同步移除地图图层", async () => {
   const user = userEvent.setup();
   const file = new File(["x"], "新图.tif");
   const entries = [{ name: "a.tif", path: "inputs/a.tif", type: "file" as const }];
@@ -114,16 +115,51 @@ test("展开文件树后可引用路径，拖入文件与重放事件刷新目�
     entries.push({ name: file.name, path: "inputs/" + file.name, type: "file" });
     return { path: "inputs/" + file.name };
   });
+  const del = vi.spyOn(restApi, "deleteProjectFile").mockImplementation(async (_, p) => {
+    const idx = entries.findIndex((e) => e.path === p);
+    if (idx >= 0) entries.splice(idx, 1);
+  });
+
+  openMapAsset({ assetId: "a1", kind: "raster", localPath: "inputs/a.tif" });
+  expect(useMapStore.getState().layers).toHaveLength(1);
+
   render(<FilePanel projectId="p1" />);
   await user.click(await screen.findByRole("button", { name: "inputs" }));
   await user.click(await screen.findByRole("button", { name: "引用" }));
   expect(useWorkspaceStore.getState().fileReference?.path).toBe("inputs/a.tif");
+
   fireEvent.drop(screen.getByRole("button", { name: /拖入/ }), { dataTransfer: { files: [file] } });
   expect(await screen.findByText("新图.tif")).toBeVisible();
   expect(restApi.uploadFile).toHaveBeenCalledWith("p1", file);
+
+  // 删除已上传文件 a.tif（带二次确认）并同步移出地图图层
+  await user.click(screen.getByRole("button", { name: "删除 a.tif" }));
+  const confirm = screen.getByRole("dialog");
+  await user.click(within(confirm).getByRole("button", { name: "确认删除" }));
+  expect(del).toHaveBeenCalledWith("p1", "inputs/a.tif");
+  expect(useMapStore.getState().layers).toHaveLength(0);
+
   read.mockClear();
   act(() => replayCustomEntries([entry("rspi-files", { paths: ["inputs/other.tif"] })]));
   await waitFor(() => expect(read).toHaveBeenCalledWith("p1", "inputs"));
+});
+
+test("地图面板支持清晰移除单个图层与一键清空全部图层并复位焦点", async () => {
+  const user = userEvent.setup();
+  openMapAsset({ assetId: "a1", kind: "raster", localPath: "inputs/scene1.tif" });
+  openMapAsset({ assetId: "a2", kind: "vector", localPath: "inputs/roi.geojson" });
+
+  render(<MapPanel projectId="p1" />);
+  expect(screen.getByText("scene1.tif")).toBeVisible();
+  expect(screen.getByText("roi.geojson")).toBeVisible();
+
+  await user.click(screen.getByRole("button", { name: "移除 roi.geojson" }));
+  expect(useMapStore.getState().layers.map((l) => l.id)).toEqual(["a1"]);
+  expect(useMapStore.getState().focusedLayerId).toBe("a1");
+
+  await user.click(screen.getByRole("button", { name: "清空" }));
+  expect(useMapStore.getState().layers).toEqual([]);
+  expect(useMapStore.getState().focusedLayerId).toBeUndefined();
 });
 
 test("恢复计划展示 DAG、度量和修订，新的步骤状态即时替换", async () => {
@@ -133,7 +169,8 @@ test("恢复计划展示 DAG、度量和修订，新的步骤状态即时替换"
   expect(
     screen.getByRole("img", { name: "步骤依赖关系图" }).querySelectorAll("path[marker-end]"),
   ).toHaveLength(1);
-  expect(screen.getByText(/3 秒 · 500 token/)).toBeVisible();
+  expect(screen.getByText(/3 秒/)).toBeVisible();
+  expect(screen.getByText(/500 token/)).toBeVisible();
   expect(screen.getByText("更新范围")).toBeInTheDocument();
   await act(async () =>
     replayCustomEntries(
@@ -175,7 +212,7 @@ test("记忆编辑遇到外部更新保留草稿，并保存到当前文件", as
   const get = vi.spyOn(restApi, "getMemory").mockResolvedValue({ file: "project.md", content: "旧内容" });
   const put = vi.spyOn(restApi, "setMemory").mockResolvedValue({ file: "project.md", content: "草稿" });
   render(<SettingsPanel projectId="p1" />);
-  await user.selectOptions(screen.getByLabelText("设置类别"), "memory");
+  await user.click(screen.getByRole("button", { name: "项目记忆" }));
   const editor = await screen.findByDisplayValue("旧内容");
   fireEvent.change(editor, { target: { value: "草稿" } });
   get.mockResolvedValue({ file: "project.md", content: "外部更新" });
@@ -249,7 +286,8 @@ test("项目广播只使相关面板资源失效，不占用会话序号", () =>
   expect(onCursor).not.toHaveBeenCalled();
 });
 
-test("历史勘查与计划卡显示结构化详情，MCP 同时呈现 JSON 与 Pi 资源链接", () => {
+test("历史勘查与计划卡显示结构化详情，MCP 资源链接直出且原始 JSON 按需展开", async () => {
+  const user = userEvent.setup();
   const call = { id: "tc", args: {}, argsText: "", status: "done" as const };
   const { rerender } = render(
     <ToolCardHost
@@ -282,43 +320,97 @@ test("历史勘查与计划卡显示结构化详情，MCP 同时呈现 JSON 与 
       }}
     />,
   );
-  expect(screen.getByText(/"pixels": 64/)).toBeVisible();
   expect(screen.getByRole("link", { name: "分割结果" })).toHaveAttribute(
     "href",
     "https://example.org/results/a.tif",
   );
+  expect(screen.queryByText(/"pixels": 64/)).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "查看结构化结果" }));
+  expect(screen.getByText(/"pixels": 64/)).toBeVisible();
 });
 
-test("设置按需读取，使用服务器契约保存模型、MCP 和规则", async () => {
+test("设置按需读取，支持服务开关、可视化审批表单与高级 JSON 切换保存", async () => {
   const user = userEvent.setup();
   vi.spyOn(restApi, "getModelSettings").mockResolvedValue({
     models: [{ id: "demo", name: "demo", provider: "local" }],
     defaultModel: null,
   });
-  const model = vi
-    .spyOn(restApi, "setDefaultModel")
-    .mockResolvedValue({ provider: "local", modelId: "demo" });
   const mcp = vi.spyOn(restApi, "getMcpSettings").mockResolvedValue({
     errorCount: 0,
     servers: [{ name: "worker", enabled: false, state: "disabled", tools: [] }],
   });
   const toggle = vi.spyOn(restApi, "setMcpEnabled").mockResolvedValue({ name: "worker", enabled: true });
-  vi.spyOn(restApi, "getPermissions").mockResolvedValue({ rules: [] });
+  vi.spyOn(restApi, "getPermissions").mockResolvedValue({
+    rules: [],
+    bashAllowlist: ["ls"],
+    uploadConfirmBytes: 524288000,
+  });
   const rules = vi.spyOn(restApi, "setPermissions").mockResolvedValue({ rules: [] });
+
   render(<SettingsPanel projectId="p1" />);
-  await user.selectOptions(await screen.findByLabelText("默认模型"), "0");
-  await user.click(screen.getByRole("button", { name: "应用模型" }));
-  expect(model).toHaveBeenCalledWith("local", "demo");
   expect(mcp).not.toHaveBeenCalled();
-  await user.selectOptions(screen.getByLabelText("设置类别"), "mcp");
-  await user.click(await screen.findByRole("button", { name: "启用" }));
+
+  // 切到扩展服务并用 Switch 启用
+  await user.click(screen.getByRole("button", { name: "扩展服务" }));
+  expect(await screen.findByText("已停用")).toBeVisible();
+  await user.click(await screen.findByRole("switch", { name: "启用 worker" }));
   expect(mcp).toHaveBeenCalledWith("p1");
   expect(toggle).toHaveBeenCalledWith("worker", true, "p1");
-  await user.selectOptions(screen.getByLabelText("设置类别"), "permissions");
-  const editor = await screen.findByDisplayValue(/"rules"/);
-  fireEvent.change(editor, { target: { value: '{"rules":[],"yolo":false}' } });
+
+  // 切到安全与审批，可视化表单展示且可切高级 JSON 保存
+  await user.click(screen.getByRole("button", { name: "安全与审批" }));
+  expect(await screen.findByDisplayValue("500")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: /高级 JSON/ }));
+  const editor = await screen.findByLabelText("审批规则（JSON）");
+  fireEvent.change(editor, { target: { value: '{"rules":[],"bashAllowlist":["ls"],"uploadConfirmBytes":100}' } });
   await user.click(screen.getByRole("button", { name: "保存" }));
-  expect(rules).toHaveBeenCalledWith({ rules: [], yolo: false });
+  expect(rules).toHaveBeenCalledWith({ rules: [], bashAllowlist: ["ls"], uploadConfirmBytes: 100 });
+});
+
+test("审批视图往返保留原始 JSON 草稿，可视化视图使用草稿值保存", async () => {
+  const user = userEvent.setup();
+  const saved = { rules: [], bashAllowlist: [], uploadConfirmBytes: 524288000 };
+  const updated = {
+    rules: [{ tool: "write", action: "deny", paths: ["inputs/**"] }],
+    bashAllowlist: ["ls"],
+    uploadConfirmBytes: 104857601,
+  };
+  const draft = JSON.stringify(updated, null, 4);
+  vi.spyOn(restApi, "getPermissions").mockResolvedValue(saved);
+  const save = vi.spyOn(restApi, "setPermissions").mockResolvedValue(updated);
+  render(<SettingsPanel projectId="p1" section="permissions" />);
+
+  await user.click(screen.getByRole("button", { name: "高级 JSON" }));
+  const editor = screen.getByRole("textbox", { name: "审批规则（JSON）" });
+  await waitFor(() => expect(editor).toBeEnabled());
+  fireEvent.change(editor, { target: { value: draft } });
+  await user.click(screen.getByRole("button", { name: "可视化视图" }));
+  expect(screen.getByRole("spinbutton", { name: "上传确认阈值（MB）" })).toHaveValue(100);
+  expect(screen.getByRole("textbox", { name: "规则工具 1" })).toHaveValue("write");
+  await user.click(screen.getByRole("button", { name: "高级 JSON" }));
+  expect(screen.getByRole("textbox", { name: "审批规则（JSON）" })).toHaveValue(draft);
+
+  await user.click(screen.getByRole("button", { name: "可视化视图" }));
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  expect(save).toHaveBeenCalledWith(updated);
+});
+
+test("JSON 草稿未写完时保留编辑内容并提示修正", async () => {
+  const user = userEvent.setup();
+  vi.spyOn(restApi, "getPermissions").mockResolvedValue({
+    rules: [], bashAllowlist: [], uploadConfirmBytes: 524288000,
+  });
+  render(<SettingsPanel projectId="p1" section="permissions" />);
+
+  await user.click(screen.getByRole("button", { name: "高级 JSON" }));
+  const editor = screen.getByRole("textbox", { name: "审批规则（JSON）" });
+  await waitFor(() => expect(editor).toBeEnabled());
+  const draft = '{"rules": [';
+  fireEvent.change(editor, { target: { value: draft } });
+  await user.click(screen.getByRole("button", { name: "可视化视图" }));
+
+  expect(screen.getByRole("textbox", { name: "审批规则（JSON）" })).toHaveValue(draft);
+  expect(screen.getByRole("status")).toHaveTextContent("请修正 JSON 后再切换视图");
 });
 
 test("无活动会话时授予信任会刷新已打开的 MCP 面板", async () => {
@@ -342,7 +434,7 @@ test("无活动会话时授予信任会刷新已打开的 MCP 面板", async () 
   });
   vi.spyOn(restApi, "listProjects").mockResolvedValue([project]);
   render(<SettingsPanel projectId="p1" />);
-  await user.selectOptions(screen.getByLabelText("设置类别"), "mcp");
+  await user.click(screen.getByRole("button", { name: "扩展服务" }));
   expect(await screen.findByText("global-worker")).toBeVisible();
   await act(async () => {
     expect(await useSessionStore.getState().trustProject("p1", true)).toBe(true);
