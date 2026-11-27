@@ -13,11 +13,20 @@
 ## 环境要求
 
 - **Node.js**：`>= 24`（见 [.nvmrc](./.nvmrc)）
-- **pnpm**：`11.x`（参见 [package.json](./package.json) 的 `packageManager`）
+- **pnpm**：`11.25.0`（以 [package.json](./package.json) 的 `packageManager` 为准）
 
 ## 快速开始
 
 ### 1. 安装依赖与构建
+
+首次使用或终端提示 `command not found: pnpm` 时，先用 npm 安装仓库锁定的版本：
+
+```sh
+npm install -g pnpm@11.25.0
+pnpm --version
+```
+
+确认 `pnpm --version` 输出 `11.25.0` 后，在仓库根目录安装依赖并构建：
 
 ```sh
 pnpm install
@@ -83,15 +92,15 @@ pnpm dev:web
 
 ### 工具（按模块）
 
-| 模块 | 工具 | 说明 |
-|---|---|---|
-| `assets` | `asset_list`、`asset_info`、`asset_stage`、`asset_annotate` | 资产查询、远程暂存与语义标注 |
-| `geo` | `geo_inspect`、`geo_view`、`geo_band_stats`、`geo_index` | 栅格勘查、视觉渲染、波段统计与窗口级指数 |
+| 模块            | 工具                                                                             | 说明                                      |
+| --------------- | -------------------------------------------------------------------------------- | ----------------------------------------- |
+| `assets`      | `asset_list`、`asset_info`、`asset_stage`、`asset_annotate`              | 资产查询、远程暂存与语义标注              |
+| `geo`         | `geo_inspect`、`geo_view`、`geo_band_stats`、`geo_index`                 | 栅格勘查、视觉渲染、波段统计与窗口级指数  |
 | `geo`（矢量） | `geo_coords`、`geo_vector_measure`、`geo_vector_relate`、`geo_vector_io` | 坐标换算与带 CRS 守卫的矢量量算/关系/读写 |
-| `plan` | `plan_create`、`plan_ready`、`plan_update` | 先勘查后规划、就绪步骤查询与计划修订 |
-| `subagent` | `dispatch` | 按角色并行派遣子智能体任务（最多 4 并发） |
-| `memory` | `memory_view`、`memory_search`、`memory_write` | 长期记忆查看、FTS5 历史检索与经验写入 |
-| `report` | `report_write` | 生成结构化分析报告 `report.md` |
+| `plan`        | `plan_create`、`plan_ready`、`plan_update`                                 | 先勘查后规划、就绪步骤查询与计划修订      |
+| `subagent`    | `dispatch`                                                                     | 按角色并行派遣子智能体任务（最多 4 并发） |
+| `memory`      | `memory_view`、`memory_search`、`memory_write`                             | 长期记忆查看、FTS5 历史检索与经验写入     |
+| `report`      | `report_write`                                                                 | 生成结构化分析报告 `report.md`          |
 
 ### 斜杠命令
 
