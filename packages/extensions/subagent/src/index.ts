@@ -250,13 +250,19 @@ export default function subagentExtension(pi: ExtensionAPI) {
       await Promise.all(
         Array.from({ length: Math.min(config.subagent.maxConcurrency, items.length) }, consume),
       );
+      const settled = currentPlan(ctx);
+      const finishedNote =
+        settled && settled.taskId === id && settled.status === "done"
+          ? "\n[提示] 计划所有步骤已完成（status=done），任务已自动闭环，无需再调用 plan_update。"
+          : "";
       return {
         content: [
           {
             type: "text",
-            text: items
-              .map((i) => i.agent + " " + i.status + " " + i.summary + " " + i.assets.join(" "))
-              .join("\n"),
+            text:
+              items
+                .map((i) => i.agent + " " + i.status + " " + i.summary + " " + i.assets.join(" "))
+                .join("\n") + finishedNote,
           },
         ],
         details: { taskId: id, tasks: items },

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { getAsset, listProjectAssets, sessionPlanningReadOnly, setSessionPlanningReadOnly } from "@rspi/core";
 import { currentPlan, savePlan, taskId } from "@rspi/core/tasks";
@@ -15,8 +16,21 @@ const stepSchema = Type.Object({
   inputs: Type.Optional(ids),
   tools: Type.Optional(ids),
 });
-const stepStatus = Type.Enum(["pending", "running", "done", "failed", "skipped"]);
+const stepStatus = Type.Unsafe<PlanStep["status"]>({
+  type: "string",
+  enum: ["pending", "running", "done", "failed", "skipped"],
+});
 const resultSchema = Type.Object({ summary: text, assets: ids, verified: Type.Optional(Type.Boolean()) });
+
+function matchesRevision(revision: Plan["revisions"][number], args: { reason?: string }) {
+  if (revision.reason !== args.reason) return false;
+  try {
+    return isDeepStrictEqual(JSON.parse(revision.diff), args);
+  } catch {
+    // Some revisions store a description instead of tool arguments.
+    return false;
+  }
+}
 
 function checkPlan(ctx: ExtensionToolContext, plan: Plan) {
   const byId = new Map(plan.steps.map((step) => [step.id, step]));
@@ -245,8 +259,20 @@ export default function planExtension(pi: ExtensionAPI) {
     }),
     async execute(_id, args, signal, _update, ctx) {
       const plan = currentPlan(ctx);
-      if (!plan || ["done", "failed", "cancelled"].includes(plan.status))
+      if (!plan || ["failed", "cancelled"].includes(plan.status))
         throw new Error("没有可更新的活动计划");
+      if (plan.status === "done") {
+        const target = plan.steps.find((step) => step.id === args.stepId);
+        if (
+          target?.status !== "done" || args.cancel || args.steps || args.approve ||
+          (args.status !== undefined && args.status !== target.status) ||
+          (args.result !== undefined && !isDeepStrictEqual(args.result, target.result)) ||
+          (args.reason !== undefined && !plan.revisions.some((revision) => matchesRevision(revision, args)))
+        ) {
+          throw new Error("计划已完成，不能修改步骤或结果");
+        }
+        return output(plan);
+      }
       if (args.cancel) {
         plan.status = "cancelled";
         plan.revisions.push({

@@ -89,6 +89,10 @@ test("completes the task when an approved revision removes the last unfinished s
   const approved = await h.run("plan_update", { steps: [first], reason: "剩余步骤无需重复核验" });
   expect(approved.details).toMatchObject({ status: "done", steps: [{ id: "s1", status: "done" }] });
   expect((await h.run("plan_ready", {})).details).toMatchObject({ steps: [] });
+  expect((await h.run("plan_update", { stepId: "s1", status: "done" })).details).toMatchObject({
+    status: "done",
+    steps: [{ id: "s1", status: "done" }],
+  });
 });
 
 test("settling a simple view finishes its implicit task", async () => {
@@ -97,6 +101,35 @@ test("settling a simple view finishes its implicit task", async () => {
   ensureTask(h.writer, h.ctx, "概览");
   await h.emit("agent_settled", { aborted: false });
   expect(currentPlan(h.ctx)).toMatchObject({ status: "done", steps: [{ status: "done" }] });
+});
+
+test("only replays an equivalent completed step without writing a revision or entry", async () => {
+  const h = setup();
+  const created = (await h.run("plan_create", { ...input, steps: [first] })).details as Plan;
+  const completion = {
+    stepId: "s1", status: "done", reason: "已核验", result: { summary: "已完成", assets: [], verified: true },
+  };
+  const done = await h.run("plan_update", completion);
+  const path = join(h.ctx.cwd, "outputs", created.taskId, "plan.json");
+  const saved = readFileSync(path, "utf8");
+  const entries = structuredClone(h.entries);
+  expect((await h.run("plan_update", {
+    reason: completion.reason, result: { verified: true, assets: [], summary: "已完成" }, status: "done", stepId: "s1",
+  })).details).toEqual(done.details);
+  const changes = [
+    { result: { ...completion.result, summary: "新摘要" } },
+    { result: { ...completion.result, assets: ["a99"] } },
+    { result: { ...completion.result, verified: false } },
+    { reason: "新原因" },
+    { approve: true },
+    { cancel: true },
+    { steps: [first] },
+  ];
+  for (const change of changes) {
+    await expect(h.run("plan_update", { ...completion, ...change })).rejects.toThrow(/已完成/);
+  }
+  expect(readFileSync(path, "utf8")).toBe(saved);
+  expect(h.entries).toEqual(entries);
 });
 
 test("promotes preflight output into the approved task and exits read-only planning before staging", async () => {

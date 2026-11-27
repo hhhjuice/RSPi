@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { restApi, type MemoryFile } from "@/protocol/rest";
 import { useSessionStore } from "@/stores/session-store";
-import { useWorkspaceVersion } from "@/stores/workspace-store";
+import { useWorkspaceStore, useWorkspaceVersion } from "@/stores/workspace-store";
 import { errorMessage, useResource } from "./use-resource";
 
 function ModelSettings() {
@@ -72,25 +72,17 @@ function ModelSettings() {
   );
 }
 
-function McpSettings() {
-  const { data, error, reload } = useResource(restApi.getMcpSettings, useWorkspaceVersion("settings/mcp"));
+function McpSettings({ projectId }: { projectId: string }) {
+  const loadMcpStatus = useSessionStore((s) => s.loadMcpStatus);
+  const load = useCallback(() => loadMcpStatus(projectId), [loadMcpStatus, projectId]);
+  const { data, error, reload } = useResource(load, useWorkspaceVersion("settings/mcp"));
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
-  useEffect(() => {
-    if (data)
-      useSessionStore.setState({
-        mcpSummary: {
-          online: data.servers.filter((s) => s.enabled && s.state === "connected").length,
-          total: data.servers.length,
-          errorCount: data.errorCount,
-        },
-      });
-  }, [data]);
   async function toggle(name: string, enabled: boolean) {
     setBusy(true);
     setNotice("");
     try {
-      await restApi.setMcpEnabled(name, enabled);
+      await restApi.setMcpEnabled(name, enabled, projectId);
       setNotice("已保存服务设置");
       reload();
     } catch (e) {
@@ -215,6 +207,7 @@ function MemorySettings({ projectId }: { projectId: string }) {
 
 export function SettingsPanel({ projectId }: { projectId: string }) {
   const permissionsVersion = useWorkspaceVersion("settings/permissions");
+  const trustVersion = useWorkspaceStore((s) => s.versions["settings/project-trust"] ?? 0);
   const [section, setSection] = useState("model");
   return (
     <div className="panel-body">
@@ -225,7 +218,7 @@ export function SettingsPanel({ projectId }: { projectId: string }) {
         <option value="memory">项目记忆</option>
       </select>
       {section === "model" && <ModelSettings />}
-      {section === "mcp" && <McpSettings />}
+      {section === "mcp" && <McpSettings key={`${projectId}:${trustVersion}`} projectId={projectId} />}
       {section === "permissions" && (
         <TextEditor
           title="审批规则（JSON）"

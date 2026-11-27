@@ -5,7 +5,7 @@ import { loadConfig, type RspiConfig } from "../config.js";
 import { openDatabase } from "../db/index.js";
 import { getAsset, ledgerPath, recordTransfer, upsertAsset } from "../registry/index.js";
 import { openAssetFd } from "../registry/paths.js";
-import { assetKind, describeFiles } from "./files.js";
+import { describeFiles } from "./files.js";
 import { HttpTransferAdapter } from "./http.js";
 import type { GeoAsset } from "@rspi/protocol";
 
@@ -51,7 +51,6 @@ export async function stageAssets(cwd: string, assets: string[], server: string,
         {
           companions,
           assetId: prior?.assetId,
-          kind: prior?.kind ?? assetKind(path),
           taskId: prior?.taskId ?? options.taskId,
           localPath: path,
         },

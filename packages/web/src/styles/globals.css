@@ -90,7 +90,31 @@ body,
 .report-markdown ul { list-style: disc; }
 .report-markdown ol { list-style: decimal; }
 .report-markdown code, .report-markdown pre { background: var(--muted); border-radius: .25rem; }
+.report-markdown code { padding: .08rem .28rem; font-family: var(--font-mono); font-size: .9em; }
 .report-markdown pre { padding: .5rem; overflow: auto; }
+.report-markdown pre code { padding: 0; background: transparent; }
 .report-markdown img { max-width: 100%; height: auto; }
 .report-markdown blockquote { border-left: 2px solid var(--border); padding-left: .6rem; }
-.report-markdown td, .report-markdown th { border: 1px solid var(--border); padding: .25rem .4rem; }
+.report-markdown table { width: 100%; border-collapse: collapse; font-size: .73rem; }
+.report-markdown td, .report-markdown th { border: 1px solid var(--border); padding: .35rem .5rem; vertical-align: top; }
+.report-markdown th { background: var(--surface-subtle); font-weight: 600; white-space: nowrap; }
+.report-markdown td:nth-child(2) { white-space: nowrap; overflow-wrap: normal; }
+.chat-markdown { line-height: 1.65; overflow-wrap: anywhere; }
+.chat-markdown > * + * { margin-top: .5rem; }
+.chat-markdown h1, .chat-markdown h2, .chat-markdown h3, .chat-markdown h4 { font-weight: 650; line-height: 1.35; }
+.chat-markdown h1 { font-size: 1.05rem; }
+.chat-markdown h2 { font-size: .95rem; }
+.chat-markdown h3 { font-size: .88rem; }
+.chat-markdown ul, .chat-markdown ol { padding-left: 1.25rem; }
+.chat-markdown ul { list-style: disc; }
+.chat-markdown ol { list-style: decimal; }
+.chat-markdown li + li { margin-top: .2rem; }
+.chat-markdown code, .chat-markdown pre { background: var(--muted); border-radius: .25rem; font-family: var(--font-mono); }
+.chat-markdown code { padding: .08rem .28rem; font-size: .88em; }
+.chat-markdown pre { padding: .5rem .65rem; overflow: auto; font-size: .82em; }
+.chat-markdown pre code { padding: 0; background: transparent; }
+.chat-markdown blockquote { border-left: 2px solid var(--border); padding-left: .6rem; color: var(--muted-foreground); }
+.chat-markdown a { color: var(--primary); text-decoration: underline; text-underline-offset: 2px; }
+.chat-markdown table { width: 100%; border-collapse: collapse; font-size: .78rem; }
+.chat-markdown td, .chat-markdown th { border: 1px solid var(--border); padding: .28rem .45rem; }
+.chat-markdown th { background: var(--surface-subtle); font-weight: 600; white-space: nowrap; }

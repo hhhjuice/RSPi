@@ -312,10 +312,43 @@ test("设置按需读取，使用服务器契约保存模型、MCP 和规则", a
   expect(mcp).not.toHaveBeenCalled();
   await user.selectOptions(screen.getByLabelText("设置类别"), "mcp");
   await user.click(await screen.findByRole("button", { name: "启用" }));
-  expect(toggle).toHaveBeenCalledWith("worker", true);
+  expect(mcp).toHaveBeenCalledWith("p1");
+  expect(toggle).toHaveBeenCalledWith("worker", true, "p1");
   await user.selectOptions(screen.getByLabelText("设置类别"), "permissions");
   const editor = await screen.findByDisplayValue(/"rules"/);
   fireEvent.change(editor, { target: { value: '{"rules":[],"yolo":false}' } });
   await user.click(screen.getByRole("button", { name: "保存" }));
   expect(rules).toHaveBeenCalledWith({ rules: [], yolo: false });
+});
+
+test("无活动会话时授予信任会刷新已打开的 MCP 面板", async () => {
+  const user = userEvent.setup();
+  const project = { id: "p1", name: "demo", rootPath: "/tmp/demo", trusted: true, needsTrust: false };
+  useSessionStore.setState({ activeSessionId: null, projects: [{ ...project, trusted: false, needsTrust: true }] });
+  vi.spyOn(restApi, "getModelSettings").mockResolvedValue({ models: [], defaultModel: null });
+  let trusted = false;
+  let finishProbe!: () => void;
+  const probe = new Promise<void>(resolve => { finishProbe = resolve; });
+  vi.spyOn(restApi, "getMcpSettings").mockImplementation(async () => {
+    if (trusted) await probe;
+    return {
+      servers: [{ name: trusted ? "project-worker" : "global-worker", enabled: true, state: "connected", tools: [] }],
+      errorCount: 0,
+    };
+  });
+  vi.spyOn(restApi, "setProjectTrust").mockImplementation(async () => {
+    trusted = true;
+    return project;
+  });
+  vi.spyOn(restApi, "listProjects").mockResolvedValue([project]);
+  render(<SettingsPanel projectId="p1" />);
+  await user.selectOptions(screen.getByLabelText("设置类别"), "mcp");
+  expect(await screen.findByText("global-worker")).toBeVisible();
+  await act(async () => {
+    expect(await useSessionStore.getState().trustProject("p1", true)).toBe(true);
+  });
+  expect(screen.queryByText("global-worker")).not.toBeInTheDocument();
+  await act(async () => { finishProbe(); });
+  expect(await screen.findByText("project-worker")).toBeVisible();
+  expect(useSessionStore.getState().mcpSummary).toEqual({ online: 1, total: 1, errorCount: 0 });
 });

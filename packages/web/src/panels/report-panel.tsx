@@ -141,7 +141,9 @@ function ReportPreview({
           下载报告
         </a>
       </div>
-      {report.summary && <p className="panel-hint">{report.summary}</p>}
+      {report.summary && (data === undefined || !data.includes(report.summary.trim())) && (
+        <p className="panel-hint">{report.summary}</p>
+      )}
       {error ? (
         <p role="alert">
           {error} <button onClick={reload}>重试</button>

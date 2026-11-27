@@ -42,12 +42,21 @@ export function createApp(options: WebOptions = {}, shutdown?: AbortSignal) {
     console.error("RSPi Web 请求失败", error);
     return c.json({ error: "服务器内部错误" }, 500);
   });
-  const pool = new SessionPool({ ...options, agentDir, cliPath, dataRoots });
   const catalog = new Catalog(agentDir);
+  const projectTrusted = (rootPath: string) => catalog.projectTrust(rootPath).trusted;
+  const pool = new SessionPool({ ...options, agentDir, cliPath, dataRoots }, projectTrusted);
   const getProject = (id: string) => catalog.project(id);
   app.route("/", wsRoutes(async id => catalog.openSession(await catalog.session(id, false), pool)));
   app.route("/", projectRoutes(catalog, pool));
-  app.route("/", settingsRoutes({ agentDir, cliPath, cwd, shutdown, notify: change => pool.notifyProjectChange(undefined, change) }));
+  app.route("/", settingsRoutes({
+    agentDir,
+    cliPath,
+    cwd,
+    resolveProject: async (id) => catalog.withTrust(await catalog.project(id)),
+    projectTrusted,
+    shutdown,
+    notify: (change, projectId) => pool.notifyProjectChange(projectId, change),
+  }));
   app.route("/", fileRoutes(getProject, dataRoots, (id, change) => pool.notifyProjectChange(id, change)));
   app.route("/", ledgerRoutes(getProject, dataRoots, shutdown));
   app.get("/api/crs/:code", c => {

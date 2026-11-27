@@ -1,10 +1,10 @@
 import { existsSync, lstatSync, realpathSync } from "node:fs";
-import { relative, resolve } from "node:path";
+import { extname, relative, resolve } from "node:path";
 import type { GeoAsset } from "@rspi/protocol";
 import type { DatabaseSync } from "node:sqlite";
 import { openDatabase } from "../db/index.js";
 import { getProjectPaths } from "../paths.js";
-import { describeFiles } from "../transfer/files.js";
+import { assetKind, describeFiles } from "../transfer/files.js";
 import { canonicalTarget, containsPath, projectTarget } from "./paths.js";
 import { listAssets } from "./rows.js";
 
@@ -111,10 +111,11 @@ export function getTransferUsage(
 }
 
 export type AssetInput = Omit<GeoAsset, "assetId"> & { assetId?: string };
+type LocalAssetInput = Omit<AssetInput, "kind"> & { localPath: string; kind?: GeoAsset["kind"] };
 
 export function upsertAsset(
   cwd: string,
-  data: AssetInput,
+  data: AssetInput | LocalAssetInput,
   dataRoots: readonly string[] = [],
   usage?: UsageDelta,
 ): GeoAsset {
@@ -131,6 +132,11 @@ export function upsertAsset(
       : localPath
         ? find(db, cwd, localPath)
         : undefined;
+    const files = inspected?.set;
+    const inferredKind = files && assetKind(files.main, files.companions);
+    const isLegacyEnvi = prior?.kind === "other" && inferredKind === "raster" && files && !extname(files.main);
+    const kind = data.kind ?? (isLegacyEnvi ? "raster" : prior?.kind ?? inferredKind);
+    if (!kind) throw new Error("未指定资产类型或本地文件");
     const id =
       prior?.assetId ??
       data.assetId ??
@@ -143,7 +149,7 @@ export function upsertAsset(
     const a = {
       ...prior,
       ...Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined)),
-    } as AssetInput;
+    } as Partial<AssetInput>;
     const hash = inspected?.set.compositeHash ?? a.compositeHash ?? null;
     db.prepare(
       `INSERT INTO assets VALUES (?,?,?,?,?,?,?,?,?,?)
@@ -155,7 +161,7 @@ export function upsertAsset(
       a.taskId ?? null,
       localPath ?? a.localPath ?? null,
       hash,
-      a.kind,
+      kind,
       a.dataRole ?? null,
       a.spatial ? JSON.stringify(a.spatial) : null,
       a.spectral ? JSON.stringify(a.spectral) : null,

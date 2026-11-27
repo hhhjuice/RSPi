@@ -8,13 +8,14 @@ import type { GeoAsset } from "@rspi/protocol";
 const rasters = [".tif", ".tiff", ".img", ".dat", ".bil", ".bsq", ".bip", ".jp2", ".vrt"];
 const images = [".png", ".jpg", ".jpeg", ".webp"];
 
-export function assetKind(path: string): GeoAsset["kind"] {
+export function assetKind(path: string, sidecars: readonly string[] = []): GeoAsset["kind"] {
   const ext = extname(path).toLowerCase();
   if (rasters.includes(ext)) return "raster";
   if (images.includes(ext)) return "image";
   if ([".shp", ".gpkg", ".geojson", ".kml"].includes(ext)) return "vector";
   if ([".csv", ".tsv", ".parquet"].includes(ext)) return "table";
   if ([".md", ".pdf", ".html"].includes(ext)) return "report";
+  if (!ext && sidecars.some((file) => extname(file).toLowerCase() === ".hdr")) return "raster";
   return "other";
 }
 
@@ -36,10 +37,12 @@ function companions(main: string): string[] {
   const base = join(dirname(main), basename(main, ext));
   if (ext.toLowerCase() === ".shp")
     return [".shx", ".dbf", ".prj", ".cpg", ".qix"].map((suffix) => base + suffix);
+  if (!ext) return [main + ".hdr", main + ".aux.xml", main + ".msk"];
   if (!rasters.includes(ext.toLowerCase()) && !images.includes(ext.toLowerCase())) return [];
   return [
     main + ".aux.xml",
     main + ".msk",
+    main + ".hdr",
     ...[".tfw", ".tifw", ".jgw", ".pgw", ".wld", ".rpc", ".rpb", "_rpc.txt", ".hdr"].map(
       (suffix) => base + suffix,
     ),

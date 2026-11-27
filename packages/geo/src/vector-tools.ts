@@ -7,7 +7,7 @@ import { answer, Asset, Frame, inspect, product, record, resolveInput } from "./
 import { measureVector, readVector, relateVector, transformVector, vectorSpace } from "./vector.js";
 
 const spaceArgs = { frame: Type.Optional(Frame), crs: Type.Optional(Type.String()) };
-const point = Type.Tuple([Type.Number(), Type.Number()]);
+const point = Type.Array(Type.Number(), { minItems: 2, maxItems: 2, description: "坐标 [x, y]" });
 async function vector(
   ctx: ExtensionContext,
   ref: string,
@@ -27,7 +27,9 @@ export function registerVectorTools(pi: ExtensionAPI) {
       asset: Asset,
       ...spaceArgs,
       pixelSize: Type.Optional(
-        Type.Tuple([Type.Number({ exclusiveMinimum: 0 }), Type.Number({ exclusiveMinimum: 0 })], {
+        Type.Array(Type.Number({ exclusiveMinimum: 0 }), {
+          minItems: 2,
+          maxItems: 2,
           description: "实际米/像元，按横向和纵向给出",
         }),
       ),
@@ -37,6 +39,7 @@ export function registerVectorTools(pi: ExtensionAPI) {
       const { data, space } = await vector(ctx, args.asset, args);
       const measured = measureVector(data, space);
       if (space.frame === "pixel" && args.pixelSize) {
+        if (args.pixelSize.length !== 2) throw Error("pixelSize 应为 [dx, dy]");
         const [dx, dy] = args.pixelSize;
         const scaled = structuredClone(data);
         coordEach(scaled, (p) => {
@@ -148,9 +151,11 @@ export function registerVectorTools(pi: ExtensionAPI) {
       viewId: Type.Optional(Asset),
     }),
     async execute(_id, args, _signal, _update, ctx) {
+      if (args.point.length !== 2) throw Error("point 应为 [x, y]");
+      const coord: [number, number] = [args.point[0], args.point[1]];
       const special = (s: string) => s === "view" || s === "pixel";
       if (!special(args.from) && !special(args.to))
-        return answer({ from: args.from, to: args.to, point: bboxTransform(args.from, args.to)(args.point) });
+        return answer({ from: args.from, to: args.to, point: bboxTransform(args.from, args.to)(coord) });
       const view = args.viewId ? getAsset(ctx.cwd, args.viewId) : undefined;
       const parent = view?.spatial?.parentTransform;
       if ((args.from === "view" || args.to === "view") && (!view || !parent))

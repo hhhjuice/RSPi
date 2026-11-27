@@ -12,6 +12,7 @@ export interface SessionRouterCallbacks {
   onSessionRenamed?: (sessionId: string, name: string | undefined) => void;
   onCommandError?: (message: string) => void;
   onRefreshSessions?: () => void;
+  onProjectTrustChange?: () => void;
   onCustomMessageEnd?: () => void;
   onLedgerReplay?: (taskId?: string) => void;
 }
@@ -74,7 +75,11 @@ export function dispatchServerMessage(
 ): void {
   switch (frame.type) {
     case "project_change":
-      invalidateWorkspace(frame.change.customType, frame.change.data);
+      if (frame.change.customType === "rspi-settings" && frame.change.data.section === "project-trust") {
+        callbacks.onProjectTrustChange?.();
+      } else {
+        invalidateWorkspace(frame.change.customType, frame.change.data);
+      }
       return;
     case "history": {
       const lastEntryId = frame.entries.at(-1)?.id;

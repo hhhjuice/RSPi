@@ -9,8 +9,11 @@ import { Type } from "typebox";
 
 const projectNames = ["project.md", "datasets.md", "lessons.md"] as const;
 const globalNames = ["user.md", "lessons.md"] as const;
-const scope = Type.Optional(Type.Enum(["project", "global"]));
-const file = Type.Enum(["project.md", "datasets.md", "lessons.md", "user.md"]);
+const scope = Type.Optional(Type.Unsafe<"project" | "global">({ type: "string", enum: ["project", "global"] }));
+const file = Type.Unsafe<"project.md" | "datasets.md" | "lessons.md" | "user.md">({
+  type: "string",
+  enum: ["project.md", "datasets.md", "lessons.md", "user.md"],
+});
 const required = Type.String({ minLength: 1 });
 
 function location(cwd: string, name: string, global: boolean) {
@@ -174,7 +177,7 @@ export default function memoryExtension(pi: ExtensionAPI) {
       title: required,
       text: required,
       source: required,
-      mode: Type.Optional(Type.Enum(["append", "replace"])),
+      mode: Type.Optional(Type.Unsafe<"append" | "replace">({ type: "string", enum: ["append", "replace"] })),
     }),
     executionMode: "sequential",
     async execute(_id, args, _sig, _update, ctx) {

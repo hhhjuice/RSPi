@@ -9,13 +9,12 @@ export { mainUsage };
 import type { GeoAsset, Plan, SessionEntry } from "@rspi/protocol";
 import { Type } from "typebox";
 
-const evidence = Type.Enum([
-  "observed",
-  "inferred",
-  "insufficient_evidence",
-  "not_observed",
-  "execution_failed",
-]);
+const evidence = Type.Unsafe<
+  "observed" | "inferred" | "insufficient_evidence" | "not_observed" | "execution_failed"
+>({
+  type: "string",
+  enum: ["observed", "inferred", "insufficient_evidence", "not_observed", "execution_failed"],
+});
 const text = Type.String({ minLength: 1 });
 const list = Type.Array(text);
 interface Report {

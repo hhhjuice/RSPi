@@ -186,3 +186,32 @@ it("重下无校验的暂存文件，按内容去重并将远程句柄写回账�
   expect(first.compositeHash).toBe(second.compositeHash);
   expect(await readdir(getProjectPaths(cwd).assetsDir)).toHaveLength(1);
 });
+
+it("无扩展名的 ENVI 栅格文件可发现 .hdr 伴随文件并归类为 raster", async () => {
+  await writeFile(join(cwd, "001"), "hyperspectral-pixels");
+  await writeFile(join(cwd, "001.hdr"), "ENVI\nsamples = 10\nlines = 10\nbands = 4\n");
+  const cfg = config();
+  const staged = await stageAssets(cwd, ["001"], "test", { config: cfg });
+  expect(staged).toHaveLength(1);
+  expect(requests.map((r) => r.url)).toEqual(["/main/001", "/side/001.hdr"]);
+  const asset = getAsset(cwd, staged[0].assetId)!;
+  expect(asset.kind).toBe("raster");
+  expect(asset.companions).toEqual(["001.hdr"]);
+});
+
+it("重新暂存旧 ENVI 资产时更新分类并保留同一资产和远程句柄", async () => {
+  await writeFile(join(cwd, "002"), "hyperspectral-pixels");
+  const prior = upsertAsset(cwd, {
+    localPath: "002", kind: "other", dataRole: "quantitative", notes: "旧账本",
+  });
+  await writeFile(join(cwd, "002.HDR"), "ENVI\nsamples = 10\nlines = 10\nbands = 4\n");
+  const cfg = config();
+  const staged = await stageAssets(cwd, [prior.assetId], "test", { config: cfg });
+  expect(staged).toEqual([{ assetId: prior.assetId, handle: "remote/scene" }]);
+  expect(getAsset(cwd, prior.assetId)).toMatchObject({
+    kind: "raster", dataRole: "quantitative", notes: "旧账本", companions: ["002.HDR"],
+  });
+  expect(getAsset(cwd, prior.assetId)?.compositeHash).not.toBe(prior.compositeHash);
+  expect(await stageAssets(cwd, [prior.assetId], "test", { config: cfg })).toEqual(staged);
+  expect(requests.map((request) => request.url)).toEqual(["/main/002", "/side/002.HDR"]);
+});

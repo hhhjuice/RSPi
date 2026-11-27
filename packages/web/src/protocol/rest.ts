@@ -123,6 +123,9 @@ export function createRestApi(fetchImpl: FetchLike = globalThis.fetch.bind(globa
     removeProject(projectId: string): Promise<void> {
       return request("DELETE", `/api/projects/${encodeURIComponent(projectId)}`);
     },
+    setProjectTrust(projectId: string, trusted: boolean): Promise<Project> {
+      return request("PUT", `/api/projects/${encodeURIComponent(projectId)}/trust`, { trusted });
+    },
     listSessions(projectId: string): Promise<SessionListItem[]> {
       return request("GET", `/api/projects/${encodeURIComponent(projectId)}/sessions`);
     },
@@ -187,14 +190,14 @@ export function createRestApi(fetchImpl: FetchLike = globalThis.fetch.bind(globa
     setDefaultModel(provider: string, modelId: string): Promise<{ provider: string; modelId: string }> {
       return request("PUT", "/api/settings/models", { provider, modelId });
     },
-    setMcpEnabled(name: string, enabled: boolean): Promise<{ name: string; enabled: boolean }> {
-      return request("PUT", "/api/settings/mcp", { name, enabled });
+    setMcpEnabled(name: string, enabled: boolean, projectId?: string): Promise<{ name: string; enabled: boolean }> {
+      return request("PUT", "/api/settings/mcp", projectId ? { name, enabled, projectId } : { name, enabled });
     },
     getModelSettings(): Promise<ModelSettingsResponse> {
       return request("GET", "/api/settings/models");
     },
-    getMcpSettings(): Promise<McpStatusResponse> {
-      return request("GET", "/api/settings/mcp");
+    getMcpSettings(projectId?: string): Promise<McpStatusResponse> {
+      return request("GET", `/api/settings/mcp${buildQuery({ projectId })}`);
     },
   };
 }

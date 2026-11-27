@@ -314,6 +314,37 @@ it("delivers the startup dialog to a reconnect before history can be read", asyn
   expect(frames.find(m => m.type === "history")).toBeDefined();
 });
 
+it("reclaims after startup finishes when its approval was cancelled before the RPC handshake", async () => {
+  vi.stubEnv("PI_OFFLINE", "1");
+  const rootPath = await realpath(await mkdtemp(join(tmpdir(), "rspi-startup-reclaim-")));
+  const agentDir = join(rootPath, "agent");
+  const pool = new SessionPool({ cliPath: fileURLToPath(new URL("cli.js", import.meta.resolve("@earendil-works/pi-coding-agent"))), agentDir });
+  cleanups.push(async () => {
+    vi.unstubAllEnvs();
+    await pool.shutdown();
+    await rm(rootPath, { recursive: true, force: true });
+  });
+  await mkdir(join(agentDir, "extensions"), { recursive: true });
+  await writeFile(join(agentDir, "extensions/startup.ts"), `
+    import { existsSync } from "node:fs";
+    import { join } from "node:path";
+    export default (pi) => pi.on("session_start", async (_, ctx) => {
+      const controller = new AbortController();
+      const timer = setInterval(() => {
+        if (existsSync(join(ctx.cwd, "finish-startup"))) controller.abort();
+      }, 10);
+      try { await ctx.ui.confirm("Startup?", "Continue startup", { signal: controller.signal }); }
+      finally { clearInterval(timer); }
+    });
+  `);
+  const live = await pool.open({ id: "boot", rootPath, sessionFile: join(rootPath, "session.jsonl") });
+  expect(live.state.pendingUiCount).toBe(1);
+  live.reclaimWhenIdle(true);
+  expect(live.state.status).toBe("idle");
+  await writeFile(join(rootPath, "finish-startup"), "");
+  await expect.poll(() => live.state.status).toBe("reclaimed");
+});
+
 it.each(["close", "shutdown"] as const)("cancels a blocked startup handshake on %s", async action => {
   const { pool, target, rootPath } = await setup();
   const opened = pool.open({ ...target, sessionFile: join(rootPath, "slow.jsonl") });

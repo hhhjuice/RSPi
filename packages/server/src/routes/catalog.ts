@@ -1,8 +1,16 @@
 import { randomUUID } from "node:crypto";
+import { existsSync, realpathSync } from "node:fs";
 import { link, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
-import { parseSessionEntries, SessionManager, type SessionHeader } from "@earendil-works/pi-coding-agent";
+import {
+  hasTrustRequiringProjectResources,
+  parseSessionEntries,
+  ProjectTrustStore,
+  SessionManager,
+  SettingsManager,
+  type SessionHeader,
+} from "@earendil-works/pi-coding-agent";
 import { getProjectPaths } from "@rspi/core/paths";
 import type { Project, SessionSummary } from "@rspi/protocol";
 import { HTTPException } from "hono/http-exception";
@@ -55,10 +63,46 @@ async function describe(project: Project, sessionFile: string, wantedId?: string
 }
 
 export class Catalog {
+  private readonly agentDir: string;
   private readonly registry: string;
+  private readonly trustStore: ProjectTrustStore;
   private readonly opening = new Map<string, Set<AbortController>>();
 
-  constructor(agentDir: string) { this.registry = join(agentDir, "projects.json"); }
+  constructor(agentDir: string) {
+    this.agentDir = agentDir;
+    this.registry = join(agentDir, "projects.json");
+    this.trustStore = new ProjectTrustStore(agentDir);
+  }
+
+  projectTrust(rootPath: string): { trusted: boolean; needsTrust: boolean } {
+    let hasConfig = false;
+    let trusted = false;
+    try {
+      if (realpathSync(rootPath) !== rootPath) return { trusted: false, needsTrust: false };
+      hasConfig = hasTrustRequiringProjectResources(rootPath) || existsSync(getProjectPaths(rootPath).configPath);
+      const stored = this.trustStore.get(rootPath);
+      if (stored !== null) {
+        trusted = stored;
+      } else {
+        const policy = SettingsManager.create(rootPath, this.agentDir, { projectTrusted: false }).getDefaultProjectTrust();
+        trusted = policy === "always" || (policy === "ask" && !hasConfig);
+      }
+    } catch {
+      // An unreadable trust store cannot authorize project resources.
+    }
+    return { trusted, needsTrust: hasConfig && !trusted };
+  }
+
+  withTrust(project: Project): Project & { trusted: boolean; needsTrust: boolean } {
+    return { ...project, ...this.projectTrust(project.rootPath) };
+  }
+
+  setTrust(project: Project, trusted: boolean): void {
+    if (realpathSync(project.rootPath) !== project.rootPath) {
+      throw new HTTPException(403, { message: "项目根目录已改变" });
+    }
+    this.trustStore.set(project.rootPath, trusted);
+  }
 
   projects(): Promise<Project[]> { return readJson<Project[]>(this.registry, []); }
 
@@ -72,9 +116,15 @@ export class Catalog {
     if (!isAbsolute(path) || path.includes("\0")) throw new HTTPException(400, { message: "需要项目目录的绝对路径" });
     const rootPath = await realpath(path).catch(fileError);
     if (!(await stat(rootPath)).isDirectory()) throw new HTTPException(400, { message: "项目路径必须是目录" });
-    const list = await updateJson<Project[]>(this.registry, [], current =>
-      current.some(p => p.rootPath === rootPath) ? current
-        : [...current, { id: randomUUID(), name: name?.trim() || basename(rootPath) || rootPath, rootPath }]);
+    const trimmed = name?.trim();
+    const list = await updateJson<Project[]>(this.registry, [], current => {
+      const existing = current.find(p => p.rootPath === rootPath);
+      if (existing) {
+        if (!trimmed || existing.name === trimmed) return current;
+        return current.map(p => (p.rootPath === rootPath ? { ...p, name: trimmed } : p));
+      }
+      return [...current, { id: randomUUID(), name: trimmed || basename(rootPath) || rootPath, rootPath }];
+    });
     return list.find(p => p.rootPath === rootPath)!;
   }
 

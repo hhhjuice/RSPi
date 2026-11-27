@@ -54,6 +54,7 @@ export class LiveSession {
   private readonly events: Ring<EventFrame>;
   private readonly cursors: Ring<{ seq: number; id: string }>;
   private idleTimer?: NodeJS.Timeout;
+  private reclaimOnIdle = false;
   private ready = false;
   private finishStartup?: () => void;
   private commands = 0;
@@ -71,13 +72,18 @@ export class LiveSession {
     seq: number,
     private readonly reclaim: () => void,
     exited: () => void,
+    trustedAtStart?: boolean,
   ) {
     this.seq = seq;
     this.events = new Ring(options.bufferSize);
     this.cursors = new Ring(options.bufferSize + 1);
     this.rpc = new SessionRpc({
       cliPath: options.cliPath, cwd: target.rootPath,
-      args: ["--extension", dialogExtension, "--session", target.sessionFile],
+      args: [
+        "--extension", dialogExtension,
+        ...(trustedAtStart === undefined ? [] : [trustedAtStart ? "--approve" : "--no-approve"]),
+        "--session", target.sessionFile,
+      ],
       env: { PI_CODING_AGENT_DIR: options.agentDir, RSPI_WEB_DATA_ROOTS: JSON.stringify(options.dataRoots) },
     }, (event) => this.ingest(event), exited);
   }
@@ -97,6 +103,7 @@ export class LiveSession {
       return (await this.rpc.command<"get_state">({ type: "get_state" })).data;
     }).then(result => {
       this.handshake.abort();
+      this.touch();
       return result;
     });
     const dialogOrClose = new Promise<void>(resolve => {
@@ -138,10 +145,23 @@ export class LiveSession {
     } catch { /* RPC 退出时由子进程监听器发送 reclaimed。 */ }
   }
 
+  private canReclaim() {
+    return this.ready && this.handshake.signal.aborted && this.current.status === "idle" &&
+      !this.openingDialog && !this.pending.size && !this.commands;
+  }
+
+  reclaimWhenIdle(enabled: boolean) {
+    if (this.reclaimOnIdle === enabled) return;
+    this.reclaimOnIdle = enabled;
+    this.touch();
+  }
+
   private touch() {
     clearTimeout(this.idleTimer);
-    if (!this.ready || this.current.status !== "idle" || this.pending.size || this.commands) return;
-    this.idleTimer = setTimeout(this.reclaim, this.options.idleTtlMs).unref();
+    if (!this.canReclaim()) return;
+    this.idleTimer = setTimeout(() => {
+      if (this.canReclaim()) this.reclaim();
+    }, this.reclaimOnIdle ? 0 : this.options.idleTtlMs).unref();
   }
 
   private setRunning(agentRunning: boolean) {
@@ -172,7 +192,10 @@ export class LiveSession {
   private ingest(event: JsonAgentSessionEvent | RpcExtensionUIRequest) {
     if (this.current.status === "reclaimed") return;
     if (event.type === "extension_ui_request") {
-      if (event.method === "setStatus" && this.trackDialogStatus(event.statusKey, event.statusText)) return;
+      if (event.method === "setStatus" && this.trackDialogStatus(event.statusKey, event.statusText)) {
+        this.touch();
+        return;
+      }
       if (isDialog(event)) {
         if (this.openingDialog) {
           this.dialogIds.set(this.openingDialog, event.id);
@@ -266,6 +289,8 @@ export class LiveSession {
     const deliver: Send = message => {
       if (!active) return;
       if (!replaying || message.type === "command_error"
+        || (message.type === "project_change" && message.change.customType === "rspi-settings"
+          && message.change.data.section === "project-trust")
         || (message.type === "session_state" && message.state.status === "reclaimed")) return send(message);
       if (!this.handshake.signal.aborted && message.type === "ui_request" && isDialog(message.request)) {
         return sendStartupDialog(message.request);

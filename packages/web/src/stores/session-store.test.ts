@@ -151,6 +151,43 @@ describe("useSessionStore & event router", () => {
     configureSessionTransport({});
   });
 
+  test("授予信任后刷新项目及 MCP，并保留运行中的连接和审批", async () => {
+    const previous: Project = { id: "p1", name: "demo", rootPath: "/tmp/demo", needsTrust: true };
+    const trusted = { ...previous, needsTrust: false, trusted: true };
+    const child: Project = { id: "child", name: "child", rootPath: "/tmp/demo/child", trusted: true };
+    const listProjects = vi.fn().mockResolvedValueOnce([previous]).mockResolvedValue([trusted, child]);
+    const api = makeMockApi({ listProjects, setProjectTrust: vi.fn(async () => trusted) });
+    configureMockTransport(api);
+    const store = useSessionStore.getState();
+    await store.bootstrap();
+    const socket = MockWebSocket.instances[0];
+    socket.emitOpen();
+    emitApproval(socket, "keep");
+    expect(await store.trustProject("p1", true)).toBe(true);
+    expect(socket.readyState).toBe(MockWebSocket.OPEN);
+    expect(api.openSession).not.toHaveBeenCalled();
+    expect(useUiRequestStore.getState().pendingDialogs).toMatchObject([{ id: "keep" }]);
+    await vi.waitFor(() => expect(useSessionStore.getState().projects).toEqual([trusted, child]));
+  });
+
+  test("启动时晚到的全局 MCP 响应和上个项目的响应均不会覆盖当前项目", async () => {
+    type Report = Awaited<ReturnType<RestApi["getMcpSettings"]>>;
+    const global = deferred<Report>();
+    const first = deferred<Report>();
+    const second = deferred<Report>();
+    const getMcpSettings = (id?: string) => (id === "p1" ? first : id === "p2" ? second : global).promise;
+    configureMockTransport(makeMockApi({ getMcpSettings, listSessions: async () => [] }));
+    const store = useSessionStore.getState();
+    await store.bootstrap();
+    await store.selectProject("p2");
+    second.resolve({ servers: [{ name: "local", enabled: true, state: "connected", tools: [] }], errorCount: 0 });
+    await vi.waitFor(() => expect(useSessionStore.getState().mcpSummary).toEqual({ online: 1, total: 1, errorCount: 0 }));
+    first.resolve({ servers: [], errorCount: 1 });
+    global.resolve({ servers: [], errorCount: 2 });
+    await Promise.resolve();
+    expect(useSessionStore.getState().mcpSummary).toEqual({ online: 1, total: 1, errorCount: 0 });
+  });
+
   test("REST 旧快照不会覆盖活动连接收到的新审批或错误回收会话", async () => {
     const api = makeMockApi();
     const initial = await api.getSession("s1");

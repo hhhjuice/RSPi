@@ -17,11 +17,20 @@ export function projectRoutes(catalog: Catalog, pool: SessionPool) {
     const { id, projectId, name, updatedAt } = session;
     return { id, projectId, name, updatedAt, state: pool.peek(id, session)?.state ?? { status: "reclaimed" as const } };
   };
-  app.get("/api/projects", async c => c.json(await catalog.projects()));
+  app.get("/api/projects", async c => c.json((await catalog.projects()).map(p => catalog.withTrust(p))));
   app.post("/api/projects", async c => {
     const body = await jsonObject(c);
     if (typeof body.rootPath !== "string") throw new HTTPException(400, { message: "缺少 rootPath" });
-    return c.json(await catalog.register(body.rootPath, nameFrom(body.name)), 201);
+    return c.json(catalog.withTrust(await catalog.register(body.rootPath, nameFrom(body.name))), 201);
+  });
+  app.put("/api/projects/:pid/trust", async c => {
+    const body = await jsonObject(c);
+    if (typeof body.trusted !== "boolean") throw new HTTPException(400, { message: "需要布尔值 trusted" });
+    const project = await catalog.project(c.req.param("pid"));
+    catalog.setTrust(project, body.trusted);
+    pool.notifyProjectChange(undefined, { customType: "rspi-settings", data: { section: "project-trust" } });
+    await pool.applyProjectTrust(project.rootPath);
+    return c.json(catalog.withTrust(project));
   });
   async function unregister(c: Context, id: unknown) {
     if (typeof id !== "string" || !id) throw new HTTPException(400, { message: "缺少项目 ID" });

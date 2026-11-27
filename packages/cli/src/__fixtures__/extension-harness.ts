@@ -13,13 +13,15 @@ type Execute = (
 export function extensionHarness(factory: ExtensionFactory | ExtensionFactory[], cwd: string) {
   const entries: SessionEntry[] = [];
   const tools = new Map<string, Execute>();
+  const toolSchemas = new Map<string, unknown>();
   type Handler = (event: unknown, ctx: ExtensionToolContext) => unknown;
   const handlers = new Map<string, Handler[]>();
   const annotations = new Map<string, ReturnType<ExtensionAPI["getAllTools"]>[number]["annotations"]>();
   const commands = new Map<string, (args: string, ctx: ExtensionToolContext) => Promise<void>>();
   const api = {
-    registerTool(tool: { name: string; execute: Execute }) {
+    registerTool(tool: { name: string; parameters?: unknown; execute: Execute }) {
       tools.set(tool.name, tool.execute);
+      toolSchemas.set(tool.name, tool.parameters);
     },
     registerCommand(
       name: string,
@@ -71,6 +73,7 @@ export function extensionHarness(factory: ExtensionFactory | ExtensionFactory[],
     ctx,
     ui,
     tools,
+    toolSchemas,
     annotations,
     writer: { appendEntry: api.appendEntry },
     run: (name: string, args: unknown) => tools.get(name)!("call", args, undefined, undefined, ctx),

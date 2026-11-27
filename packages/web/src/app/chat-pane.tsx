@@ -60,12 +60,15 @@ export function ChatPane({
   onAttachmentsSent,
   onOpenAsset,
 }: ChatPaneProps) {
+  const projects = useSessionStore((s) => s.projects);
+  const activeProjectId = useSessionStore((s) => s.activeProjectId);
   const sessions = useSessionStore((s) => s.sessions);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const connectionStatus = useSessionStore((s) => s.connectionStatus);
   const sessionState = useSessionStore((s) => s.sessionState);
   const lastError = useSessionStore((s) => s.lastError);
   const clearError = useSessionStore((s) => s.clearError);
+  const trustProject = useSessionStore((s) => s.trustProject);
   const resumeSession = useSessionStore((s) => s.resumeSession);
   const reconnect = useSessionStore((s) => s.reconnect);
   const compactSession = useSessionStore((s) => s.compactSession);
@@ -77,6 +80,7 @@ export function ChatPane({
   const activeModalId = useUiRequestStore((s) => s.activeModalId);
   const openModal = useUiRequestStore((s) => s.openModal);
 
+  const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
   const isRunning = sessionState?.status === "running";
   const isDormant = connectionStatus === "dormant";
@@ -125,6 +129,24 @@ export function ChatPane({
           )}
         </div>
       </header>
+
+      {activeProject?.needsTrust && (
+        <div className="flex items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
+          <div className="flex min-w-0 items-center gap-2">
+            <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600" />
+            <span className="truncate">
+              该项目有本地配置，信任后将在新打开的会话中加载。
+            </span>
+          </div>
+          <Button
+            variant="warning"
+            size="xs"
+            onClick={() => void trustProject(activeProject.id, true)}
+          >
+            信任此项目
+          </Button>
+        </div>
+      )}
 
       {hasHiddenPending && (
         <div className="flex items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">

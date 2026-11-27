@@ -22,6 +22,34 @@ test("assembles the nine Pi factories in their hook dependency order", () => {
   expect(factories.every((item) => typeof item.factory === "function")).toBe(true);
 });
 
+test("all registered extension tool schemas use cross-provider JSON Schema (object items and typed enums)", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "rspi-schema-audit-"));
+  try {
+    const h = extensionHarness(buildExtensions().map(({ factory }) => factory), cwd);
+    const issues: string[] = [];
+    function visit(node: unknown, path: string) {
+      if (!node || typeof node !== "object") return;
+      if (Array.isArray(node)) {
+        node.forEach((item, i) => visit(item, `${path}[${i}]`));
+        return;
+      }
+      const obj = node as Record<string, unknown>;
+      if (Array.isArray(obj.items)) issues.push(`${path}.items must be an object, not tuple array`);
+      if (Array.isArray(obj.enum) && typeof obj.type !== "string") {
+        issues.push(`${path} enum must declare explicit type`);
+      }
+      for (const [k, v] of Object.entries(obj)) visit(v, `${path}.${k}`);
+    }
+    for (const [name, parameters] of h.toolSchemas.entries()) {
+      visit(parameters, name);
+    }
+    expect(h.toolSchemas.size).toBeGreaterThanOrEqual(19);
+    expect(issues).toEqual([]);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
 test("规划守卫先于免审批与资产传输，批准后才开始预暂存", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "rspi-planning-hooks-"));
   try {

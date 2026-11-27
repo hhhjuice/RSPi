@@ -1,3 +1,4 @@
+import { isAbsolute, relative, sep } from "node:path";
 import type { WorkspaceChange } from "@rspi/protocol";
 import { HTTPException } from "hono/http-exception";
 import { LiveSession } from "./live-session.js";
@@ -25,6 +26,7 @@ interface Slot {
   target: SessionTarget;
   live: LiveSession;
   started: Promise<LiveSession>;
+  trustedAtStart: boolean | undefined;
   closing?: Promise<void>;
 }
 
@@ -35,7 +37,7 @@ export class SessionPool {
   // 每次启动使用新序号范围，让上一个子进程的游标触发持久历史恢复。
   private epoch = 0;
 
-  constructor(options: SessionPoolOptions) {
+  constructor(options: SessionPoolOptions, private readonly resolveTrust?: (rootPath: string) => boolean) {
     this.options = {
       ...options,
       maxSessions: options.maxSessions ?? 4,
@@ -74,6 +76,24 @@ export class SessionPool {
     await Promise.all(sessions.map(([id]) => this.close(id)));
   }
 
+  async applyProjectTrust(rootPath: string) {
+    if (!this.resolveTrust) return;
+    const closing: Promise<void>[] = [];
+    const trustByRoot = new Map<string, boolean>();
+    for (const [id, { target, live, trustedAtStart }] of this.slots) {
+      const path = relative(rootPath, target.rootPath);
+      if (path === ".." || path.startsWith(".." + sep) || isAbsolute(path)) continue;
+      const trusted = trustByRoot.get(target.rootPath) ?? this.resolveTrust(target.rootPath);
+      trustByRoot.set(target.rootPath, trusted);
+      if (trustedAtStart && !trusted) {
+        closing.push(this.close(id));
+      } else {
+        live.reclaimWhenIdle(trustedAtStart === false && trusted);
+      }
+    }
+    await Promise.all(closing);
+  }
+
   async open(target: SessionTarget, signal?: AbortSignal): Promise<LiveSession> {
     signal?.throwIfAborted();
     if (this.stopped) throw new HTTPException(503, { message: "服务正在关闭" });
@@ -91,13 +111,14 @@ export class SessionPool {
       const slot = this.slots.get(target.id);
       if (slot?.live === live && !slot.closing) this.slots.delete(target.id);
     };
-    const live = new LiveSession(target, this.options, epoch, () => { void this.close(target.id); }, release);
+    const trustedAtStart = this.resolveTrust?.(target.rootPath);
+    const live = new LiveSession(target, this.options, epoch, () => { void this.close(target.id); }, release, trustedAtStart);
     const started = live.start().then(() => live).catch(async (error) => {
       await live.stop();
       release();
       throw rpcError(error);
     });
-    this.slots.set(target.id, { target: { ...target }, live, started });
+    this.slots.set(target.id, { target: { ...target }, live, started, trustedAtStart });
     return started;
   }
 

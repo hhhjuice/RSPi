@@ -16,6 +16,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import { MarkdownView } from "@/components/markdown";
 import { cn } from "@/lib/utils";
 import {
   type AssistantChatItem,
@@ -113,9 +114,9 @@ function AssistantMessageView({
             return (
               <div
                 key={`${item.id}-text-${index}`}
-                className="rounded-lg border border-border bg-surface px-3.5 py-2.5 text-[13px] leading-relaxed text-foreground whitespace-pre-wrap break-words shadow-2xs"
+                className="rounded-lg border border-border bg-surface px-3.5 py-2.5 text-[13px] leading-relaxed text-foreground break-words shadow-2xs"
               >
-                {block.text}
+                <MarkdownView text={block.text} />
                 {item.isStreaming && index === item.blocks.length - 1 && (
                   <span
                     aria-hidden="true"

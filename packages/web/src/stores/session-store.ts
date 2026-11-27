@@ -6,7 +6,7 @@ import type {
 } from "@rspi/protocol";
 import { create } from "zustand";
 import { dispatchServerMessage, replayCustomEntries } from "@/protocol/event-router";
-import { ApiError, restApi, type RestApi } from "@/protocol/rest";
+import { ApiError, restApi, type McpStatusResponse, type RestApi } from "@/protocol/rest";
 import { SessionWsClient, type WsConnectionStatus } from "@/protocol/ws-client";
 import { useAssetStore } from "@/stores/asset-store";
 import { useChatStore } from "@/stores/chat-store";
@@ -45,9 +45,11 @@ export interface SessionStoreState {
   bootstrap(): Promise<void>;
   registerProject(rootPath: string, name?: string): Promise<Project | null>;
   removeProject(projectId: string): Promise<void>;
+  trustProject(projectId: string, trusted: boolean): Promise<boolean>;
+  loadMcpStatus(projectId?: string): Promise<McpStatusResponse>;
   selectProject(projectId: string, preferredSessionId?: string | null): Promise<void>;
   createSession(name?: string): Promise<SessionListItem | null>;
-  selectSession(sessionId: string): Promise<void>;
+  selectSession(sessionId: string, options?: { autoResume?: boolean }): Promise<void>;
   resumeSession(sessionId?: string): Promise<boolean>;
   closeSession(sessionId: string): Promise<void>;
   refreshAssets(projectId: string): Promise<void>;
@@ -80,6 +82,8 @@ let activeClient: SessionWsClient | null = null;
 let sidebarTimer: ReturnType<typeof setInterval> | null = null;
 let bootstrapGeneration = 0;
 let projectGeneration = 0;
+let projectListRequest = 0;
+let mcpStatusRequest = 0;
 let sessionGeneration = 0;
 let sessionListRequest = 0;
 let noticeHistory: ReturnType<typeof createNoticeHistorySync> | null = null;
@@ -193,6 +197,21 @@ function handleApiError(error: unknown, fallbackMessage: string): void {
   useUiRequestStore.getState().pushNotification(message, level);
 }
 
+async function refreshProjects(): Promise<Project[]> {
+  const request = ++projectListRequest;
+  const projects = await transport.api.listProjects();
+  if (request === projectListRequest) useSessionStore.setState({ projects });
+  return projects;
+}
+
+function refreshTrustResources(): void {
+  const { activeProjectId, loadMcpStatus } = useSessionStore.getState();
+  useWorkspaceStore.getState().invalidate(["settings/project-trust"], false);
+  useSessionStore.setState({ mcpSummary: null });
+  void loadMcpStatus(activeProjectId ?? undefined).catch(() => {});
+  void refreshProjects().catch(() => {});
+}
+
 function connectSessionWebSocket(sessionId: string): void {
   disconnectClient();
   let connectionGeneration = 0;
@@ -237,6 +256,7 @@ function connectSessionWebSocket(sessionId: string): void {
     onMessage: (frame) => {
       if (activeClient !== client) return;
       dispatchServerMessage(sessionId, frame, {
+        onProjectTrustChange: refreshTrustResources,
         onCursor: ({ lastSeq, lastEntryId }) => {
           useSessionStore.setState((state) => ({
             lastSeq: lastSeq !== undefined ? lastSeq : state.lastSeq,
@@ -376,30 +396,10 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     set({ initializing: true, lastError: null, authRequired: false });
     const stored = readStoredSelection();
 
-    // 非阻塞查询 MCP 概况用于底部状态栏
-    void transport.api
-      .getMcpSettings()
-      .then((report) => {
-        if (token !== bootstrapGeneration) return;
-        const online = report.servers.filter(
-          (server) => server.enabled && server.state === "connected",
-        ).length;
-        set({
-          mcpSummary: {
-            online,
-            total: report.servers.length,
-            errorCount: report.errorCount,
-          },
-        });
-      })
-      .catch(() => {
-        // 缺少 MCP 或离线时保持 null 降级展示
-      });
-
     try {
-      const projects = await transport.api.listProjects();
+      const projects = await refreshProjects();
       if (token !== bootstrapGeneration) return;
-      set({ projects, authRequired: false });
+      set({ authRequired: false });
       if (initialProjectGeneration !== projectGeneration) return;
       const chosenProject =
         projects.find((p) => p.id === stored.projectId) ?? projects[0] ?? null;
@@ -410,6 +410,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         }
       } else {
         persistSelection(null, null);
+        void get().loadMcpStatus().catch(() => {});
       }
     } catch (error) {
       if (token === bootstrapGeneration) handleApiError(error, "初始化项目列表失败");
@@ -423,8 +424,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   async registerProject(rootPath, name) {
     try {
       const created = await transport.api.registerProject(rootPath, name);
-      const projects = await transport.api.listProjects();
-      set({ projects, lastError: null });
+      await refreshProjects();
+      set({ lastError: null });
       await get().selectProject(created.id, null);
       startSidebarTimer();
       return created;
@@ -437,9 +438,9 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   async removeProject(projectId) {
     try {
       await transport.api.removeProject(projectId);
-      const projects = await transport.api.listProjects();
+      const projects = await refreshProjects();
       const wasActive = get().activeProjectId === projectId;
-      set({ projects, lastError: null });
+      set({ lastError: null });
       if (wasActive) {
         projectGeneration += 1;
         sessionGeneration += 1;
@@ -463,15 +464,57 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
             activeSessionId: null,
             sessionState: null,
             connectionStatus: "idle",
+            mcpSummary: null,
             lastSeq: null,
             lastEntryId: null,
           });
           persistSelection(null, null);
+          void get().loadMcpStatus().catch(() => {});
         }
       }
     } catch (error) {
       handleApiError(error, "移除项目失败");
     }
+  },
+
+  async trustProject(projectId, trusted) {
+    const generation = bootstrapGeneration;
+    try {
+      const updated = await transport.api.setProjectTrust(projectId, trusted);
+      if (generation !== bootstrapGeneration) return true;
+      set((state) => ({
+        projects: state.projects.map((item) => (item.id === projectId ? updated : item)),
+        lastError: null,
+      }));
+      refreshTrustResources();
+      useUiRequestStore
+        .getState()
+        .pushNotification(
+          updated.trusted ? "已信任项目。已有会话空闲后会回收，下次打开时加载项目配置。" : "已取消项目信任",
+          "info",
+        );
+      return true;
+    } catch (error) {
+      handleApiError(error, "更新项目信任状态失败");
+      return false;
+    }
+  },
+
+  async loadMcpStatus(projectId) {
+    const generation = projectGeneration;
+    const selected = (get().activeProjectId ?? undefined) === projectId;
+    const request = selected ? ++mcpStatusRequest : 0;
+    const report = await transport.api.getMcpSettings(projectId);
+    if (selected && generation === projectGeneration && request === mcpStatusRequest) {
+      set({
+        mcpSummary: {
+          online: report.servers.filter((server) => server.enabled && server.state === "connected").length,
+          total: report.servers.length,
+          errorCount: report.errorCount,
+        },
+      });
+    }
+    return report;
   },
 
   async selectProject(projectId, preferredSessionId = null) {
@@ -493,10 +536,13 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       activeSessionId: null,
       sessionState: null,
       connectionStatus: "idle",
+      mcpSummary: null,
       lastSeq: null,
       lastEntryId: null,
       lastError: null,
     });
+
+    void get().loadMcpStatus(projectId).catch(() => {});
 
     try {
       const sessions = await transport.api.listSessions(projectId);
@@ -535,7 +581,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         sessions: [created, ...state.sessions.filter((item) => item.id !== created.id)],
         lastError: null,
       }));
-      await get().selectSession(created.id);
+      await get().selectSession(created.id, { autoResume: true });
       if (get().activeSessionId === created.id) {
         await get().resumeSession(created.id);
       }
@@ -546,7 +592,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     }
   },
 
-  async selectSession(sessionId) {
+  async selectSession(sessionId, options) {
+    const autoResume = options?.autoResume === true;
     const token = ++sessionGeneration;
     cancelSessionLoad();
     let finish!: () => void;
@@ -565,7 +612,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     set({
       activeSessionId: sessionId,
       sessionState: summary?.state ?? null,
-      connectionStatus: "idle",
+      connectionStatus: autoResume ? "connecting" : "idle",
       lastSeq: null,
       lastEntryId: null,
       lastError: null,
@@ -597,8 +644,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       }));
 
       if (resolvedState.status === "reclaimed") {
-        // 冷会话采用惰性只读浏览，不占用 maxSessions=4 进程槽位
-        set({ connectionStatus: "dormant" });
+        // 冷会话采用惰性只读浏览，不占用 maxSessions=4 进程槽位；新建会话直接过渡到连接中，避免闪现休眠态
+        set({ connectionStatus: autoResume ? "connecting" : "dormant" });
         return;
       }
 
@@ -786,6 +833,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   dispose() {
     bootstrapGeneration += 1;
     projectGeneration += 1;
+    projectListRequest += 1;
     sessionGeneration += 1;
     cancelSessionLoad();
     noticeHistory = null;

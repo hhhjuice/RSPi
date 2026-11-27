@@ -26,7 +26,7 @@ export interface RspiEntryData {
   "rspi-report": { taskId: string; path: string; summary: string; artifacts?: string[] };
   "rspi-files": { paths: string[] };
   "rspi-memory": { path: string; scope?: "project" | "global" };
-  "rspi-settings": { section: "models" | "permissions" | "mcp" };
+  "rspi-settings": { section: "models" | "permissions" | "mcp" | "project-trust" };
 }
 
 /** 已知 RSPi 条目，保留 Pi 的 id、parentId 和 timestamp 用于重放。 */

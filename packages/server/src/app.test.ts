@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Project, SessionSummary } from "@rspi/protocol";
+import type { Project, SessionSummary, WsServerMessage } from "@rspi/protocol";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createApp } from "./app.js";
 import { Catalog } from "./routes/catalog.js";
@@ -185,6 +185,171 @@ test("会话列表在审批挂起时暴露 state.pendingUiCount", async () => {
       id: session.id,
       state: expect.objectContaining({ pendingUiCount: 4 }),
     }));
+  } finally {
+    await pool.shutdown();
+  }
+});
+
+test("包含 .pi/mcp.json 的项目暴露 needsTrust，信任后持久化到 trust.json，重登记可更新名称", async () => {
+  const rootPath = join(dir, "project-with-mcp");
+  await mkdir(join(rootPath, ".pi"), { recursive: true });
+  await writeFile(join(rootPath, ".pi/mcp.json"), JSON.stringify({ mcpServers: {} }));
+  const agentDir = join(dir, "agent");
+  const { app, pool } = createApp({ agentDir });
+  try {
+    const first = await (await app.request("/api/projects", {
+      method: "POST", body: JSON.stringify({ rootPath, name: "Initial" }),
+    })).json() as Project;
+    expect(first).toMatchObject({ name: "Initial", trusted: false, needsTrust: true });
+    const renamed = await (await app.request("/api/projects", {
+      method: "POST", body: JSON.stringify({ rootPath, name: "Renamed" }),
+    })).json() as Project;
+    expect(renamed).toMatchObject({ id: first.id, name: "Renamed", trusted: false, needsTrust: true });
+    const trusted = await (await app.request(`/api/projects/${first.id}/trust`, {
+      method: "PUT", body: JSON.stringify({ trusted: true }),
+    })).json() as Project;
+    expect(trusted).toMatchObject({ id: first.id, trusted: true, needsTrust: false });
+    const listed = await (await app.request("/api/projects")).json() as Project[];
+    expect(listed[0]).toMatchObject({ id: first.id, name: "Renamed", trusted: true, needsTrust: false });
+  } finally {
+    await pool.shutdown();
+  }
+});
+
+type TestApp = ReturnType<typeof createApp>["app"];
+
+async function registerTestProject(app: TestApp, rootPath: string): Promise<Project> {
+  await mkdir(join(rootPath, ".pi"), { recursive: true });
+  await writeFile(join(rootPath, ".pi/rspi.json"), '{"language":"en"}');
+  const response = await app.request("/api/projects", { method: "POST", body: JSON.stringify({ rootPath }) });
+  expect(response.status).toBe(201);
+  return await response.json() as Project;
+}
+
+async function openTestSession(app: TestApp, project: Project): Promise<SessionSummary> {
+  const newSession = await app.request(`/api/projects/${project.id}/sessions`, { method: "POST" });
+  expect(newSession.status).toBe(201);
+  const session = await newSession.json() as SessionSummary;
+  expect((await app.request(`/api/sessions/${session.id}`, { method: "POST" })).status).toBe(200);
+  return session;
+}
+
+function setTestTrust(app: TestApp, project: Project, trusted: boolean) {
+  return app.request(`/api/projects/${project.id}/trust`, {
+    method: "PUT", body: JSON.stringify({ trusted }),
+  });
+}
+
+test.each([
+  ["ask", false, "default"],
+  ["always", true, "default"],
+  ["never", false, "default"],
+  ["never", true, "inherited"],
+  ["always", false, "malformed"],
+] as const)(
+  "RPC 与 Web 对仅包含 rspi.json 的项目使用相同的信任决定 (%s, %s, %s)",
+  async (policy, trusted, decision) => {
+    vi.stubEnv("PI_OFFLINE", "1");
+    const agentDir = join(dir, "agent");
+    await mkdir(join(agentDir, "extensions"), { recursive: true });
+    await writeFile(join(agentDir, "settings.json"), JSON.stringify({ defaultProjectTrust: policy }));
+    await writeFile(join(agentDir, "extensions/trust.ts"), `
+      export default (pi) => pi.on("session_start", (_, ctx) => {
+        pi.appendEntry("fixture-trust", ctx.isProjectTrusted());
+      });
+    `);
+    const { app, pool } = createApp({ agentDir });
+    try {
+      const parentRoot = join(dir, "parent");
+      if (decision === "inherited") {
+        const parent = await registerTestProject(app, parentRoot);
+        expect((await setTestTrust(app, parent, true)).status).toBe(200);
+      }
+      const trustFile = join(agentDir, "trust.json");
+      if (decision === "malformed") await writeFile(trustFile, "{");
+      const project = await registerTestProject(app, join(parentRoot, "project"));
+      expect(project).toMatchObject({ trusted, needsTrust: !trusted });
+      const session = await openTestSession(app, project);
+      const observed = async () => (await pool.peek(session.id)!.getEntries()).entries
+        .filter(entry => entry.type === "custom" && entry.customType === "fixture-trust").at(-1);
+      expect(await observed()).toMatchObject({ data: trusted });
+      if (decision === "inherited") {
+        const before = await readFile(trustFile, "utf8");
+        await writeFile(join(project.rootPath, ".pi/mcp.json"), '{"mcpServers":{"worker":{"command":"unused","enabled":false}}}');
+        const report = await app.request(`/api/settings/mcp?projectId=${project.id}`);
+        expect(report.status).toBe(200);
+        expect(await report.json()).toMatchObject({ servers: [{ name: "worker", enabled: false }] });
+        expect(await readFile(trustFile, "utf8")).toBe(before);
+      }
+      if (decision === "malformed") await rm(trustFile);
+      expect((await setTestTrust(app, project, !trusted)).status).toBe(200);
+      await expect.poll(() => pool.peek(session.id)).toBeUndefined();
+      expect((await app.request(`/api/sessions/${session.id}`, { method: "POST" })).status).toBe(200);
+      expect(await observed()).toMatchObject({ data: !trusted });
+    } finally {
+      await pool.shutdown();
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+test("授予信任保留当前任务和审批，直到空闲才回收旧 RPC", async () => {
+  const cliPath = fileURLToPath(new URL("./sessions/__fixtures__/rpc.mjs", import.meta.url));
+  const { app, pool } = createApp({ agentDir: join(dir, "agent"), cliPath });
+  try {
+    const project = await registerTestProject(app, join(dir, "project"));
+    const session = await openTestSession(app, project);
+    const live = pool.peek(session.id)!;
+    await live.dispatch({ type: "prompt", text: "hang" });
+    await live.dispatch({ type: "prompt", text: "dialogs" });
+    expect((await setTestTrust(app, project, true)).status).toBe(200);
+    expect(live.state).toMatchObject({ status: "running", pendingUiCount: 4 });
+    await live.dispatch({ type: "abort" });
+    expect(pool.peek(session.id)).toBe(live);
+    for (const id of ["select", "confirm", "input", "editor"]) {
+      await live.dispatch({ type: "ui_response", response: { type: "extension_ui_response", id, cancelled: true } });
+    }
+    await expect.poll(() => pool.peek(session.id)).toBeUndefined();
+    expect((await app.request(`/api/sessions/${session.id}`, { method: "POST" })).status).toBe(200);
+    const starts = (await readFile(join(project.rootPath, "start.log"), "utf8")).trim().split("\n")
+      .map(line => JSON.parse(line).args);
+    expect(starts).toEqual([expect.arrayContaining(["--no-approve"]), expect.arrayContaining(["--approve"])]);
+  } finally {
+    await pool.shutdown();
+  }
+});
+
+test("父项目撤销信任先广播再回收继承信任的会话，并保留显式受信任的子项目", async () => {
+  const cliPath = fileURLToPath(new URL("./sessions/__fixtures__/rpc.mjs", import.meta.url));
+  const { app, pool } = createApp({ agentDir: join(dir, "agent"), cliPath });
+  try {
+    const parent = await registerTestProject(app, join(dir, "parent"));
+    expect((await setTestTrust(app, parent, true)).status).toBe(200);
+    const child = await registerTestProject(app, join(parent.rootPath, "inherited"));
+    const explicit = await registerTestProject(app, join(parent.rootPath, "explicit"));
+    expect(child.trusted).toBe(true);
+    expect((await setTestTrust(app, explicit, true)).status).toBe(200);
+    const inheritedSession = await openTestSession(app, child);
+    const explicitSession = await openTestSession(app, explicit);
+    const inheritedLive = pool.peek(inheritedSession.id)!;
+    const explicitLive = pool.peek(explicitSession.id)!;
+    const frames: WsServerMessage[] = [];
+    await inheritedLive.subscribe(undefined, frame => frames.push(frame));
+    await inheritedLive.dispatch({ type: "prompt", text: "hang" });
+
+    expect((await setTestTrust(app, parent, false)).status).toBe(200);
+    expect(pool.peek(inheritedSession.id)).toBeUndefined();
+    expect(pool.peek(explicitSession.id)).toBe(explicitLive);
+    await expect(inheritedLive.dispatch({ type: "prompt", text: "late" })).rejects.toMatchObject({ status: 410 });
+    expect(frames.slice(-2)).toMatchObject([
+      { type: "project_change", change: { customType: "rspi-settings", data: { section: "project-trust" } } },
+      { type: "session_state", state: { status: "reclaimed" } },
+    ]);
+    expect((await (await app.request("/api/projects")).json() as Project[]).find(project => project.id === child.id))
+      .toMatchObject({ trusted: false, needsTrust: true });
+    expect((await app.request(`/api/sessions/${inheritedSession.id}`, { method: "POST" })).status).toBe(200);
+    const starts = (await readFile(join(child.rootPath, "start.log"), "utf8")).trim().split("\n");
+    expect(JSON.parse(starts.at(-1)!).args).toContain("--no-approve");
   } finally {
     await pool.shutdown();
   }

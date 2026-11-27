@@ -11,7 +11,7 @@ import { inspectRaster } from "./raster.js";
 import type { Box, ViewOptions } from "./view/index.js";
 
 export const Asset = Type.String({ minLength: 1, description: "已登记 assetId 或本地路径" });
-export const Numbers = Type.Tuple([Type.Number(), Type.Number(), Type.Number(), Type.Number()]);
+export const Numbers = Type.Array(Type.Number(), { minItems: 4, maxItems: 4 });
 export const Region = {
   window: Type.Optional(Numbers),
   bbox: Type.Optional(Numbers),
@@ -19,21 +19,23 @@ export const Region = {
   maxSize: Type.Optional(Type.Integer({ minimum: 1, maximum: 2048 })),
 };
 export const Bands = Type.Array(Type.Integer({ minimum: 1 }), { minItems: 1, maxItems: 32 });
-export const Frame = Type.Union([
-  Type.Literal("geographic"),
-  Type.Literal("projected"),
-  Type.Literal("pixel"),
-]);
-export function options(args: { window?: Box; bbox?: Box; bboxCrs?: string; maxSize?: number }): ViewOptions {
+export const Frame = Type.Unsafe<"geographic" | "projected" | "pixel">({
+  type: "string",
+  enum: ["geographic", "projected", "pixel"],
+});
+export function options(args: { window?: number[]; bbox?: number[]; bboxCrs?: string; maxSize?: number }): ViewOptions {
   if (args.window && args.bbox) throw Error("请选择 window 或 bbox");
   if (args.window) {
+    if (args.window.length !== 4 || !args.window.every(Number.isInteger) || args.window[2] < 1 || args.window[3] < 1) {
+      throw Error("window 应为整数 x、y、宽、高");
+    }
     const [x, y, w, h] = args.window;
-    if (!args.window.every(Number.isInteger) || w < 1 || h < 1) throw Error("window 应为整数 x、y、宽、高");
     return { mode: "window", bbox: [x, y, x + w, y + h], bboxCrs: "pixel", maxSize: args.maxSize };
   }
+  if (args.bbox && args.bbox.length !== 4) throw Error("bbox 应包含 4 个数值 [minX, minY, maxX, maxY]");
   return {
     mode: args.bbox ? "window" : "overview",
-    bbox: args.bbox,
+    bbox: args.bbox as Box | undefined,
     bboxCrs: args.bboxCrs,
     maxSize: args.maxSize,
   };
