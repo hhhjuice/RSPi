@@ -41,6 +41,9 @@ export function ChatPane({
   const reconnect = useSessionStore((s) => s.reconnect);
   const compactSession = useSessionStore((s) => s.compactSession);
   const sendPrompt = useSessionStore((s) => s.sendPrompt);
+  const selectModel = useSessionStore((s) => s.selectModel);
+  const setThinkingLevel = useSessionStore((s) => s.setThinkingLevel);
+  const setPermissionMode = useSessionStore((s) => s.setPermissionMode);
   const abortRun = useSessionStore((s) => s.abortRun);
   const respondUi = useSessionStore((s) => s.respondUi);
   const pendingDialogs = useUiRequestStore((s) => s.pendingDialogs);
@@ -56,7 +59,6 @@ export function ChatPane({
   const latestPendingDialog = pendingDialogs.at(-1);
   const isRunning = sessionState?.status === "running";
   const isDormant = connectionStatus === "dormant";
-  const modelLabel = sessionState?.model ? sessionState.model.modelId : null;
 
   const showTransientStatus =
     connectionStatus === "connecting" ||
@@ -188,11 +190,18 @@ export function ChatPane({
         isDormant={isDormant}
         disabled={!activeSessionId}
         projectId={activeProjectId}
-        modelLabel={modelLabel}
+        sessionId={activeSessionId}
+        currentModel={sessionState?.model ?? null}
+        thinkingLevel={sessionState?.thinkingLevel}
+        availableThinkingLevels={sessionState?.availableThinkingLevels}
+        permissionMode={sessionState?.permissionMode ?? "default"}
         contextUsage={sessionState?.contextUsage}
         slashCommands={slashCommands}
         attachments={attachments}
         onRemoveAttachment={onRemoveAttachment}
+        onSelectModel={(provider, modelId) => selectModel(provider, modelId)}
+        onSelectThinkingLevel={(level) => setThinkingLevel(level)}
+        onSelectPermissionMode={(mode) => setPermissionMode(mode)}
         onSend={async (input) => {
           const ok = await sendPrompt(input);
           if (ok && input.attachments?.length) onAttachmentsSent(input.attachments);

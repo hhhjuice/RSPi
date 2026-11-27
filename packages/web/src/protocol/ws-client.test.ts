@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import type { WsServerMessage } from "@rspi/protocol";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { SessionWsClient, type WsConnectionStatus } from "./ws-client.js";
@@ -173,5 +174,44 @@ describe("SessionWsClient", () => {
     expect(FakeWebSocket.instances).toHaveLength(1);
     expect(statuses.at(-1)).toBe("closed");
     expect(received).toHaveLength(1);
+  });
+
+  test("多图消息超出 UTF-8 字节上限时发送失败，缩短后可在同一连接上重试", () => {
+    const received: WsServerMessage[] = [];
+    const client = new SessionWsClient({
+      sessionId: "s-4",
+      baseUrl: "ws://localhost:5173",
+      WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket,
+      getCursor: () => ({}),
+      onMessage: (msg) => received.push(msg),
+      onStatusChange: () => {},
+    });
+
+    const maxPayload = 16 * 1024 * 1024;
+    const data = "A".repeat(8 * 1024 * 1024 - 1024);
+    const image = { type: "image" as const, data, mimeType: "image/png" };
+    const images = [image, image];
+    const text = "比较🌏";
+    const bytes = Buffer.byteLength(JSON.stringify({ type: "prompt", text, images }));
+    const textAtLimit = text + "a".repeat(maxPayload - bytes);
+
+    client.connect();
+    const ws = FakeWebSocket.instances[0];
+    ws.emitOpen();
+    try {
+      expect(client.sendPrompt({ text: textAtLimit + "a", images })).toBe(false);
+      expect(ws.sent).toHaveLength(0);
+      expect(received).toContainEqual({
+        type: "command_error",
+        command: "prompt",
+        message: expect.any(String),
+      });
+
+      expect(client.sendPrompt({ text: textAtLimit, images })).toBe(true);
+      expect(ws.sent).toHaveLength(1);
+      expect(Buffer.byteLength(ws.sent[0])).toBe(maxPayload);
+    } finally {
+      client.close();
+    }
   });
 });

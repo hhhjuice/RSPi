@@ -9,16 +9,32 @@ import type { LiveSession } from "../sessions/live-session.js";
 const text = Type.String({ minLength: 1 });
 const rpcId = Type.Optional(text);
 const image = Type.Object({ type: Type.Literal("image"), data: text, mimeType: text });
+const thinkingLevel = Type.Union([
+  Type.Literal("off"),
+  Type.Literal("minimal"),
+  Type.Literal("low"),
+  Type.Literal("medium"),
+  Type.Literal("high"),
+  Type.Literal("xhigh"),
+  Type.Literal("max"),
+]);
+const permissionMode = Type.Union([Type.Literal("default"), Type.Literal("yolo")]);
 const uiId = { type: Type.Literal("extension_ui_response"), id: text };
 const closed = { additionalProperties: false } as const;
 const commands = Type.Union([
   Type.Object({
     type: Type.Literal("prompt"), text: Type.String(), images: Type.Optional(Type.Array(image)),
     attachments: Type.Optional(Type.Array(text)),
+    files: Type.Optional(Type.Array(text)),
     mode: Type.Optional(Type.Union([Type.Literal("steer"), Type.Literal("followUp")])),
   }, closed),
   Type.Object({ type: Type.Literal("abort"), id: rpcId }, closed),
-  Type.Object({ type: Type.Literal("set_model"), id: rpcId, provider: text, modelId: text }, closed),
+  Type.Object({
+    type: Type.Literal("set_model"), id: rpcId, provider: text, modelId: text,
+    thinkingLevel: Type.Optional(thinkingLevel),
+  }, closed),
+  Type.Object({ type: Type.Literal("set_thinking_level"), id: rpcId, level: thinkingLevel }, closed),
+  Type.Object({ type: Type.Literal("set_permission_mode"), mode: permissionMode }, closed),
   Type.Object({ type: Type.Literal("compact"), id: rpcId, customInstructions: Type.Optional(Type.String()) }, closed),
   Type.Object({ type: Type.Literal("ui_response"), response: Type.Union([
     Type.Object({ ...uiId, value: Type.String() }, closed),

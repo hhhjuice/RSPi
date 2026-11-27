@@ -1,11 +1,15 @@
 import type {
   GeoAsset,
+  PermissionMode,
   Plan,
   Project,
   SessionEntry,
   SessionListItem,
   SlashCommandItem,
+  ThinkingLevel,
 } from "@rspi/protocol";
+
+export type { PermissionMode, ThinkingLevel };
 
 export class ApiError extends Error {
   readonly status: number;
@@ -43,17 +47,108 @@ export interface McpStatusResponse {
   errorCount: number;
 }
 
+export interface McpServerConfigSummary {
+  name: string;
+  enabled: boolean;
+  scope: "global" | "project" | "extension";
+  editable: boolean;
+  transport: "http" | "stdio";
+  url?: string;
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  description?: string;
+  exposure?: string;
+  timeout?: number;
+  headerKeys: string[];
+  envKeys: string[];
+}
+
+export interface McpConfigResponse {
+  servers: McpServerConfigSummary[];
+  canWriteProject: boolean;
+}
+
+export interface McpServerWritePayload {
+  name?: string;
+  scope?: "global" | "project";
+  projectId?: string;
+  transport: "http" | "stdio";
+  enabled?: boolean;
+  description?: string;
+  exposure?: string;
+  timeout?: number;
+  url?: string;
+  headers?: Record<string, string | null>;
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  env?: Record<string, string | null>;
+}
+
+export interface CustomModelEntry {
+  id: string;
+  name?: string;
+  api?: string;
+  reasoning?: boolean;
+  input?: ("text" | "image")[];
+  contextWindow?: number;
+  maxTokens?: number;
+}
+
+export interface ModelListEntry {
+  provider: string;
+  id: string;
+  name: string;
+  contextWindow?: number;
+  maxTokens?: number;
+  input?: ("text" | "image")[];
+  reasoning?: boolean;
+  thinkingLevels?: ThinkingLevel[];
+}
+
+export interface AddedProviderSummary {
+  id: string;
+  name: string;
+  kind: "preset" | "custom";
+  api?: string;
+  baseUrl?: string;
+  hasApiKey: boolean;
+  apiKeyHint?: string;
+  authHeader?: boolean;
+  headerKeys: string[];
+  builtinModelCount: number;
+  customModels: CustomModelEntry[];
+  totalModelCount: number;
+}
+
+export interface PresetProviderSummary {
+  id: string;
+  name: string;
+  api?: string;
+  baseUrl?: string;
+  modelCount: number;
+  added: boolean;
+}
+
+export interface ProviderWritePayload {
+  id?: string;
+  kind?: "preset" | "custom";
+  name?: string;
+  api?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  authHeader?: boolean;
+  headers?: Record<string, string | null>;
+  models?: CustomModelEntry[];
+}
+
 export interface ModelSettingsResponse {
-  models: Array<{
-    provider: string;
-    id: string;
-    name: string;
-    contextWindow?: number;
-    maxTokens?: number;
-    input?: string[];
-    reasoning?: boolean;
-  }>;
+  models: ModelListEntry[];
+  providers?: AddedProviderSummary[];
+  presets?: PresetProviderSummary[];
   defaultModel: { provider: string; modelId: string } | null;
+  defaultThinkingLevel?: ThinkingLevel;
 }
 
 export interface TreeEntry {
@@ -180,10 +275,11 @@ export function createRestApi(fetchImpl: FetchLike = globalThis.fetch.bind(globa
     listDirectory(projectId: string, path: string): Promise<{ path: string; entries: TreeEntry[] }> {
       return request("GET", `/api/projects/${encodeURIComponent(projectId)}/tree${buildQuery({ path })}`);
     },
-    uploadFile(projectId: string, file: File): Promise<{ path: string }> {
+    uploadFile(projectId: string, file: File, options?: { autoRename?: boolean }): Promise<{ path: string }> {
       const body = new FormData();
       body.append("file", file);
-      return request("POST", `/api/projects/${encodeURIComponent(projectId)}/uploads`, body);
+      const query = options?.autoRename ? "?rename=true" : "";
+      return request("POST", `/api/projects/${encodeURIComponent(projectId)}/uploads${query}`, body);
     },
     deleteProjectFile(projectId: string, path: string): Promise<void> {
       const encoded = path.split("/").map(encodeURIComponent).join("/");
@@ -204,11 +300,55 @@ export function createRestApi(fetchImpl: FetchLike = globalThis.fetch.bind(globa
     setPermissions(permissions: Record<string, unknown>): Promise<Record<string, unknown>> {
       return request("PUT", "/api/settings/permissions", permissions);
     },
-    setDefaultModel(provider: string, modelId: string): Promise<{ provider: string; modelId: string }> {
-      return request("PUT", "/api/settings/models", { provider, modelId });
+    setDefaultModel(
+      provider: string,
+      modelId: string,
+      thinkingLevel?: ThinkingLevel,
+    ): Promise<{ provider: string; modelId: string; thinkingLevel?: ThinkingLevel }> {
+      return request(
+        "PUT",
+        "/api/settings/models",
+        thinkingLevel !== undefined ? { provider, modelId, thinkingLevel } : { provider, modelId },
+      );
+    },
+    setDefaultThinkingLevel(thinkingLevel: ThinkingLevel): Promise<{ thinkingLevel: ThinkingLevel }> {
+      return request("PUT", "/api/settings/models", { thinkingLevel });
+    },
+    createModelProvider(input: ProviderWritePayload): Promise<ModelSettingsResponse> {
+      return request("POST", "/api/settings/models/providers", input);
+    },
+    updateModelProvider(id: string, input: ProviderWritePayload): Promise<ModelSettingsResponse> {
+      return request("PUT", `/api/settings/models/providers/${encodeURIComponent(id)}`, input);
+    },
+    deleteModelProvider(id: string): Promise<ModelSettingsResponse> {
+      return request("DELETE", `/api/settings/models/providers/${encodeURIComponent(id)}`);
+    },
+    discoverProviderModels(input: {
+      baseUrl: string;
+      api?: string;
+      apiKey?: string;
+      providerId?: string;
+      headers?: Record<string, string | null>;
+    }): Promise<{ models: CustomModelEntry[] }> {
+      return request("POST", "/api/settings/models/providers/discover", input);
     },
     setMcpEnabled(name: string, enabled: boolean, projectId?: string): Promise<{ name: string; enabled: boolean }> {
       return request("PUT", "/api/settings/mcp", projectId ? { name, enabled, projectId } : { name, enabled });
+    },
+    getMcpConfig(projectId?: string): Promise<McpConfigResponse> {
+      return request("GET", `/api/settings/mcp/config${buildQuery({ projectId })}`);
+    },
+    createMcpServer(input: McpServerWritePayload): Promise<{ name: string; scope: "global" | "project" }> {
+      return request("POST", "/api/settings/mcp/servers", input);
+    },
+    updateMcpServer(
+      name: string,
+      input: Omit<McpServerWritePayload, "name" | "scope">,
+    ): Promise<{ name: string; scope: "global" | "project" }> {
+      return request("PUT", `/api/settings/mcp/servers/${encodeURIComponent(name)}`, input);
+    },
+    deleteMcpServer(name: string, projectId?: string): Promise<void> {
+      return request("DELETE", `/api/settings/mcp/servers/${encodeURIComponent(name)}${buildQuery({ projectId })}`);
     },
     getModelSettings(): Promise<ModelSettingsResponse> {
       return request("GET", "/api/settings/models");

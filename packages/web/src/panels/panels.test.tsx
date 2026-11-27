@@ -206,13 +206,22 @@ test("从 manifest 恢复 Markdown、相对图片与产物下载，忽略不安�
   expect(screen.queryByRole("link", { name: "无效" })).toBeNull();
 });
 
-test("记忆编辑遇到外部更新保留草稿，并保存到当前文件", async () => {
+test("记忆编辑遇到外部更新保留草稿，并保存到当前文件，且标签不显示路径小字标注", async () => {
   const user = userEvent.setup();
   vi.spyOn(restApi, "getModelSettings").mockResolvedValue({ models: [], defaultModel: null });
   const get = vi.spyOn(restApi, "getMemory").mockResolvedValue({ file: "project.md", content: "旧内容" });
   const put = vi.spyOn(restApi, "setMemory").mockResolvedValue({ file: "project.md", content: "草稿" });
   render(<SettingsPanel projectId="p1" />);
   await user.click(screen.getByRole("button", { name: "项目记忆" }));
+
+  // 三个记忆子选项仅展示简洁主题名，不展示相对路径小字
+  expect(screen.getByRole("tab", { name: "项目背景" })).toBeVisible();
+  expect(screen.getByRole("tab", { name: "数据集说明" })).toBeVisible();
+  expect(screen.getByRole("tab", { name: "分析经验" })).toBeVisible();
+  expect(screen.queryByText(".pi/rspi/memory/project.md")).not.toBeInTheDocument();
+  expect(screen.queryByText(".pi/rspi/memory/datasets.md")).not.toBeInTheDocument();
+  expect(screen.queryByText(".pi/rspi/memory/lessons.md")).not.toBeInTheDocument();
+
   const editor = await screen.findByDisplayValue("旧内容");
   fireEvent.change(editor, { target: { value: "草稿" } });
   get.mockResolvedValue({ file: "project.md", content: "外部更新" });
@@ -329,11 +338,40 @@ test("历史勘查与计划卡显示结构化详情，MCP 资源链接直出且�
   expect(screen.getByText(/"pixels": 64/)).toBeVisible();
 });
 
-test("设置按需读取，支持服务开关、可视化审批表单与高级 JSON 切换保存", async () => {
+test("设置按需读取，支持导航改名「模型」「MCP」、服务开关、可视化审批表单与高级 JSON 切换保存", async () => {
   const user = userEvent.setup();
   vi.spyOn(restApi, "getModelSettings").mockResolvedValue({
     models: [{ id: "demo", name: "demo", provider: "local" }],
+    providers: [
+      {
+        id: "local",
+        name: "本地服务",
+        kind: "custom",
+        baseUrl: "http://127.0.0.1:8000/v1",
+        hasApiKey: false,
+        headerKeys: [],
+        builtinModelCount: 0,
+        customModels: [{ id: "demo", name: "demo" }],
+        totalModelCount: 1,
+      },
+    ],
+    presets: [],
     defaultModel: null,
+  });
+  vi.spyOn(restApi, "getMcpConfig").mockResolvedValue({
+    canWriteProject: true,
+    servers: [
+      {
+        name: "worker",
+        enabled: false,
+        scope: "global",
+        editable: true,
+        transport: "http",
+        url: "http://127.0.0.1:8080/mcp",
+        headerKeys: [],
+        envKeys: [],
+      },
+    ],
   });
   const mcp = vi.spyOn(restApi, "getMcpSettings").mockResolvedValue({
     errorCount: 0,
@@ -348,10 +386,14 @@ test("设置按需读取，支持服务开关、可视化审批表单与高级 J
   const rules = vi.spyOn(restApi, "setPermissions").mockResolvedValue({ rules: [] });
 
   render(<SettingsPanel projectId="p1" />);
+  expect(screen.getByRole("button", { name: "模型" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "MCP" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "默认模型" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "扩展服务" })).not.toBeInTheDocument();
   expect(mcp).not.toHaveBeenCalled();
 
-  // 切到扩展服务并用 Switch 启用
-  await user.click(screen.getByRole("button", { name: "扩展服务" }));
+  // 切到 MCP 并用 Switch 启用
+  await user.click(screen.getByRole("button", { name: "MCP" }));
   expect(await screen.findByText("已停用")).toBeVisible();
   await user.click(await screen.findByRole("switch", { name: "启用 worker" }));
   expect(mcp).toHaveBeenCalledWith("p1");
@@ -365,6 +407,115 @@ test("设置按需读取，支持服务开关、可视化审批表单与高级 J
   fireEvent.change(editor, { target: { value: '{"rules":[],"bashAllowlist":["ls"],"uploadConfirmBytes":100}' } });
   await user.click(screen.getByRole("button", { name: "保存" }));
   expect(rules).toHaveBeenCalledWith({ rules: [], bashAllowlist: ["ls"], uploadConfirmBytes: 100 });
+});
+
+test("模型设置支持添加自定义提供商（含自动获取模型列表）与删除提供商，MCP 设置支持新建和删除连接", async () => {
+  const user = userEvent.setup();
+  vi.spyOn(restApi, "getModelSettings").mockResolvedValue({
+    models: [],
+    providers: [
+      {
+        id: "old",
+        name: "旧提供商",
+        kind: "custom",
+        baseUrl: "http://127.0.0.1:9000/v1",
+        hasApiKey: true,
+        headerKeys: [],
+        builtinModelCount: 0,
+        customModels: [{ id: "m1" }],
+        totalModelCount: 1,
+      },
+    ],
+    presets: [],
+    defaultModel: null,
+  });
+  const discover = vi.spyOn(restApi, "discoverProviderModels").mockResolvedValue({
+    models: [{ id: "qwen3-32b", reasoning: true, input: ["text", "image"] }],
+  });
+  const createProvider = vi.spyOn(restApi, "createModelProvider").mockResolvedValue({
+    models: [{ provider: "vllm", id: "qwen3-32b", name: "qwen3-32b", reasoning: true }],
+    providers: [],
+    presets: [],
+    defaultModel: null,
+  });
+  const deleteProvider = vi.spyOn(restApi, "deleteModelProvider").mockResolvedValue({
+    models: [],
+    providers: [],
+    presets: [],
+    defaultModel: null,
+  });
+
+  render(<SettingsPanel projectId="p1" />);
+  await screen.findByText("旧提供商");
+
+  // 添加自定义提供商并拉取模型列表
+  await user.click(screen.getByRole("button", { name: "添加提供商" }));
+  const dialog = screen.getByRole("dialog");
+  await user.type(within(dialog).getByLabelText("提供商标识"), "vllm");
+  await user.type(within(dialog).getByLabelText("接口地址"), "http://127.0.0.1:8000/v1");
+  await user.click(within(dialog).getByRole("button", { name: "获取模型列表" }));
+  expect(discover).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: "http://127.0.0.1:8000/v1" }));
+  await user.click(await within(dialog).findByRole("button", { name: /导入所选/ }));
+  await user.click(within(dialog).getByRole("button", { name: "确认添加" }));
+  expect(createProvider).toHaveBeenCalledWith(
+    expect.objectContaining({
+      id: "vllm",
+      baseUrl: "http://127.0.0.1:8000/v1",
+      models: [expect.objectContaining({ id: "qwen3-32b", reasoning: true })],
+    }),
+  );
+
+  // 删除旧提供商（带确认）
+  await user.click(screen.getByRole("button", { name: "删除提供商 旧提供商" }));
+  const confirm = screen.getByRole("dialog");
+  await user.click(within(confirm).getByRole("button", { name: "确认删除" }));
+  expect(deleteProvider).toHaveBeenCalledWith("old");
+
+  // 切换到 MCP 页测试新建与删除连接
+  vi.spyOn(restApi, "getMcpConfig").mockResolvedValue({
+    canWriteProject: true,
+    servers: [
+      {
+        name: "ers",
+        enabled: true,
+        scope: "global",
+        editable: true,
+        transport: "http",
+        url: "http://127.0.0.1:65530/mcp",
+        headerKeys: [],
+        envKeys: [],
+      },
+    ],
+  });
+  vi.spyOn(restApi, "getMcpSettings").mockResolvedValue({
+    errorCount: 0,
+    servers: [{ name: "ers", enabled: true, state: "connected", tools: ["flood"] }],
+  });
+  const createMcp = vi.spyOn(restApi, "createMcpServer").mockResolvedValue({ name: "docs", scope: "project" });
+  const deleteMcp = vi.spyOn(restApi, "deleteMcpServer").mockResolvedValue(undefined);
+
+  await user.click(screen.getByRole("button", { name: "MCP" }));
+  await screen.findByText("ers");
+  await user.click(screen.getByRole("button", { name: "添加 MCP" }));
+  const mcpDialog = screen.getByRole("dialog");
+  await user.type(within(mcpDialog).getByLabelText("MCP 服务名称"), "docs");
+  await user.click(within(mcpDialog).getByRole("button", { name: "仅当前项目" }));
+  await user.type(within(mcpDialog).getByLabelText("MCP 服务地址"), "http://127.0.0.1:7000/mcp");
+  await user.click(within(mcpDialog).getByRole("button", { name: "确认添加" }));
+  expect(createMcp).toHaveBeenCalledWith(
+    expect.objectContaining({
+      name: "docs",
+      scope: "project",
+      projectId: "p1",
+      transport: "http",
+      url: "http://127.0.0.1:7000/mcp",
+    }),
+  );
+
+  await user.click(screen.getByRole("button", { name: "删除 MCP ers" }));
+  const delDialog = screen.getByRole("dialog");
+  await user.click(within(delDialog).getByRole("button", { name: "确认删除" }));
+  expect(deleteMcp).toHaveBeenCalledWith("ers", "p1");
 });
 
 test("审批视图往返保留原始 JSON 草稿，可视化视图使用草稿值保存", async () => {
@@ -433,8 +584,9 @@ test("无活动会话时授予信任会刷新已打开的 MCP 面板", async () 
     return project;
   });
   vi.spyOn(restApi, "listProjects").mockResolvedValue([project]);
+  vi.spyOn(restApi, "getMcpConfig").mockResolvedValue({ canWriteProject: false, servers: [] });
   render(<SettingsPanel projectId="p1" />);
-  await user.click(screen.getByRole("button", { name: "扩展服务" }));
+  await user.click(screen.getByRole("button", { name: "MCP" }));
   expect(await screen.findByText("global-worker")).toBeVisible();
   await act(async () => {
     expect(await useSessionStore.getState().trustProject("p1", true)).toBe(true);

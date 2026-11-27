@@ -1,4 +1,4 @@
-import type { SessionEntry, SessionState, WsServerMessage } from "@rspi/protocol";
+import type { PermissionMode, SessionEntry, SessionState, WsServerMessage } from "@rspi/protocol";
 import { useAssetStore } from "@/stores/asset-store";
 import { useChatStore } from "@/stores/chat-store";
 import { usePlanStore } from "@/stores/plan-store";
@@ -10,11 +10,23 @@ export interface SessionRouterCallbacks {
   onCursor?: (cursor: { lastSeq?: number; lastEntryId?: string }) => void;
   onSessionState?: (sessionId: string, state: SessionState) => void;
   onSessionRenamed?: (sessionId: string, name: string | undefined) => void;
+  onPermissionMode?: (sessionId: string, mode: PermissionMode) => void;
   onCommandError?: (message: string) => void;
   onRefreshSessions?: () => void;
   onProjectTrustChange?: () => void;
   onCustomMessageEnd?: () => void;
   onLedgerReplay?: (taskId?: string) => void;
+}
+
+export function extractPermissionMode(entries: readonly SessionEntry[]): PermissionMode | undefined {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry.type === "custom" && entry.customType === "rspi-permission") {
+      const data = entry.data as { mode?: unknown } | undefined;
+      if (data?.mode === "yolo" || data?.mode === "default") return data.mode;
+    }
+  }
+  return undefined;
 }
 
 function invalidateWorkspace(customType: string, value: unknown): void {
@@ -90,6 +102,8 @@ export function dispatchServerMessage(
       if (frame.entries.length > 0) {
         useChatStore.getState().mergeHistory(frame.entries, frame.leafId);
         replayCustomEntries(frame.entries, "history", callbacks.onLedgerReplay);
+        const mode = extractPermissionMode(frame.entries);
+        if (mode) callbacks.onPermissionMode?.(sessionId, mode);
       }
       return;
     }
@@ -106,6 +120,8 @@ export function dispatchServerMessage(
 
       if (payload.type === "entry_appended") {
         replayCustomEntries([payload.entry], frame.replayed ? "history" : "live", callbacks.onLedgerReplay);
+        const mode = extractPermissionMode([payload.entry]);
+        if (mode) callbacks.onPermissionMode?.(sessionId, mode);
       } else if (payload.type === "tool_execution_end" && !payload.isError && ["write", "edit"].includes(payload.toolName)) {
         const path = useChatStore.getState().toolCalls[payload.toolCallId]?.args.path;
         if (typeof path === "string") useWorkspaceStore.getState().invalidate([path]);

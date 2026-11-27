@@ -5,10 +5,13 @@ import type {
   RpcCommand,
   RpcExtensionUIRequest,
   RpcExtensionUIResponse,
+  RpcSessionState,
   SessionEntry,
   SessionStats,
 } from "@earendil-works/pi-coding-agent";
 import type { GeoAsset, Plan, SessionSummary, SlashCommandItem } from "./domain.js";
+
+export const MAX_WS_CLIENT_MESSAGE_BYTES = 16 * 1024 * 1024;
 
 export type { GeoAsset, Plan, PlanStep, Project, RemoteRef, SessionSummary, SlashCommandItem } from "./domain.js";
 export type {
@@ -19,6 +22,9 @@ export type {
   SessionStats,
 };
 
+export type ThinkingLevel = RpcSessionState["thinkingLevel"];
+export type PermissionMode = "default" | "yolo";
+
 export interface RspiEntryData {
   "rspi-plan": Plan;
   "rspi-asset": GeoAsset;
@@ -27,6 +33,7 @@ export interface RspiEntryData {
   "rspi-files": { paths: string[] };
   "rspi-memory": { path: string; scope?: "project" | "global" };
   "rspi-settings": { section: "models" | "permissions" | "mcp" | "project-trust" };
+  "rspi-permission": { mode: PermissionMode };
 }
 
 /** 已知 RSPi 条目，保留 Pi 的 id、parentId 和 timestamp 用于重放。 */
@@ -41,6 +48,9 @@ export interface SessionState {
   status: "running" | "idle" | "reclaimed";
   pendingUiCount?: number;
   model?: { provider: string; modelId: string };
+  thinkingLevel?: ThinkingLevel;
+  availableThinkingLevels?: ThinkingLevel[];
+  permissionMode?: PermissionMode;
   contextUsage?: ContextUsage;
   usage?: Pick<SessionStats, "tokens" | "cost">;
 }
@@ -76,7 +86,10 @@ export type WsClientMessage =
       text: string;
       images?: RpcPrompt["images"];
       attachments?: string[];
+      files?: string[];
       mode?: RpcPrompt["streamingBehavior"];
     }
-  | Extract<RpcCommand, { type: "abort" | "set_model" | "compact" }>
+  | Extract<RpcCommand, { type: "abort" | "set_thinking_level" | "compact" }>
+  | (Extract<RpcCommand, { type: "set_model" }> & { thinkingLevel?: ThinkingLevel })
+  | { type: "set_permission_mode"; mode: PermissionMode }
   | { type: "ui_response"; response: RpcExtensionUIResponse };

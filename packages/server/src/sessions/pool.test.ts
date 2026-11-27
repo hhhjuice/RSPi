@@ -11,7 +11,11 @@ const cliPath = fileURLToPath(new URL("./__fixtures__/rpc.mjs", import.meta.url)
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); });
 
-async function setup(options: { idleTtlMs?: number; bufferSize?: number } = {}) {
+async function setup(options: {
+  idleTtlMs?: number;
+  bufferSize?: number;
+  generateTitle?: import("./auto-title.js").SessionTitleGenerator;
+} = {}) {
   const rootPath = await realpath(await mkdtemp(join(tmpdir(), "rspi-session-")));
   const target = { rootPath, sessionFile: join(rootPath, "session.jsonl"), id: "s" };
   const pool = new SessionPool({ cliPath, agentDir: rootPath, maxSessions: 1, ...options });
@@ -467,4 +471,127 @@ it("tracks pendingUiCount in session_state across enqueue, resolve, timeout and 
   await pool.close(target.id);
   expect(s.state).toMatchObject({ status: "reclaimed", pendingUiCount: 0 });
   expect(states.at(-1)).toMatchObject({ status: "reclaimed", pendingUiCount: 0 });
+});
+
+it("forwards thinking level, permission mode, file-only prompts and idle reclaim", async () => {
+  const { pool, target } = await setup();
+  const s = await pool.open(target);
+  expect(s.state.permissionMode).toBe("default");
+
+  await s.dispatch({ type: "set_thinking_level", level: "high" });
+  await expect.poll(() => s.state).toMatchObject({
+    thinkingLevel: "high",
+    availableThinkingLevels: ["off", "low", "medium", "high"],
+  });
+
+  await s.dispatch({ type: "set_permission_mode", mode: "yolo" });
+  expect(s.state.permissionMode).toBe("yolo");
+
+  await s.dispatch({ type: "prompt", text: "", files: ["inputs/scene.tif"] });
+  const { entries } = await s.getEntries();
+  expect(entries.at(-1)).toMatchObject({
+    data: { message: expect.stringContaining('"inputs/scene.tif"') },
+  });
+
+  pool.reclaimIdleSessions();
+  await expect.poll(() => s.state.status).toBe("reclaimed");
+});
+
+it("applies the requested thinking level after switching models", async () => {
+  const { pool, target } = await setup();
+  const session = await pool.open(target);
+  await session.dispatch({ type: "set_model", provider: "p", modelId: "new-model", thinkingLevel: "high" });
+  await expect.poll(() => session.state).toMatchObject({
+    model: { provider: "p", modelId: "new-model" },
+    thinkingLevel: "high",
+  });
+});
+
+it("auto-renames an unnamed new session once on the first real user message", async () => {
+  const generateTitle = vi.fn(async (req: import("./auto-title.js").AutoTitleRequest) => {
+    expect(req.userText).toContain("鄱阳湖");
+    return "「鄱阳湖洪水提取。」";
+  });
+  const { pool, target } = await setup({ generateTitle });
+  const s = await pool.open(target);
+  const renamed: Array<string | undefined> = [];
+  await s.subscribe(undefined, (frame) => {
+    if (frame.type === "event" && frame.payload.type === "session_info_changed") {
+      renamed.push(frame.payload.name);
+    }
+  });
+
+  // 内部 handled 指令（如 /yolo）不应触发或消耗首条消息自动重命名机会
+  await s.dispatch({ type: "set_permission_mode", mode: "yolo" });
+  expect(generateTitle).not.toHaveBeenCalled();
+
+  // 首条真实用户消息触发一次模型生成标题，并广播 session_info_changed
+  await s.dispatch({ type: "prompt", text: "帮我分析鄱阳湖 2024 年洪水范围", files: ["inputs/poyang.tif"] });
+  await expect.poll(() => renamed).toEqual(["鄱阳湖洪水提取"]);
+  expect(generateTitle).toHaveBeenCalledTimes(1);
+
+  // 第二条消息不再重复调用自动重命名
+  await s.dispatch({ type: "prompt", text: "再统计一下受灾农田面积" });
+  await delay(60);
+  expect(generateTitle).toHaveBeenCalledTimes(1);
+});
+
+it("skips auto-rename for already named or non-empty sessions and respects concurrent manual rename", async () => {
+  const generateTitle = vi.fn(async () => "自动标题");
+  const { pool, target } = await setup({ generateTitle });
+  await writeFile(
+    target.sessionFile,
+    [
+      JSON.stringify({ type: "session", version: 3, id: "s", timestamp: "2026-01-01T00:00:00Z", cwd: target.rootPath }),
+      JSON.stringify({ type: "session_info", id: "n1", parentId: null, timestamp: "2026-01-01T00:00:01Z", name: "手动标题" }),
+    ].join("\n") + "\n",
+  );
+  const namedSession = await pool.open(target);
+  await namedSession.dispatch({ type: "prompt", text: "首条消息" });
+  await delay(60);
+  expect(generateTitle).not.toHaveBeenCalled();
+  await pool.close(target.id);
+
+  // 若已有历史用户消息，也不再自动重命名
+  await writeFile(
+    target.sessionFile,
+    [
+      JSON.stringify({ type: "session", version: 3, id: "s", timestamp: "2026-01-01T00:00:00Z", cwd: target.rootPath }),
+      JSON.stringify({ type: "message", id: "m1", parentId: null, timestamp: "2026-01-01T00:00:01Z", message: { role: "user", content: "旧消息" } }),
+    ].join("\n") + "\n",
+  );
+  const nonEmpty = await pool.open(target);
+  await nonEmpty.dispatch({ type: "prompt", text: "后续消息" });
+  await delay(60);
+  expect(generateTitle).not.toHaveBeenCalled();
+  await pool.close(target.id);
+
+  // 自动生成进行中若用户手动改名，则中止自动重命名，不覆盖用户名称
+  let finishTitle!: (value: string | null) => void;
+  let aborted = false;
+  const slowGenerate = vi.fn(
+    (req: import("./auto-title.js").AutoTitleRequest) =>
+      new Promise<string | null>((resolve) => {
+        req.signal?.addEventListener("abort", () => {
+          aborted = true;
+          resolve(null);
+        });
+        finishTitle = resolve;
+      }),
+  );
+  const { pool: pool2, target: target2 } = await setup({ generateTitle: slowGenerate });
+  const fresh = await pool2.open(target2);
+  const renamed: Array<string | undefined> = [];
+  await fresh.subscribe(undefined, (frame) => {
+    if (frame.type === "event" && frame.payload.type === "session_info_changed") {
+      renamed.push(frame.payload.name);
+    }
+  });
+  await fresh.dispatch({ type: "prompt", text: "帮我做变化检测" });
+  await expect.poll(() => slowGenerate).toHaveBeenCalledTimes(1);
+  await fresh.setSessionName("我的自定义名称");
+  finishTitle("迟到的自动标题");
+  await delay(60);
+  expect(aborted).toBe(true);
+  expect(renamed).toEqual(["我的自定义名称"]);
 });

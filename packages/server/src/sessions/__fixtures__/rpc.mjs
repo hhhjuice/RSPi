@@ -15,6 +15,8 @@ let starting = name.endsWith("dialog.jsonl");
 let lateHistory;
 let finishCompaction;
 const waiting = [];
+let model = { provider: "p", id: "m" };
+let thinkingLevel;
 if (starting) emit({ type: "extension_ui_request", id: "startup", method: "confirm", title: "Start?", message: "Start session?" });
 if (badSession) setTimeout(() => process.exit(1), 160);
 for await (const line of createInterface({ input: process.stdin })) {
@@ -34,7 +36,19 @@ for await (const line of createInterface({ input: process.stdin })) {
       emit({ type: "response", command: previous.type, id: previous.id, success: true, data });
     }
   }
-  if (cmd.type === "get_state") reply({ model: { provider: "p", id: "m" }, isStreaming: false, isCompacting: false });
+  if (cmd.type === "get_state") reply({ model, ...(thinkingLevel ? { thinkingLevel } : {}), isStreaming: false, isCompacting: false });
+  if (cmd.type === "set_model") {
+    model = { provider: cmd.provider, id: cmd.modelId };
+    thinkingLevel = "off";
+    reply(model);
+  }
+  if (cmd.type === "set_thinking_level") {
+    thinkingLevel = cmd.level;
+    reply();
+  }
+  if (cmd.type === "get_available_thinking_levels") {
+    reply({ levels: ["off", "low", "medium", "high"] });
+  }
   if (cmd.type === "get_session_stats") reply(stats);
   if (cmd.type === "set_session_name") {
     emit({ type: "session_info_changed", name: cmd.name });
@@ -81,6 +95,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       for (const [id, extra] of [["short", { timeout: 40 }], ["long", {}]]) {
         emit({ type: "extension_ui_request", id, method: "input", title: id, ...extra });
       }
+      reply({ disposition: "handled" });
+    } else if (cmd.message === "/yolo yolo" || cmd.message === "/yolo default") {
+      const mode = cmd.message.endsWith("yolo") ? "yolo" : "default";
+      const entry = { type: "custom", customType: "rspi-permission", data: { mode }, id: String(entries.length + 1), parentId: entries.at(-1)?.id ?? null, timestamp: new Date().toISOString() };
+      entries.push(entry);
+      emit({ type: "entry_appended", entry });
       reply({ disposition: "handled" });
     } else if (cmd.message === "dialogs") {
       for (const [method, extra] of [["select", { options: ["A"] }], ["confirm", { message: "ok?" }], ["input", {}], ["editor", {}], ["notify", { message: "hello" }]]) {

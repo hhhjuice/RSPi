@@ -1,14 +1,16 @@
-import type { ContextUsage, SlashCommandItem } from "@rspi/protocol";
+import type { ContextUsage, PermissionMode, SlashCommandItem, ThinkingLevel } from "@rspi/protocol";
 import {
   ArrowUp,
-  Cpu,
+  File as FileIcon,
+  FileImage,
   ListPlus,
-  Slash,
+  Loader2,
+  Plus,
   Square,
   X,
   Zap,
 } from "lucide-react";
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -18,6 +20,8 @@ import { useLayoutStore } from "@/stores/layout-store";
 import type { SendPromptInput } from "@/stores/session-store";
 import { useUiRequestStore } from "@/stores/ui-request-store";
 import { useWorkspaceStore } from "@/stores/workspace-store";
+import { ModelPickerPopover } from "./model-picker-popover";
+import { PermissionModeButton } from "./permission-mode-button";
 import { SlashCommandMenu } from "./slash-command-menu";
 import {
   extractSlashQuery,
@@ -27,16 +31,60 @@ import {
   type ResolvedSlashCommand,
 } from "./slash-commands";
 
+const VISION_IMAGE_MIME = /^image\/(png|jpeg|webp|gif)$/i;
+const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
+
+interface UploadedComposerFile {
+  id: string;
+  path: string;
+  name: string;
+  image?: { type: "image"; data: string; mimeType: string };
+}
+
+function readImageBase64(file: File): Promise<{ type: "image"; data: string; mimeType: string } | undefined> {
+  if (!VISION_IMAGE_MIME.test(file.type) || file.size > MAX_INLINE_IMAGE_BYTES) {
+    return Promise.resolve(undefined);
+  }
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== "string") {
+        resolve(undefined);
+        return;
+      }
+      const comma = reader.result.indexOf(",");
+      if (comma < 0) {
+        resolve(undefined);
+        return;
+      }
+      resolve({
+        type: "image",
+        data: reader.result.slice(comma + 1),
+        mimeType: file.type,
+      });
+    };
+    reader.onerror = () => resolve(undefined);
+    reader.readAsDataURL(file);
+  });
+}
+
 export interface ComposerProps {
   isRunning: boolean;
   isDormant?: boolean;
   disabled: boolean;
   projectId?: string | null;
-  modelLabel?: string | null;
+  sessionId?: string | null;
+  currentModel?: { provider: string; modelId: string } | null;
+  thinkingLevel?: ThinkingLevel;
+  availableThinkingLevels?: readonly ThinkingLevel[];
+  permissionMode?: PermissionMode;
   contextUsage?: ContextUsage;
   slashCommands?: readonly SlashCommandItem[];
   attachments?: string[];
   onRemoveAttachment?: (assetId: string) => void;
+  onSelectModel?: (provider: string, modelId: string) => Promise<boolean> | boolean;
+  onSelectThinkingLevel?: (level: ThinkingLevel) => Promise<boolean> | boolean;
+  onSelectPermissionMode?: (mode: PermissionMode) => Promise<boolean> | boolean;
   onSend: (input: SendPromptInput) => Promise<boolean> | boolean;
   onCompact?: (customInstructions?: string) => Promise<boolean> | boolean;
   onAbort: () => void;
@@ -66,15 +114,24 @@ function ContextRing({ percent }: { percent: number }) {
   );
 }
 
+let uploadedSeq = 1;
+
 export function Composer({
   isRunning,
   disabled,
   projectId,
-  modelLabel,
+  sessionId,
+  currentModel,
+  thinkingLevel,
+  availableThinkingLevels,
+  permissionMode = "default",
   contextUsage,
   slashCommands = [],
   attachments = [],
   onRemoveAttachment,
+  onSelectModel,
+  onSelectThinkingLevel,
+  onSelectPermissionMode,
   onSend,
   onCompact,
   onAbort,
@@ -83,9 +140,14 @@ export function Composer({
   const { text } = draft;
   const [sending, setSending] = useState(false);
   const [menuDismissed, setMenuDismissed] = useState(false);
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [draggingFile, setDraggingFile] = useState(false);
+  const [uploadingCount, setUploadingCount] = useState(0);
+  const [uploadedFiles, setUploadedFiles] = useState<UploadedComposerFile[]>([]);
+  const [modelSupportsVision, setModelSupportsVision] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const queue = useChatStore((s) => s.queue);
   const editorPrefill = useUiRequestStore((s) => s.editorPrefill);
@@ -95,9 +157,15 @@ export function Composer({
   const openSettings = useLayoutStore((s) => s.openSettings);
 
   useEffect(() => {
+    setUploadedFiles([]);
+    setPlusMenuOpen(false);
+  }, [projectId, sessionId]);
+
+  useEffect(() => {
     if (!editorPrefill) return;
     setDraft({ text: editorPrefill.text });
     setMenuDismissed(true);
+    setPlusMenuOpen(false);
     consumeEditorPrefill();
   }, [editorPrefill, consumeEditorPrefill]);
 
@@ -122,26 +190,44 @@ export function Composer({
 
   const allCommands = useMemo(() => mergeSlashCommands(slashCommands), [slashCommands]);
   const slashQuery = extractSlashQuery(text);
-  const menuOpen = !disabled && slashQuery !== null && !menuDismissed;
+  const slashMenuOpen = !disabled && slashQuery !== null && !menuDismissed;
+  const menuOpen = !disabled && (plusMenuOpen || slashMenuOpen);
   const filteredCommands = useMemo(
-    () => (slashQuery !== null ? filterSlashCommands(allCommands, slashQuery) : []),
-    [allCommands, slashQuery],
+    () => (slashMenuOpen && slashQuery !== null ? filterSlashCommands(allCommands, slashQuery) : allCommands),
+    [allCommands, slashMenuOpen, slashQuery],
   );
 
   useEffect(() => {
     setActiveIndex(0);
-  }, [slashQuery]);
+  }, [slashQuery, plusMenuOpen]);
 
   const aboveWidgets = Object.entries(widgets).filter(
     ([, widget]) => widget.placement !== "belowEditor",
   );
   const extraStatuses = Object.entries(statuses);
 
-  const executePayload = async (submittedDraft: { text: string }, mode?: "steer" | "followUp") => {
-    const trimmed = submittedDraft.text.trim();
-    if (!trimmed || disabled || sending) return;
+  const handleResolvedCapabilities = useCallback((supportsVision: boolean) => {
+    setModelSupportsVision(supportsVision);
+  }, []);
 
-    const compact = parseCompactCommand(trimmed);
+  const executePayload = async (
+    submittedDraft: { text: string },
+    mode?: "steer" | "followUp",
+    submittedFiles: readonly UploadedComposerFile[] = uploadedFiles,
+  ) => {
+    const trimmed = submittedDraft.text.trim();
+    const hasFiles = submittedFiles.length > 0;
+    const hasAttachments = attachments.length > 0;
+    if ((!trimmed && !hasFiles && !hasAttachments) || disabled || sending) return;
+
+    const compact = trimmed ? parseCompactCommand(trimmed) : { matched: false as const };
+    const payloadFiles = submittedFiles.map((item) => item.path);
+    const payloadImages = modelSupportsVision
+      ? submittedFiles
+          .map((item) => item.image)
+          .filter((img): img is NonNullable<UploadedComposerFile["image"]> => Boolean(img))
+      : [];
+
     setSending(true);
     try {
       const ok = compact.matched && onCompact
@@ -149,25 +235,32 @@ export function Composer({
         : await onSend({
             text: trimmed,
             attachments: [...attachments],
+            ...(payloadFiles.length > 0 ? { files: payloadFiles } : {}),
+            ...(payloadImages.length > 0 ? { images: payloadImages } : {}),
             ...(mode ? { mode } : {}),
           });
       if (ok) {
         setDraft((current) => (current === submittedDraft ? { text: "" } : current));
+        if (submittedFiles.length > 0) {
+          const sentIds = new Set(submittedFiles.map((f) => f.id));
+          setUploadedFiles((current) => current.filter((f) => !sentIds.has(f.id)));
+        }
       }
     } finally {
       setSending(false);
     }
   };
 
-  const submit = (mode?: "steer" | "followUp") => executePayload(draft, mode);
+  const submit = (mode?: "steer" | "followUp") => executePayload(draft, mode, uploadedFiles);
 
   const selectCommand = (command: ResolvedSlashCommand, forcePrefill = false) => {
+    setPlusMenuOpen(false);
     if (!forcePrefill && command.mode === "execute") {
       if (sending) return;
       const commandDraft = { text: `/${command.name}` };
       setDraft(commandDraft);
       setMenuDismissed(true);
-      void executePayload(commandDraft, isRunning ? "followUp" : undefined);
+      void executePayload(commandDraft, isRunning ? "followUp" : undefined, []);
       return;
     }
     setDraft({ text: `/${command.name} ` });
@@ -207,6 +300,7 @@ export function Composer({
       if (event.key === "Escape") {
         event.preventDefault();
         setMenuDismissed(true);
+        setPlusMenuOpen(false);
         return;
       }
     }
@@ -214,6 +308,7 @@ export function Composer({
     if (event.key === "Escape" && menuOpen) {
       event.preventDefault();
       setMenuDismissed(true);
+      setPlusMenuOpen(false);
       return;
     }
 
@@ -223,22 +318,34 @@ export function Composer({
     }
   };
 
-  const handleFileDrop = async (files: File[]) => {
+  const handleUploadFiles = async (files: File[]) => {
     if (!projectId || files.length === 0) return;
+    setUploadingCount((n) => n + files.length);
     for (const file of files) {
       try {
-        const { path } = await restApi.uploadFile(projectId, file);
+        const [{ path }, image] = await Promise.all([
+          restApi.uploadFile(projectId, file, { autoRename: true }),
+          readImageBase64(file),
+        ]);
+        const name = path.split("/").at(-1) || file.name;
         useWorkspaceStore.getState().invalidate([path]);
-        useWorkspaceStore.getState().insertFile(path);
-        useUiRequestStore.getState().pushNotification(`已上传并引用 ${file.name}`, "info");
+        setUploadedFiles((prev) => [...prev, { id: `up-${uploadedSeq++}`, path, name, image }]);
+        useUiRequestStore.getState().pushNotification(`已添加文件 ${name}`, "info");
       } catch (err) {
         const message = err instanceof Error ? err.message : "文件上传失败";
         useUiRequestStore.getState().pushNotification(`${file.name}：${message}`, "error");
+      } finally {
+        setUploadingCount((n) => Math.max(0, n - 1));
       }
     }
+    textareaRef.current?.focus();
   };
 
-  const canSubmit = Boolean(text.trim()) && !disabled && !sending;
+  const canSubmit =
+    (Boolean(text.trim()) || uploadedFiles.length > 0 || attachments.length > 0) &&
+    !disabled &&
+    !sending &&
+    uploadingCount === 0;
   const ctxPercent = contextUsage?.percent ?? null;
 
   return (
@@ -272,15 +379,35 @@ export function Composer({
           </div>
         )}
 
-        {/* Upward floating Slash Command Popover */}
+        {/* Upward floating Unified Plus / Slash Command Popover */}
         {menuOpen && (
           <SlashCommandMenu
             commands={filteredCommands}
             activeIndex={activeIndex}
             onHighlight={setActiveIndex}
             onSelect={(cmd) => selectCommand(cmd, false)}
+            showUploadAction={plusMenuOpen}
+            uploadDisabled={!projectId || uploadingCount > 0}
+            onUploadClick={() => {
+              setPlusMenuOpen(false);
+              fileInputRef.current?.click();
+            }}
+            onClose={() => setPlusMenuOpen(false)}
           />
         )}
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          hidden
+          aria-label="上传文件到对话"
+          onChange={(e) => {
+            const selected = Array.from(e.target.files ?? []);
+            e.target.value = "";
+            if (selected.length > 0) void handleUploadFiles(selected);
+          }}
+        />
 
         {/* Unified Floating Apple Composer Card */}
         <div
@@ -295,7 +422,7 @@ export function Composer({
             e.preventDefault();
             setDraggingFile(false);
             const dropped = Array.from(e.dataTransfer.files);
-            if (dropped.length > 0) void handleFileDrop(dropped);
+            if (dropped.length > 0) void handleUploadFiles(dropped);
           }}
           className={cn(
             "rounded-2xl border bg-surface transition-all duration-150 shadow-float",
@@ -305,7 +432,7 @@ export function Composer({
             disabled && "opacity-65",
           )}
         >
-          {attachments.length > 0 && (
+          {(attachments.length > 0 || uploadedFiles.length > 0 || uploadingCount > 0) && (
             <div className="flex flex-wrap items-center gap-1.5 px-3.5 pt-3">
               {attachments.map((assetId) => (
                 <Badge key={assetId} variant="default" className="gap-1 pl-2.5 pr-1 font-mono text-[11.5px]">
@@ -322,6 +449,39 @@ export function Composer({
                   )}
                 </Badge>
               ))}
+
+              {uploadedFiles.map((item) => (
+                <Badge
+                  key={item.id}
+                  variant="secondary"
+                  className="max-w-[220px] gap-1.5 pl-2 pr-1 text-[11.5px]"
+                  title={item.path}
+                >
+                  {item.image ? (
+                    <FileImage className="h-3 w-3 shrink-0 text-primary" />
+                  ) : (
+                    <FileIcon className="h-3 w-3 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="truncate">{item.name}</span>
+                  <button
+                    type="button"
+                    aria-label={`移除文件 ${item.name}`}
+                    onClick={() =>
+                      setUploadedFiles((prev) => prev.filter((file) => file.id !== item.id))
+                    }
+                    className="rounded-full p-0.5 hover:bg-black/[0.08] cursor-pointer"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                </Badge>
+              ))}
+
+              {uploadingCount > 0 && (
+                <Badge variant="outline" className="gap-1.5 text-[11px] text-muted-foreground">
+                  <Loader2 className="h-3 w-3 animate-spin text-primary" />
+                  正在上传 {uploadingCount} 个文件…
+                </Badge>
+              )}
             </div>
           )}
 
@@ -331,6 +491,9 @@ export function Composer({
             onChange={(e) => {
               setDraft({ text: e.target.value });
               setMenuDismissed(false);
+              if (plusMenuOpen && e.target.value.startsWith("/")) {
+                setPlusMenuOpen(false);
+              }
             }}
             onKeyDown={handleKeyDown}
             disabled={disabled}
@@ -346,41 +509,41 @@ export function Composer({
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2.5 pt-1">
-            {/* Left subtle meta & slash trigger */}
+            {/* Left subtle meta, plus trigger & model picker */}
             <div className="flex min-w-0 items-center gap-1.5">
               <button
                 type="button"
                 disabled={disabled}
-                aria-label="快捷命令"
-                title="呼出快捷命令 (/)"
+                aria-label="上传文件与快捷命令"
+                aria-expanded={plusMenuOpen}
+                title="上传文件与快捷命令"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
-                  if (menuOpen) {
-                    setMenuDismissed(true);
-                  } else {
-                    setDraft({ text: "/" });
-                    setMenuDismissed(false);
-                    textareaRef.current?.focus();
-                  }
+                  setPlusMenuOpen((prev) => !prev);
+                  setMenuDismissed(false);
                 }}
                 className={cn(
                   "flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground disabled:opacity-40 cursor-pointer",
-                  menuOpen && "bg-accent text-primary",
+                  plusMenuOpen && "bg-accent text-primary",
                 )}
               >
-                <Slash className="h-3.5 w-3.5" />
+                <Plus className="h-4 w-4" />
               </button>
 
-              {modelLabel && (
-                <button
-                  type="button"
-                  onClick={() => openSettings("model")}
-                  title={`当前模型：${modelLabel}（点击切换）`}
-                  className="inline-flex max-w-[190px] items-center gap-1.5 rounded-full bg-black/[0.04] px-2.5 py-1 text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-black/[0.07] hover:text-foreground cursor-pointer"
-                >
-                  <Cpu className="h-3 w-3 shrink-0 text-primary/80" />
-                  <span className="truncate">{modelLabel}</span>
-                </button>
-              )}
+              <ModelPickerPopover
+                disabled={disabled}
+                currentModel={currentModel}
+                thinkingLevel={thinkingLevel}
+                availableThinkingLevels={availableThinkingLevels}
+                onSelectModel={(provider, modelId) =>
+                  onSelectModel ? onSelectModel(provider, modelId) : false
+                }
+                onSelectThinkingLevel={(level) =>
+                  onSelectThinkingLevel ? onSelectThinkingLevel(level) : false
+                }
+                onManageModels={() => openSettings("model")}
+                onResolvedModelCapabilities={handleResolvedCapabilities}
+              />
 
               {ctxPercent !== null && (
                 <button
@@ -389,6 +552,7 @@ export function Composer({
                   onClick={() => {
                     setDraft({ text: "/compact " });
                     setMenuDismissed(true);
+                    setPlusMenuOpen(false);
                     textareaRef.current?.focus();
                   }}
                   title={`上下文已用 ${ctxPercent.toFixed(0)}%，点击填入 /compact 压缩`}
@@ -409,8 +573,16 @@ export function Composer({
               ))}
             </div>
 
-            {/* Right action controls */}
+            {/* Right action controls: permission mode + send/run actions */}
             <div className="flex items-center gap-1.5">
+              <PermissionModeButton
+                mode={permissionMode}
+                disabled={disabled}
+                onChange={(nextMode) =>
+                  onSelectPermissionMode ? onSelectPermissionMode(nextMode) : false
+                }
+              />
+
               {isRunning ? (
                 <>
                   <Button

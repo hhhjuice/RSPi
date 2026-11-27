@@ -784,4 +784,110 @@ describe("useSessionStore & event router", () => {
     expect(await store.deleteSession("s-cold")).toBe(true);
     expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual(["s1"]);
   });
+
+  test("切换模型与思考强度同时持久化全局默认并同步当前会话，权限模式从历史恢复并发送 WS 命令", async () => {
+    const setDefaultModel = vi.fn(async (provider: string, modelId: string) => ({ provider, modelId }));
+    const setDefaultThinkingLevel = vi.fn(async (thinkingLevel: "high") => ({ thinkingLevel }));
+    const api = makeMockApi({
+      setDefaultModel,
+      setDefaultThinkingLevel: setDefaultThinkingLevel as unknown as RestApi["setDefaultThinkingLevel"],
+      getSessionEntries: vi.fn(async () => ({
+        entries: [
+          {
+            type: "custom",
+            customType: "rspi-permission",
+            id: "perm-1",
+            parentId: null,
+            timestamp: "2026-11-26T12:00:00.000Z",
+            data: { mode: "yolo" },
+          } as SessionEntry,
+        ],
+        leafId: "perm-1",
+      })),
+    });
+    configureMockTransport(api);
+    const store = useSessionStore.getState();
+    await store.bootstrap();
+
+    // 历史 rspi-permission 条目自动恢复到 sessionState.permissionMode
+    expect(useSessionStore.getState().sessionState?.permissionMode).toBe("yolo");
+
+    const ws = MockWebSocket.instances[0];
+    ws.emitOpen();
+
+    expect(await store.selectModel("h100", "qwen3-32b")).toBe(true);
+    expect(setDefaultModel).toHaveBeenCalledWith("h100", "qwen3-32b");
+    expect(ws.sent.map((d) => JSON.parse(d))).toContainEqual({
+      type: "set_model",
+      provider: "h100",
+      modelId: "qwen3-32b",
+    });
+
+    expect(await store.setThinkingLevel("high")).toBe(true);
+    expect(setDefaultThinkingLevel).toHaveBeenCalledWith("high");
+    expect(ws.sent.map((d) => JSON.parse(d))).toContainEqual({
+      type: "set_thinking_level",
+      level: "high",
+    });
+
+    expect(await store.setPermissionMode("default")).toBe(true);
+    expect(ws.sent.map((d) => JSON.parse(d))).toContainEqual({
+      type: "set_permission_mode",
+      mode: "default",
+    });
+    expect(useSessionStore.getState().sessionState?.permissionMode).toBe("default");
+  });
+
+  test.each(["model", "thinking", "both"] as const)("保存 %s 期间切换会话，不向新会话发送命令", async (setting) => {
+    const saved = deferred<void>();
+    const setDefaultModel = vi.fn(async (provider: string, modelId: string) => {
+      await saved.promise;
+      return { provider, modelId };
+    });
+    const setDefaultThinkingLevel = vi.fn<RestApi["setDefaultThinkingLevel"]>(async (thinkingLevel) => {
+      await saved.promise;
+      return { thinkingLevel };
+    });
+    configureMockTransport(makeMockApi({ setDefaultModel, setDefaultThinkingLevel }));
+    const store = useSessionStore.getState();
+    await store.bootstrap();
+    const previousSocket = MockWebSocket.instances[0];
+    previousSocket.emitOpen();
+
+    const updating = setting === "thinking" ? store.setThinkingLevel("high")
+      : setting === "model" ? store.selectModel("h100", "qwen3-32b")
+        : store.selectModel("h100", "qwen3-32b", "high");
+    if (setting === "thinking") expect(setDefaultThinkingLevel).toHaveBeenCalledWith("high");
+    else if (setting === "model") expect(setDefaultModel).toHaveBeenCalledWith("h100", "qwen3-32b");
+
+    await store.selectSession("s-cold");
+    expect(await store.resumeSession()).toBe(true);
+    const currentSocket = MockWebSocket.instances.at(-1)!;
+    currentSocket.emitOpen();
+    const currentState = useSessionStore.getState().sessionState;
+    saved.resolve();
+
+    expect(await updating).toBe(false);
+    expect(previousSocket.sent).toEqual([]);
+    expect(currentSocket.sent).toEqual([]);
+    expect(useSessionStore.getState().sessionState).toBe(currentState);
+    if (setting === "both") expect(setDefaultModel).toHaveBeenCalledWith("h100", "qwen3-32b", "high");
+  });
+
+  test("同时保存模型和思考强度时向当前会话发送一条命令", async () => {
+    const setDefaultModel = vi.fn<RestApi["setDefaultModel"]>(async (provider, modelId, thinkingLevel) => ({
+      provider, modelId, thinkingLevel,
+    }));
+    configureMockTransport(makeMockApi({ setDefaultModel }));
+    const store = useSessionStore.getState();
+    await store.bootstrap();
+    const socket = MockWebSocket.instances[0];
+    socket.emitOpen();
+
+    expect(await store.selectModel("h100", "qwen3-32b", "high")).toBe(true);
+    expect(setDefaultModel).toHaveBeenCalledExactlyOnceWith("h100", "qwen3-32b", "high");
+    expect(socket.sent.map((message) => JSON.parse(message))).toEqual([
+      { type: "set_model", provider: "h100", modelId: "qwen3-32b", thinkingLevel: "high" },
+    ]);
+  });
 });

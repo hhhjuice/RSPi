@@ -461,7 +461,7 @@ export function SessionSidebar({ width }: SessionSidebarProps) {
           <span className="flex-1 text-left">偏好设置</span>
           {mcpSummary && mcpSummary.total > 0 && (
             <span
-              title={`扩展服务在线 ${mcpSummary.online}/${mcpSummary.total}`}
+              title={`MCP 在线 ${mcpSummary.online}/${mcpSummary.total}`}
               className={cn(
                 "h-2 w-2 rounded-full",
                 mcpSummary.online > 0 ? "bg-emerald-500" : "bg-amber-400",

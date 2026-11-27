@@ -1,7 +1,10 @@
-import type {
-  RpcExtensionUIResponse,
-  WsClientMessage,
-  WsServerMessage,
+import {
+  MAX_WS_CLIENT_MESSAGE_BYTES,
+  type PermissionMode,
+  type RpcExtensionUIResponse,
+  type ThinkingLevel,
+  type WsClientMessage,
+  type WsServerMessage,
 } from "@rspi/protocol";
 
 export type WsConnectionStatus =
@@ -229,15 +232,32 @@ export class SessionWsClient {
 
   send(message: WsClientMessage): boolean {
     if (!this.socket || this.socket.readyState !== this.WebSocketCtor.OPEN) return false;
-    this.socket.send(JSON.stringify(message));
+    const payload = JSON.stringify(message);
+    if (message.type === "prompt" && new TextEncoder().encode(payload).byteLength > MAX_WS_CLIENT_MESSAGE_BYTES) {
+      this.options.onMessage({
+        type: "command_error",
+        command: message.type,
+        message: "消息太大，请减少图片或缩短正文后重试。",
+      });
+      return false;
+    }
+    this.socket.send(payload);
     return true;
   }
 
-  sendPrompt(input: { text: string; attachments?: string[]; mode?: "steer" | "followUp" }): boolean {
+  sendPrompt(input: {
+    text: string;
+    attachments?: string[];
+    files?: string[];
+    images?: Array<{ type: "image"; data: string; mimeType: string }>;
+    mode?: "steer" | "followUp";
+  }): boolean {
     const payload: Extract<WsClientMessage, { type: "prompt" }> = {
       type: "prompt",
       text: input.text,
       ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+      ...(input.files?.length ? { files: input.files } : {}),
+      ...(input.images?.length ? { images: input.images } : {}),
       ...(input.mode ? { mode: input.mode } : {}),
     };
     return this.send(payload);
@@ -251,8 +271,16 @@ export class SessionWsClient {
     return this.send({ type: "ui_response", response });
   }
 
-  sendSetModel(provider: string, modelId: string): boolean {
-    return this.send({ type: "set_model", provider, modelId });
+  sendSetModel(provider: string, modelId: string, thinkingLevel?: ThinkingLevel): boolean {
+    return this.send({ type: "set_model", provider, modelId, thinkingLevel });
+  }
+
+  sendSetThinkingLevel(level: ThinkingLevel): boolean {
+    return this.send({ type: "set_thinking_level", level });
+  }
+
+  sendSetPermissionMode(mode: PermissionMode): boolean {
+    return this.send({ type: "set_permission_mode", mode });
   }
 
   sendCompact(customInstructions?: string): boolean {

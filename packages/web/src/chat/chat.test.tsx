@@ -1,7 +1,9 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { restApi } from "@/protocol/rest";
 import { useChatStore, type ToolCallState } from "@/stores/chat-store";
+import { useLayoutStore } from "@/stores/layout-store";
 import { useUiRequestStore } from "@/stores/ui-request-store";
 import { Composer } from "./composer.js";
 import { MessageList } from "./message-list.js";
@@ -138,6 +140,46 @@ describe("Composer & Slash Command Popover", () => {
   beforeEach(() => {
     useChatStore.getState().reset();
     useUiRequestStore.getState().resetSessionState();
+    useLayoutStore.getState().reset();
+    vi.spyOn(restApi, "getModelSettings").mockResolvedValue({
+      models: [
+        {
+          provider: "h100",
+          id: "qwen3-32b",
+          name: "Qwen3 32B",
+          reasoning: true,
+          input: ["text", "image"],
+          thinkingLevels: ["off", "low", "medium", "high"],
+        },
+        {
+          provider: "h100",
+          id: "qwen3-fast",
+          name: "Qwen3 Fast",
+          reasoning: false,
+          input: ["text"],
+          thinkingLevels: ["off"],
+        },
+      ],
+      providers: [
+        {
+          id: "h100",
+          name: "H100 节点",
+          kind: "custom",
+          hasApiKey: true,
+          headerKeys: [],
+          builtinModelCount: 0,
+          customModels: [],
+          totalModelCount: 2,
+        },
+      ],
+      presets: [],
+      defaultModel: { provider: "h100", modelId: "qwen3-32b" },
+      defaultThinkingLevel: "medium",
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   test("输入 / 向上弹出命令面板，支持模糊过滤、无参直达与 /compact 参数回填触发", async () => {
@@ -282,5 +324,108 @@ describe("Composer & Slash Command Popover", () => {
     );
 
     expect(screen.getByDisplayValue("/plan 洪水分析")).toBeInTheDocument();
+  });
+
+  test("点击加号按钮弹出上传文件与快捷命令整合面板，上传文件形成标签并支持直接发送", async () => {
+    const user = userEvent.setup();
+    const upload = vi.spyOn(restApi, "uploadFile").mockResolvedValue({ path: "inputs/scene.tif" });
+    const onSend = vi.fn(async () => true);
+
+    render(
+      <Composer
+        isRunning={false}
+        disabled={false}
+        projectId="p1"
+        onSend={onSend}
+        onAbort={() => {}}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "上传文件与快捷命令" }));
+    const listbox = screen.getByRole("listbox", { name: "快捷命令列表" });
+    expect(within(listbox).getByRole("button", { name: /上传文件/ })).toBeVisible();
+    expect(within(listbox).getByRole("option", { name: /\/plan/ })).toBeVisible();
+
+    const fileInput = screen.getByLabelText("上传文件到对话") as HTMLInputElement;
+    const file = new File(["raster"], "scene.tif", { type: "image/tiff" });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    expect(await screen.findByText("scene.tif")).toBeVisible();
+    expect(upload).toHaveBeenCalledWith("p1", file, { autoRename: true });
+
+    // 不输入正文也可直接点击发送按钮随消息发送文件
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    expect(onSend).toHaveBeenCalledWith({
+      text: "",
+      attachments: [],
+      files: ["inputs/scene.tif"],
+    });
+  });
+
+  test("点击模型按钮弹出模型与思考强度选择层（不直接跳转设置），支持切换模型和思考强度", async () => {
+    const user = userEvent.setup();
+    const onSelectModel = vi.fn(async () => true);
+    const onSelectThinkingLevel = vi.fn(async () => true);
+
+    render(
+      <Composer
+        isRunning={false}
+        disabled={false}
+        projectId="p1"
+        currentModel={{ provider: "h100", modelId: "qwen3-32b" }}
+        thinkingLevel="medium"
+        onSelectModel={onSelectModel}
+        onSelectThinkingLevel={onSelectThinkingLevel}
+        onSend={async () => true}
+        onAbort={() => {}}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "选择模型与思考强度" }));
+    expect(useLayoutStore.getState().settingsOpen).toBe(false);
+    const popover = await screen.findByRole("dialog", { name: "模型与思考强度" });
+    expect(within(popover).getByText("H100 节点")).toBeVisible();
+
+    await user.click(within(popover).getByRole("button", { name: /Qwen3 Fast/ }));
+    expect(onSelectModel).toHaveBeenCalledWith("h100", "qwen3-fast");
+
+    await user.click(within(popover).getByRole("radio", { name: "高" }));
+    expect(onSelectThinkingLevel).toHaveBeenCalledWith("high");
+  });
+
+  test("发送按钮前的权限按钮支持在默认权限与 YOLO 权限之间切换", async () => {
+    const user = userEvent.setup();
+    const onSelectPermissionMode = vi.fn(async () => true);
+
+    const { rerender } = render(
+      <Composer
+        isRunning={false}
+        disabled={false}
+        permissionMode="default"
+        onSelectPermissionMode={onSelectPermissionMode}
+        onSend={async () => true}
+        onAbort={() => {}}
+      />,
+    );
+
+    const trigger = screen.getByRole("button", { name: "权限模式" });
+    expect(trigger).toHaveTextContent("默认权限");
+    await user.click(trigger);
+
+    const menu = screen.getByRole("menu", { name: "权限模式选择" });
+    await user.click(within(menu).getByRole("menuitemradio", { name: /YOLO 权限/ }));
+    expect(onSelectPermissionMode).toHaveBeenCalledWith("yolo");
+
+    rerender(
+      <Composer
+        isRunning={false}
+        disabled={false}
+        permissionMode="yolo"
+        onSelectPermissionMode={onSelectPermissionMode}
+        onSend={async () => true}
+        onAbort={() => {}}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "权限模式" })).toHaveTextContent("YOLO 权限");
   });
 });

@@ -165,6 +165,15 @@ it("publishes a multipart file atomically and preserves existing files on collis
   expect((await upload("样本.tif", "another")).status).toBe(409);
   expect(await readFile(join(root, "inputs", "样本.tif"), "utf8")).toBe("raster");
   expect(await readdir(join(root, "inputs"))).toEqual(["样本.tif"]);
+
+  // 对话框带 ?rename=true 上传同名文件时自动分配递增后缀，不覆盖原文件
+  const body = new FormData();
+  body.append("file", new Blob(["second"]), "样本.tif");
+  const renamed = await app().request("/api/projects/p/uploads?rename=true", { method: "POST", body });
+  expect(renamed.status).toBe(201);
+  expect(await renamed.json()).toEqual({ path: "inputs/样本-2.tif" });
+  expect(await readFile(join(root, "inputs", "样本.tif"), "utf8")).toBe("raster");
+  expect(await readFile(join(root, "inputs", "样本-2.tif"), "utf8")).toBe("second");
 });
 
 it("rejects unsafe filenames, symlink destinations and truncated multipart streams", async () => {

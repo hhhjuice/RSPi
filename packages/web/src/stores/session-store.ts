@@ -1,12 +1,14 @@
 import type {
+  PermissionMode,
   Project,
   RpcExtensionUIResponse,
   SessionListItem,
   SessionState,
   SlashCommandItem,
+  ThinkingLevel,
 } from "@rspi/protocol";
 import { create } from "zustand";
-import { dispatchServerMessage, replayCustomEntries } from "@/protocol/event-router";
+import { dispatchServerMessage, extractPermissionMode, replayCustomEntries } from "@/protocol/event-router";
 import { ApiError, restApi, type McpStatusResponse, type RestApi } from "@/protocol/rest";
 import { SessionWsClient, type WsConnectionStatus } from "@/protocol/ws-client";
 import { useAssetStore } from "@/stores/asset-store";
@@ -27,6 +29,8 @@ export interface McpSummary {
 export interface SendPromptInput {
   text: string;
   attachments?: string[];
+  files?: string[];
+  images?: Array<{ type: "image"; data: string; mimeType: string }>;
   mode?: "steer" | "followUp";
 }
 
@@ -64,7 +68,9 @@ export interface SessionStoreState {
   abortRun(): boolean;
   respondUi(response: RpcExtensionUIResponse): boolean;
   compactSession(customInstructions?: string): Promise<boolean>;
-  setModel(provider: string, modelId: string): boolean;
+  selectModel(provider: string, modelId: string, thinkingLevel?: ThinkingLevel): Promise<boolean>;
+  setThinkingLevel(level: ThinkingLevel): Promise<boolean>;
+  setPermissionMode(mode: PermissionMode): Promise<boolean>;
   clearError(): void;
   dispose(): void;
 }
@@ -308,6 +314,17 @@ function connectSessionWebSocket(sessionId: string): void {
           useSessionStore.setState((state) => ({
             sessions: state.sessions.map((item) =>
               item.id === sid ? { ...item, name } : item,
+            ),
+          }));
+        },
+        onPermissionMode: (sid, permissionMode) => {
+          useSessionStore.setState((state) => ({
+            sessionState:
+              state.activeSessionId === sid && state.sessionState
+                ? { ...state.sessionState, permissionMode }
+                : state.sessionState,
+            sessions: state.sessions.map((item) =>
+              item.id === sid ? { ...item, state: { ...item.state, permissionMode } } : item,
             ),
           }));
         },
@@ -651,7 +668,12 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
       const lastEntryId = entriesResult.entries.at(-1)?.id ?? null;
       noticeSync.seed(lastEntryId);
-      const resolvedState = freshSummary?.state ?? summary?.state ?? { status: "reclaimed" as const };
+      const historyPermissionMode = extractPermissionMode(entriesResult.entries);
+      const baseState = freshSummary?.state ?? summary?.state ?? { status: "reclaimed" as const };
+      const resolvedState: SessionState = {
+        ...baseState,
+        permissionMode: baseState.permissionMode ?? historyPermissionMode ?? "default",
+      };
 
       set((state) => ({
         lastEntryId,
@@ -865,7 +887,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         return {
           sessions: activeSummary
             ? sessions.map((item) => item.id === current.id
-              ? { ...item, name: current.name, state: current.state } : item)
+              ? { ...item, name: current.name ?? item.name, state: current.state } : item)
             : [current, ...sessions],
         };
       });
@@ -968,9 +990,128 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     return activeClient.sendCompact(customInstructions);
   },
 
-  setModel(provider, modelId) {
-    if (!activeClient) return false;
-    return activeClient.sendSetModel(provider, modelId);
+  async selectModel(provider, modelId, thinkingLevel) {
+    const sid = get().activeSessionId;
+    const selection = sessionGeneration;
+    try {
+      if (thinkingLevel === undefined) await transport.api.setDefaultModel(provider, modelId);
+      else await transport.api.setDefaultModel(provider, modelId, thinkingLevel);
+      useWorkspaceStore.getState().invalidate(["settings/models"], false);
+    } catch (error) {
+      handleApiError(error, "切换模型失败");
+      return false;
+    }
+
+    if (!sid) return true;
+    if (selection !== sessionGeneration) return false;
+    if (sessionLoad) {
+      await sessionLoad.ready;
+      if (selection !== sessionGeneration) return false;
+    }
+
+    if (
+      !activeClient ||
+      get().connectionStatus === "dormant" ||
+      get().connectionStatus === "closed" ||
+      get().sessionState?.status === "reclaimed"
+    ) {
+      const resumed = await get().resumeSession(sid);
+      if (!resumed || selection !== sessionGeneration) return false;
+    }
+
+    const ready = await waitForConnected();
+    if (!ready || !activeClient || selection !== sessionGeneration) return false;
+    const sent = activeClient.sendSetModel(provider, modelId, thinkingLevel);
+    if (sent) {
+      set((state) => ({
+        sessionState: state.sessionState && {
+          ...state.sessionState,
+          model: { provider, modelId },
+          ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+        },
+      }));
+    }
+    return sent;
+  },
+
+  async setThinkingLevel(level) {
+    const sid = get().activeSessionId;
+    const selection = sessionGeneration;
+    try {
+      await transport.api.setDefaultThinkingLevel(level);
+      useWorkspaceStore.getState().invalidate(["settings/models"], false);
+    } catch (error) {
+      handleApiError(error, "更新思考强度失败");
+      return false;
+    }
+
+    if (!sid) return true;
+    if (selection !== sessionGeneration) return false;
+    if (sessionLoad) {
+      await sessionLoad.ready;
+      if (selection !== sessionGeneration) return false;
+    }
+
+    if (
+      !activeClient ||
+      get().connectionStatus === "dormant" ||
+      get().connectionStatus === "closed" ||
+      get().sessionState?.status === "reclaimed"
+    ) {
+      const resumed = await get().resumeSession(sid);
+      if (!resumed || selection !== sessionGeneration) return false;
+    }
+
+    const ready = await waitForConnected();
+    if (!ready || !activeClient || selection !== sessionGeneration) return false;
+    const sent = activeClient.sendSetThinkingLevel(level);
+    if (sent) {
+      set((state) => ({
+        sessionState: state.sessionState && { ...state.sessionState, thinkingLevel: level },
+      }));
+    }
+    return sent;
+  },
+
+  async setPermissionMode(mode) {
+    const sid = get().activeSessionId;
+    if (!sid) return false;
+    const selection = sessionGeneration;
+    if (sessionLoad) {
+      await sessionLoad.ready;
+      if (selection !== sessionGeneration) return false;
+    }
+
+    if (
+      !activeClient ||
+      get().connectionStatus === "dormant" ||
+      get().connectionStatus === "closed" ||
+      get().sessionState?.status === "reclaimed"
+    ) {
+      const resumed = await get().resumeSession(sid);
+      if (!resumed || selection !== sessionGeneration) return false;
+    }
+
+    const ready = await waitForConnected();
+    if (!ready || !activeClient || selection !== sessionGeneration) {
+      if (selection === sessionGeneration) {
+        const message = "连接尚未就绪，暂无法切换权限模式";
+        set({ lastError: message });
+        useUiRequestStore.getState().pushNotification(message, "warning");
+      }
+      return false;
+    }
+
+    const sent = activeClient.sendSetPermissionMode(mode);
+    if (sent) {
+      set((state) => ({
+        sessionState: state.sessionState ? { ...state.sessionState, permissionMode: mode } : state.sessionState,
+        sessions: state.sessions.map((item) =>
+          item.id === sid ? { ...item, state: { ...item.state, permissionMode: mode } } : item,
+        ),
+      }));
+    }
+    return sent;
   },
 
   clearError() {

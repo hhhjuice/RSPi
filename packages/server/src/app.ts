@@ -7,6 +7,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { loadConfig } from "@rspi/core";
 import { getAgentDir } from "@rspi/core/paths";
 import { lookupEpsg } from "@rspi/geo/crs";
+import { MAX_WS_CLIENT_MESSAGE_BYTES } from "@rspi/protocol";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { WebSocketServer } from "ws";
@@ -56,6 +57,7 @@ export function createApp(options: WebOptions = {}, shutdown?: AbortSignal) {
     projectTrusted,
     shutdown,
     notify: (change, projectId) => pool.notifyProjectChange(projectId, change),
+    onConfigChanged: (_section, projectId) => pool.reclaimIdleSessions(projectId),
   }));
   app.route("/", fileRoutes(getProject, dataRoots, (id, change) => pool.notifyProjectChange(id, change)));
   app.route("/", ledgerRoutes(getProject, dataRoots, shutdown));
@@ -86,7 +88,7 @@ export async function startServer(options: WebOptions = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("端口必须是 0–65535 之间的整数");
   const shutdown = new AbortController();
   const { app, pool } = createApp(options, shutdown.signal);
-  const sockets = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_CLIENT_MESSAGE_BYTES });
   const server = createAdaptorServer({
     fetch: app.fetch, websocket: { server: sockets }, overrideGlobalObjects: false,
   }) as Server;

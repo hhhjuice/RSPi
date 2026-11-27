@@ -5,6 +5,7 @@ import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { HTTPException } from "hono/http-exception";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { updateJson } from "./json-store.js";
+import { saveModelProvider } from "./model-providers.js";
 import { settingsRoutes } from "./settings.js";
 
 let agentDir: string;
@@ -319,4 +320,259 @@ it("lists Pi models without provider credentials and persists only a known globa
   const settings = JSON.parse(await readFile(join(agentDir, "settings.json"), "utf8"));
   expect(settings).toMatchObject({ theme: "dark", defaultProvider: "fixture", defaultModel: "m1" });
   expect(await (await app.request("/api/settings/models")).json()).toMatchObject({ defaultModel: value });
+});
+
+it("manages model providers (preset and custom), filters models strictly to added providers, discovers models and reconciles default on delete", async () => {
+  const changed: string[] = [];
+  const fakeFetch = async (input: string | URL | Request) => {
+    expect(String(input)).toBe("http://127.0.0.1:8000/v1/models");
+    return new Response(JSON.stringify({ data: [{ id: "qwen3-vl-32b", max_model_len: 65536 }] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  app = settingsRoutes({
+    agentDir,
+    cwd,
+    cliPath,
+    onConfigChanged: (section) => changed.push(section),
+    fetchImpl: fakeFetch as typeof fetch,
+  });
+
+  // 初始未添加任何提供商时，不应返回未配置的内置模型
+  const empty = await (await app.request("/api/settings/models")).json() as {
+    models: unknown[];
+    providers: unknown[];
+    presets: Array<{ id: string }>;
+  };
+  expect(empty.models).toEqual([]);
+  expect(empty.providers).toEqual([]);
+  expect(empty.presets.some((p) => p.id === "openai")).toBe(true);
+
+  // 远端自动探测模型列表
+  const discovered = await app.request("/api/settings/models/providers/discover", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ baseUrl: "http://127.0.0.1:8000/v1", api: "openai-completions" }),
+  });
+  expect(discovered.status).toBe(200);
+  expect(await discovered.json()).toEqual({
+    models: [{ id: "qwen3-vl-32b", reasoning: true, input: ["text", "image"], contextWindow: 65536 }],
+  });
+
+  // 拒绝非 http(s) 协议的探测地址
+  const badDiscover = await app.request("/api/settings/models/providers/discover", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ baseUrl: "file:///etc/passwd" }),
+  });
+  expect(badDiscover.status).toBe(400);
+
+  // 添加自定义提供商
+  const createdCustom = await app.request("/api/settings/models/providers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      id: "h100",
+      name: "H100 本地",
+      api: "openai-completions",
+      baseUrl: "http://127.0.0.1:8000/v1",
+      apiKey: "super-secret-token-123",
+      headers: { "X-Custom": "secret-header-val" },
+      models: [{ id: "qwen3-32b", name: "Qwen3 32B", reasoning: true, input: ["text", "image"] }],
+    }),
+  });
+  expect(createdCustom.status).toBe(201);
+  const customBody = await createdCustom.json() as {
+    models: Array<{ provider: string; id: string }>;
+    providers: Array<{ id: string; hasApiKey: boolean; headerKeys: string[] }>;
+  };
+  expect(customBody.models).toEqual([
+    expect.objectContaining({ provider: "h100", id: "qwen3-32b", reasoning: true }),
+  ]);
+  expect(customBody.providers[0]).toMatchObject({ id: "h100", hasApiKey: true, headerKeys: ["X-Custom"] });
+  expect(JSON.stringify(customBody)).not.toContain("super-secret-token-123");
+  expect(JSON.stringify(customBody)).not.toContain("secret-header-val");
+
+  // 设为默认模型与思考强度
+  expect((await put("models", { provider: "h100", modelId: "qwen3-32b", thinkingLevel: "high" })).status).toBe(200);
+  const afterDefault = await (await app.request("/api/settings/models")).json() as {
+    defaultModel: { provider: string; modelId: string };
+    defaultThinkingLevel: string;
+  };
+  expect(afterDefault.defaultModel).toEqual({ provider: "h100", modelId: "qwen3-32b" });
+  expect(afterDefault.defaultThinkingLevel).toBe("high");
+
+  // 编辑时留空密钥与请求头值应保留原值
+  const edited = await app.request("/api/settings/models/providers/h100", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "H100 更新",
+      headers: { "X-Custom": "" },
+      models: [{ id: "qwen3-32b", name: "Qwen3 32B", reasoning: true }],
+    }),
+  });
+  expect(edited.status).toBe(200);
+  const savedModelsJson = JSON.parse(await readFile(join(agentDir, "models.json"), "utf8"));
+  expect(savedModelsJson.providers.h100.apiKey).toBe("super-secret-token-123");
+  expect(savedModelsJson.providers.h100.headers).toEqual({ "X-Custom": "secret-header-val" });
+
+  // 添加预设厂商并写入 auth.json
+  const createdPreset = await app.request("/api/settings/models/providers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: "deepseek", apiKey: "sk-deepseek-secret-999" }),
+  });
+  expect(createdPreset.status).toBe(201);
+  const withPreset = await createdPreset.json() as {
+    models: Array<{ provider: string }>;
+    providers: Array<{ id: string }>;
+  };
+  expect(new Set(withPreset.models.map((m) => m.provider))).toEqual(new Set(["h100", "deepseek"]));
+  expect(JSON.stringify(withPreset)).not.toContain("sk-deepseek-secret-999");
+
+  // 删除 h100 后默认模型应自动迁移到剩余提供商并清理 h100
+  const deleted = await app.request("/api/settings/models/providers/h100", { method: "DELETE" });
+  expect(deleted.status).toBe(200);
+  const afterDelete = await deleted.json() as {
+    models: Array<{ provider: string }>;
+    defaultModel: { provider: string; modelId: string } | null;
+  };
+  expect(afterDelete.models.every((m) => m.provider === "deepseek")).toBe(true);
+  expect(afterDelete.defaultModel?.provider).toBe("deepseek");
+  expect(changed.filter((s) => s === "models").length).toBeGreaterThanOrEqual(4);
+});
+
+it.each([
+  { baseUrl: "file:///tmp/models" },
+  { api: "unsupported" },
+])("keeps the existing preset credential when rejecting %j", async (invalidOverride) => {
+  const authPath = join(agentDir, "auth.json");
+  const original = JSON.stringify({ deepseek: { type: "api_key", key: "original-key" } });
+  await writeFile(authPath, original);
+
+  const response = await put("models/providers/deepseek", { ...invalidOverride, apiKey: "replacement-key" });
+
+  expect(response.status).toBe(400);
+  expect(await readFile(authPath, "utf8")).toBe(original);
+});
+
+it("keeps the existing preset credential when saving its model overrides fails", async () => {
+  const authPath = join(agentDir, "auth.json");
+  const original = JSON.stringify({ deepseek: { type: "api_key", key: "original-key" } });
+  await writeFile(authPath, original);
+  await writeFile(join(agentDir, "models.json"), "{");
+
+  await expect(saveModelProvider(agentDir, cwd, "update", "deepseek", {
+    baseUrl: "https://example.invalid/v1",
+    apiKey: "replacement-key",
+  })).rejects.toThrow(SyntaxError);
+
+  expect(await readFile(authPath, "utf8")).toBe(original);
+});
+
+it("keeps a preset credential from models.json when saving its replacement to auth.json fails", async () => {
+  const original = { providers: { deepseek: { apiKey: "original-key" } } };
+  const modelsPath = join(agentDir, "models.json");
+  await writeFile(modelsPath, JSON.stringify(original));
+  await writeFile(join(agentDir, "auth.json"), "{");
+
+  await expect(saveModelProvider(agentDir, cwd, "update", "deepseek", {
+    baseUrl: "https://example.invalid/v1",
+    apiKey: "replacement-key",
+  })).rejects.toThrow(SyntaxError);
+
+  expect(JSON.parse(await readFile(modelsPath, "utf8"))).toEqual(original);
+});
+
+it("supports creating, reading config, updating and deleting MCP servers across global and trusted project scopes", async () => {
+  app = projectSettings(true);
+
+  // 创建全局 HTTP MCP 服务
+  const createdGlobal = await app.request("/api/settings/mcp/servers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "ers",
+      scope: "global",
+      transport: "http",
+      url: "http://127.0.0.1:65530/mcp",
+      headers: { Authorization: "Bearer secret-ers-token" },
+      exposure: "deferred",
+      timeout: 300,
+    }),
+  });
+  expect(createdGlobal.status).toBe(201);
+
+  // 创建项目级 Stdio MCP 服务
+  const createdProject = await app.request("/api/settings/mcp/servers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "local-fs",
+      scope: "project",
+      projectId: "selected",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "demo-mcp"],
+      env: { API_TOKEN: "secret-env-token" },
+    }),
+  });
+  expect(createdProject.status).toBe(201);
+
+  // 读取配置列表不应泄露密钥值
+  const configRes = await app.request("/api/settings/mcp/config?projectId=selected");
+  expect(configRes.status).toBe(200);
+  const cfg = await configRes.json() as {
+    canWriteProject: boolean;
+    servers: Array<{ name: string; scope: string; transport: string; headerKeys: string[]; envKeys: string[] }>;
+  };
+  expect(cfg.canWriteProject).toBe(true);
+  expect(cfg.servers).toContainEqual(
+    expect.objectContaining({ name: "ers", scope: "global", transport: "http", headerKeys: ["Authorization"] }),
+  );
+  expect(cfg.servers).toContainEqual(
+    expect.objectContaining({ name: "local-fs", scope: "project", transport: "stdio", envKeys: ["API_TOKEN"] }),
+  );
+  expect(JSON.stringify(cfg)).not.toContain("secret-ers-token");
+  expect(JSON.stringify(cfg)).not.toContain("secret-env-token");
+
+  // 编辑全局 MCP 时留空原请求头应保留旧密钥
+  const edited = await app.request("/api/settings/mcp/servers/ers", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      projectId: "selected",
+      transport: "http",
+      url: "http://127.0.0.1:65531/mcp",
+      headers: { Authorization: "" },
+      timeout: 120,
+    }),
+  });
+  expect(edited.status).toBe(200);
+  const savedGlobal = JSON.parse(await readFile(globalMcp(), "utf8"));
+  expect(savedGlobal.mcpServers.ers.url).toBe("http://127.0.0.1:65531/mcp");
+  expect(savedGlobal.mcpServers.ers.headers).toEqual({ Authorization: "Bearer secret-ers-token" });
+
+  // 删除项目级 MCP
+  const delRes = await app.request("/api/settings/mcp/servers/local-fs?projectId=selected", { method: "DELETE" });
+  expect(delRes.status).toBe(204);
+  const savedProject = JSON.parse(await readFile(projectMcp(), "utf8"));
+  expect(savedProject.mcpServers["local-fs"]).toBeUndefined();
+
+  // 未信任项目拒绝写入项目级 MCP
+  const untrustedApp = projectSettings(false);
+  const denied = await untrustedApp.request("/api/settings/mcp/servers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "blocked",
+      scope: "project",
+      projectId: "selected",
+      transport: "http",
+      url: "http://127.0.0.1:9000/mcp",
+    }),
+  });
+  expect(denied.status).toBe(403);
 });

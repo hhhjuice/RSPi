@@ -6,25 +6,134 @@ import type { WorkspaceChange } from "@rspi/protocol";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { Value } from "typebox/value";
-import { fileError, resolveAllowedFile } from "../files/paths.js";
+import { ensureProjectDirectory, fileError, resolveAllowedFile } from "../files/paths.js";
 import { jsonObject, updateJson } from "./json-store.js";
-import { loadMcpConfig, mcpProbeTrust } from "./pi-mcp.js";
+import {
+  deleteModelProvider,
+  discoverRemoteModels,
+  getModelSettingsPayload,
+  isThinkingLevel,
+  saveModelProvider,
+  type ProviderWriteInput,
+} from "./model-providers.js";
+import { loadMcpConfig, mcpProbeTrust, validateMcpServerConfig } from "./pi-mcp.js";
 
 interface SettingsOptions {
   notify?: (change: WorkspaceChange, projectId?: string) => void;
+  onConfigChanged?: (section: "models" | "mcp", projectId?: string) => void;
   agentDir: string;
   cliPath: string;
   cwd: string;
   resolveProject?: (projectId: string) => Promise<{ rootPath: string; trusted?: boolean }>;
   projectTrusted?: (rootPath: string) => boolean;
   shutdown?: AbortSignal;
+  fetchImpl?: typeof fetch;
 }
 
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+const RESERVED_MCP_NAMES = new Set(["__proto__", "constructor", "prototype"]);
+const MCP_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const mcpNamespace = (name: string) => name.replace(/-/g, "_");
 const mcpRelativePath = join(".pi", "mcp.json");
+
+function validateMcpName(name: unknown): string {
+  if (typeof name !== "string" || !MCP_NAME_RE.test(name) || RESERVED_MCP_NAMES.has(name)) {
+    throw new HTTPException(400, { message: "MCP 服务名称无效，仅支持字母、数字及 . _ -" });
+  }
+  return name;
+}
+
+function mergeSecretRecord(
+  existing: Record<string, string> | undefined,
+  incoming: unknown,
+  label: string,
+): Record<string, string> | undefined {
+  if (incoming === undefined) return existing;
+  if (!object(incoming)) throw new HTTPException(400, { message: `${label}格式无效` });
+  const next: Record<string, string> = {};
+  for (const [rawKey, rawVal] of Object.entries(incoming)) {
+    const key = rawKey.trim();
+    if (!key || RESERVED_MCP_NAMES.has(key)) continue;
+    if (rawVal === null) continue;
+    if (typeof rawVal !== "string") throw new HTTPException(400, { message: `${label}「${key}」的值必须是字符串` });
+    if (rawVal === "") {
+      if (existing && Object.hasOwn(existing, key)) next[key] = existing[key];
+    } else {
+      next[key] = rawVal;
+    }
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+async function buildMcpEntry(
+  name: string,
+  body: Record<string, unknown>,
+  scope: "global" | "project",
+  existing?: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const transport = body.transport;
+  if (transport !== "http" && transport !== "stdio") {
+    throw new HTTPException(400, { message: "连接类型必须为 http 或 stdio" });
+  }
+  const entry: Record<string, unknown> = {};
+  if (typeof body.enabled === "boolean") {
+    entry.enabled = body.enabled;
+  } else if (typeof existing?.enabled === "boolean") {
+    entry.enabled = existing.enabled;
+  }
+  if (typeof body.description === "string" && body.description.trim()) {
+    entry.description = body.description.trim();
+  }
+  if (typeof body.exposure === "string" && body.exposure.trim()) {
+    entry.exposure = body.exposure.trim();
+  }
+  if (body.timeout !== undefined && body.timeout !== null && body.timeout !== "") {
+    if (typeof body.timeout !== "number" || !Number.isFinite(body.timeout) || body.timeout <= 0) {
+      throw new HTTPException(400, { message: "超时时间必须为正数（秒）" });
+    }
+    entry.timeout = Math.round(body.timeout);
+  }
+
+  if (transport === "http") {
+    if (typeof body.url !== "string" || !body.url.trim()) {
+      throw new HTTPException(400, { message: "远程 HTTP 连接必须提供服务地址" });
+    }
+    entry.url = body.url.trim();
+    const existingHeaders = object(existing?.headers) ? (existing.headers as Record<string, string>) : undefined;
+    const headers = mergeSecretRecord(existingHeaders, body.headers, "请求头");
+    if (headers) entry.headers = headers;
+  } else {
+    if (typeof body.command !== "string" || !body.command.trim()) {
+      throw new HTTPException(400, { message: "本地命令连接必须提供启动命令" });
+    }
+    entry.command = body.command.trim();
+    if (body.args !== undefined) {
+      if (!Array.isArray(body.args) || !body.args.every((item) => typeof item === "string")) {
+        throw new HTTPException(400, { message: "命令参数必须是字符串数组" });
+      }
+      const args = body.args.map((item) => item.trim()).filter(Boolean);
+      if (args.length > 0) entry.args = args;
+    }
+    if (typeof body.cwd === "string" && body.cwd.trim()) {
+      entry.cwd = body.cwd.trim();
+    }
+    const existingEnv = object(existing?.env) ? (existing.env as Record<string, string>) : undefined;
+    const env = mergeSecretRecord(existingEnv, body.env, "环境变量");
+    if (env) entry.env = env;
+  }
+
+  const validated = await validateMcpServerConfig(name, entry);
+  if (typeof validated === "string") {
+    throw new HTTPException(400, { message: validated });
+  }
+  if (scope === "project" && "url" in validated && validated.auth) {
+    throw new HTTPException(400, { message: "项目级 MCP 配置不支持绑定提供商认证" });
+  }
+  return entry;
+}
 
 async function existingProjectPath(rootPath: string, path: string, directory: boolean) {
   const canonical = await resolveAllowedFile(rootPath, path).catch((error: unknown) => {
@@ -156,28 +265,127 @@ export function settingsRoutes(options: SettingsOptions): Hono {
     }
   }
 
+  async function writableMcpTarget(scope: "global" | "project", projectId?: string) {
+    if (scope === "global") {
+      const existing = await canonicalMcpFile(globalMcp).catch((error: unknown) => {
+        if (error instanceof HTTPException && error.status === 404) return undefined;
+        throw error;
+      });
+      return { path: existing ?? globalMcp, local: false, existing: Boolean(existing) };
+    }
+    if (!projectId) throw new HTTPException(400, { message: "项目级 MCP 配置需要指定项目" });
+    const project = await mcpProject(projectId);
+    ensureCurrentTrust(project);
+    if (!project.trusted) throw new HTTPException(403, { message: "请先信任当前项目，再写入项目级 MCP 配置" });
+    const piDir = await ensureProjectDirectory(project.rootPath, ".pi");
+    const targetPath = project.file ?? join(piDir, "mcp.json");
+    return { path: targetPath, local: true, existing: Boolean(project.file), project };
+  }
+
   app.get("/api/settings/models", async (c) => {
-    const { runtime, settings } = await modelSettings();
-    const models = runtime.getModels().map(({ provider, id, name, contextWindow, maxTokens, input, reasoning }) =>
-      ({ provider, id, name, contextWindow, maxTokens, input, reasoning }));
-    const { defaultProvider: provider, defaultModel: modelId } = settings.getGlobalSettings();
-    return c.json({ models, defaultModel: provider && modelId ? { provider, modelId } : null });
+    return c.json(await getModelSettingsPayload(agentDir, cwd));
   });
   app.put("/api/settings/models", async (c) => {
     const body = await jsonObject(c);
-    const { provider, modelId } = body;
-    if (Object.keys(body).length !== 2 || typeof provider !== "string" || typeof modelId !== "string") {
+    const allowedKeys = new Set(["provider", "modelId", "thinkingLevel"]);
+    if (Object.keys(body).length === 0 || Object.keys(body).some((k) => !allowedKeys.has(k))) {
+      throw new HTTPException(400, { message: "无效的模型设置参数" });
+    }
+    const hasProvider = Object.hasOwn(body, "provider");
+    const hasModelId = Object.hasOwn(body, "modelId");
+    const hasThinking = Object.hasOwn(body, "thinkingLevel");
+    if (hasProvider !== hasModelId) {
+      throw new HTTPException(400, { message: "需要同时提供 provider 和 modelId" });
+    }
+    if (hasProvider && (typeof body.provider !== "string" || !body.provider || typeof body.modelId !== "string" || !body.modelId)) {
       throw new HTTPException(400, { message: "需要 provider 和 modelId" });
     }
-    const { runtime, settings } = await modelSettings();
-    if (!runtime.getModel(provider, modelId)) throw new HTTPException(400, { message: "未知模型" });
-    settings.setDefaultModelAndProvider(provider, modelId);
+    if (hasThinking && !isThinkingLevel(body.thinkingLevel)) {
+      throw new HTTPException(400, { message: "无效的思考强度级别" });
+    }
+
+    const { settings } = await modelSettings();
+    if (hasProvider) {
+      const payload = await getModelSettingsPayload(agentDir, cwd);
+      const exists = payload.models.some((m) => m.provider === body.provider && m.id === body.modelId);
+      if (!exists) throw new HTTPException(400, { message: "未知或未添加的模型" });
+      settings.setDefaultModelAndProvider(body.provider as string, body.modelId as string);
+    }
+    if (hasThinking) {
+      settings.setDefaultThinkingLevel(body.thinkingLevel as import("@rspi/protocol").ThinkingLevel);
+    }
     await settings.flush();
     if (settings.drainErrors().some(error => error.scope === "global")) {
       throw new HTTPException(500, { message: "写入全局模型设置失败" });
     }
-    options.notify?.({customType:"rspi-settings",data:{section:"models"}});
-    return c.json({ provider, modelId });
+    options.notify?.({ customType: "rspi-settings", data: { section: "models" } });
+    return c.json({
+      ...(hasProvider ? { provider: body.provider as string, modelId: body.modelId as string } : {}),
+      ...(hasThinking ? { thinkingLevel: body.thinkingLevel } : {}),
+    });
+  });
+
+  app.post("/api/settings/models/providers", async (c) => {
+    const body = await jsonObject(c);
+    const result = await saveModelProvider(agentDir, cwd, "create", body.id, body as ProviderWriteInput);
+    options.notify?.({ customType: "rspi-settings", data: { section: "models" } });
+    options.onConfigChanged?.("models");
+    return c.json(result, 201);
+  });
+
+  app.put("/api/settings/models/providers/:id", async (c) => {
+    const body = await jsonObject(c);
+    const result = await saveModelProvider(agentDir, cwd, "update", c.req.param("id"), body as ProviderWriteInput);
+    options.notify?.({ customType: "rspi-settings", data: { section: "models" } });
+    options.onConfigChanged?.("models");
+    return c.json(result);
+  });
+
+  app.delete("/api/settings/models/providers/:id", async (c) => {
+    const result = await deleteModelProvider(agentDir, cwd, c.req.param("id"));
+    options.notify?.({ customType: "rspi-settings", data: { section: "models" } });
+    options.onConfigChanged?.("models");
+    return c.json(result);
+  });
+
+  app.post("/api/settings/models/providers/discover", async (c) => {
+    const body = await jsonObject(c);
+    return c.json(await discoverRemoteModels(agentDir, body, c.req.raw.signal, options.fetchImpl));
+  });
+
+  app.get("/api/settings/mcp/config", async (c) => {
+    const projectId = c.req.query("projectId");
+    let rootPath = cwd;
+    let trusted = false;
+    if (projectId !== undefined) {
+      const project = await mcpProject(projectId);
+      ensureCurrentTrust(project);
+      rootPath = project.rootPath;
+      trusted = project.trusted;
+    }
+    const loaded = await loadMcpConfig({ agentDir, cwd: rootPath, projectTrusted: trusted });
+    const servers = loaded.servers.map((entry) => {
+      const cfg = entry.config as unknown as Record<string, unknown>;
+      const isHttp = typeof cfg.url === "string";
+      const scope = entry.override !== undefined ? "project" : (entry.scope ?? "global");
+      return {
+        name: entry.name,
+        enabled: cfg.enabled !== false,
+        scope,
+        editable: entry.scope !== "extension" && entry.override === undefined,
+        transport: isHttp ? ("http" as const) : ("stdio" as const),
+        ...(isHttp ? { url: cfg.url as string } : {}),
+        ...(!isHttp && typeof cfg.command === "string" ? { command: cfg.command } : {}),
+        ...(!isHttp && Array.isArray(cfg.args) ? { args: cfg.args.filter((a): a is string => typeof a === "string") } : {}),
+        ...(!isHttp && typeof cfg.cwd === "string" ? { cwd: cfg.cwd } : {}),
+        ...(typeof cfg.description === "string" ? { description: cfg.description } : {}),
+        ...(typeof cfg.exposure === "string" ? { exposure: cfg.exposure } : {}),
+        ...(typeof cfg.timeout === "number" ? { timeout: cfg.timeout } : {}),
+        headerKeys: object(cfg.headers) ? Object.keys(cfg.headers) : [],
+        envKeys: object(cfg.env) ? Object.keys(cfg.env) : [],
+      };
+    });
+    return c.json({ servers, canWriteProject: Boolean(projectId && trusted) });
   });
 
   app.get("/api/settings/mcp", async (c) => {
@@ -212,7 +420,122 @@ export function settingsRoutes(options: SettingsOptions): Hono {
       return { ...current, mcpServers: { ...servers, [name]: { ...server, enabled } } };
     }, { validate, beforeReplace: selection && (() => ensureCurrentTrust(selection)) });
     options.notify?.({ customType: "rspi-settings", data: { section: "mcp" } }, selection?.local ? projectId : undefined);
+    options.onConfigChanged?.("mcp", selection?.local ? projectId : undefined);
     return c.json({ name, enabled });
+  });
+
+  app.post("/api/settings/mcp/servers", async (c) => {
+    const body = await jsonObject(c);
+    const name = validateMcpName(body.name);
+    const scope = body.scope === "project" ? "project" : "global";
+    const projectId = typeof body.projectId === "string" && body.projectId ? body.projectId : undefined;
+    const target = await writableMcpTarget(scope, projectId);
+    const entry = await buildMcpEntry(name, body, scope);
+
+    const guard = target.existing
+      ? {
+          validate: async () => {
+            if (target.local && projectId && target.project) {
+              const refreshed = await mcpProject(projectId);
+              ensureCurrentTrust(refreshed);
+              if (!refreshed.trusted || refreshed.file !== target.path) throw mcpScopeChanged();
+            } else if (!target.local) {
+              if (await canonicalMcpFile(globalMcp).catch(() => undefined) !== target.path) throw mcpScopeChanged();
+            }
+          },
+          beforeReplace: target.project ? () => ensureCurrentTrust(target.project!) : undefined,
+        }
+      : undefined;
+
+    await updateJson<Record<string, unknown>>(
+      target.path,
+      { autoEnableCodemode: false, mcpServers: {} },
+      (current) => {
+        if (!object(current)) throw new HTTPException(409, { message: "MCP 配置必须是 JSON 对象" });
+        const servers = object(current.mcpServers) ? { ...current.mcpServers } : {};
+        if (Object.hasOwn(servers, name)) {
+          throw new HTTPException(409, { message: `MCP 服务「${name}」已存在` });
+        }
+        const clash = Object.keys(servers).find((other) => mcpNamespace(other) === mcpNamespace(name));
+        if (clash) {
+          throw new HTTPException(409, { message: `服务名称「${name}」与「${clash}」命名空间冲突` });
+        }
+        servers[name] = entry;
+        return { ...current, mcpServers: servers };
+      },
+      guard,
+    );
+    options.notify?.({ customType: "rspi-settings", data: { section: "mcp" } }, target.local ? projectId : undefined);
+    options.onConfigChanged?.("mcp", target.local ? projectId : undefined);
+    return c.json({ name, scope }, 201);
+  });
+
+  app.put("/api/settings/mcp/servers/:name", async (c) => {
+    const name = validateMcpName(c.req.param("name"));
+    const body = await jsonObject(c);
+    const projectId = typeof body.projectId === "string" && body.projectId ? body.projectId : undefined;
+    const selection = projectId === undefined ? undefined : await mcpSelection(name, await mcpProject(projectId));
+    if (selection && selection.scope === "extension") {
+      throw new HTTPException(400, { message: "扩展内置注册的 MCP 服务无法在此编辑" });
+    }
+    const canonical = selection?.canonical ?? await canonicalMcpFile(globalMcp);
+    const scope: "global" | "project" = selection?.local ? "project" : "global";
+    const validate = projectId !== undefined && selection
+      ? () => validateMcpSelection(name, projectId, selection)
+      : async () => {
+        if (await canonicalMcpFile(globalMcp).catch(() => undefined) !== canonical) throw mcpScopeChanged();
+      };
+
+    // Read existing entry first so buildMcpEntry can validate async while preserving untouched secrets.
+    let existingEntry: Record<string, unknown> | undefined;
+    const loaded = await loadMcpConfig({
+      agentDir,
+      cwd: selection?.rootPath ?? cwd,
+      projectTrusted: selection?.trusted ?? false,
+    });
+    const matched = loaded.servers.find((s) => s.name === name);
+    if (matched && object(matched.config)) existingEntry = matched.config as unknown as Record<string, unknown>;
+    const updatedEntry = await buildMcpEntry(name, body, scope, existingEntry);
+
+    await updateJson<Record<string, unknown>>(canonical, {}, (current) => {
+      const servers = object(current) ? current.mcpServers : undefined;
+      if (!object(servers) || !Object.hasOwn(servers, name)) {
+        throw selection ? mcpScopeChanged() : unknownMcp();
+      }
+      return { ...current, mcpServers: { ...servers, [name]: updatedEntry } };
+    }, { validate, beforeReplace: selection && (() => ensureCurrentTrust(selection)) });
+
+    options.notify?.({ customType: "rspi-settings", data: { section: "mcp" } }, selection?.local ? projectId : undefined);
+    options.onConfigChanged?.("mcp", selection?.local ? projectId : undefined);
+    return c.json({ name, scope });
+  });
+
+  app.delete("/api/settings/mcp/servers/:name", async (c) => {
+    const name = validateMcpName(c.req.param("name"));
+    const projectId = c.req.query("projectId");
+    const selection = projectId === undefined ? undefined : await mcpSelection(name, await mcpProject(projectId));
+    if (selection && selection.scope === "extension") {
+      throw new HTTPException(400, { message: "扩展内置注册的 MCP 服务无法删除" });
+    }
+    const canonical = selection?.canonical ?? await canonicalMcpFile(globalMcp);
+    const validate = projectId !== undefined && selection
+      ? () => validateMcpSelection(name, projectId, selection)
+      : async () => {
+        if (await canonicalMcpFile(globalMcp).catch(() => undefined) !== canonical) throw mcpScopeChanged();
+      };
+    await updateJson<Record<string, unknown>>(canonical, {}, (current) => {
+      const servers = object(current) ? current.mcpServers : undefined;
+      if (!object(servers) || !Object.hasOwn(servers, name)) {
+        throw selection ? mcpScopeChanged() : unknownMcp();
+      }
+      const nextServers = { ...servers };
+      delete nextServers[name];
+      return { ...current, mcpServers: nextServers };
+    }, { validate, beforeReplace: selection && (() => ensureCurrentTrust(selection)) });
+
+    options.notify?.({ customType: "rspi-settings", data: { section: "mcp" } }, selection?.local ? projectId : undefined);
+    options.onConfigChanged?.("mcp", selection?.local ? projectId : undefined);
+    return c.body(null, 204);
   });
 
   app.get("/api/settings/permissions", (c) => {

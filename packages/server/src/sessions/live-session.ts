@@ -1,11 +1,66 @@
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import type { WsClientMessage, WsServerMessage, SessionState, SlashCommandItem, WorkspaceChange } from "@rspi/protocol";
+import type {
+  PermissionMode,
+  SessionState,
+  SlashCommandItem,
+  ThinkingLevel,
+  WorkspaceChange,
+  WsClientMessage,
+  WsServerMessage,
+} from "@rspi/protocol";
 import type { SessionEntry, RpcSessionState, JsonAgentSessionEvent, RpcExtensionUIRequest, RpcExtensionUIResponse } from "@earendil-works/pi-coding-agent";
 import { HTTPException } from "hono/http-exception";
+import { sanitizeSessionTitle } from "./auto-title.js";
 import { dialogFinished, dialogOpening } from "./dialog-lifecycle.js";
 import type { SessionPoolOptions, SessionTarget } from "./pool.js";
 import { rpcError, SessionRpc } from "./rpc.js";
+
+interface InitialSessionMeta {
+  permissionMode: PermissionMode;
+  hasName: boolean;
+  hasUserMessage: boolean;
+}
+
+async function readInitialSessionMeta(sessionFile: string): Promise<InitialSessionMeta> {
+  let permissionMode: PermissionMode = "default";
+  let hasName = false;
+  let hasUserMessage = false;
+  try {
+    const raw = await readFile(sessionFile, "utf8");
+    const lines = raw.trim().split("\n");
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      if (
+        !line.includes('"rspi-permission"') &&
+        !line.includes('"session_info"') &&
+        !line.includes('"role":"user"') &&
+        !line.includes('"role": "user"')
+      ) {
+        continue;
+      }
+      const entry = JSON.parse(line) as {
+        type?: string;
+        customType?: string;
+        name?: unknown;
+        data?: { mode?: unknown };
+        message?: { role?: unknown };
+      };
+      if (entry.type === "custom" && entry.customType === "rspi-permission") {
+        if (entry.data?.mode === "yolo") permissionMode = "yolo";
+        else if (entry.data?.mode === "default") permissionMode = "default";
+      } else if (entry.type === "session_info") {
+        hasName = typeof entry.name === "string" && entry.name.trim().length > 0;
+      } else if (entry.type === "message" && entry.message?.role === "user") {
+        hasUserMessage = true;
+      }
+    }
+  } catch {
+    // 尚无会话文件或无法读取时回退默认状态
+  }
+  return { permissionMode, hasName, hasUserMessage };
+}
 
 type EventFrame = Extract<WsServerMessage, { type: "event" }>;
 type Dialog = Extract<RpcExtensionUIRequest, { method: "select" | "confirm" | "input" | "editor" }>;
@@ -63,8 +118,12 @@ export class LiveSession {
   private metricsVersion = 0;
   private agentRunning = false;
   private readonly activeTasks = new Set<string>();
-  private current: SessionState = { status: "idle", pendingUiCount: 0 };
+  private current: SessionState = { status: "idle", pendingUiCount: 0, permissionMode: "default" };
   private seq: number;
+  private readonly sessionFile: string;
+  private readonly rootPath: string;
+  private autoTitleEligible = false;
+  private autoTitleController?: AbortController;
 
   constructor(
     target: SessionTarget,
@@ -75,6 +134,8 @@ export class LiveSession {
     trustedAtStart?: boolean,
   ) {
     this.seq = seq;
+    this.sessionFile = target.sessionFile;
+    this.rootPath = target.rootPath;
     this.events = new Ring(options.bufferSize);
     this.cursors = new Ring(options.bufferSize + 1);
     this.rpc = new SessionRpc({
@@ -93,8 +154,12 @@ export class LiveSession {
   get lastSeq() { return this.seq; }
 
   async start() {
+    const initialMeta = readInitialSessionMeta(this.sessionFile);
     await this.rpc.start();
     this.ensureOpen();
+    const meta = await initialMeta;
+    this.current = { ...this.current, permissionMode: meta.permissionMode };
+    this.autoTitleEligible = !meta.hasName && !meta.hasUserMessage;
     // RpcClient.start 只等待 100 毫秒；get_state 成功才说明 Pi 已实际加载会话。
     // 若扩展在启动时就发出对话，先允许页面订阅和回复。
     const state = this.rpc.client.getState().catch(async (error) => {
@@ -102,6 +167,12 @@ export class LiveSession {
       if (!this.pending.size || this.current.status === "reclaimed") throw error;
       return (await this.rpc.command<"get_state">({ type: "get_state" })).data;
     }).then(result => {
+      if (result.model && !this.current.model && this.current.status !== "reclaimed") {
+        this.current = {
+          ...this.current,
+          model: { provider: result.model.provider, modelId: result.model.id },
+        };
+      }
       this.handshake.abort();
       this.touch();
       return result;
@@ -136,10 +207,25 @@ export class LiveSession {
     const version = ++this.metricsVersion;
     try {
       const [state, stats] = await Promise.all([initialState ?? this.rpc.client.getState(), this.rpc.client.getSessionStats()]);
+      let availableThinkingLevels: ThinkingLevel[] | undefined = this.current.availableThinkingLevels;
+      if (state.thinkingLevel !== undefined) {
+        try {
+          const levels = await this.rpc.command<"get_available_thinking_levels">({
+            type: "get_available_thinking_levels",
+          });
+          if (Array.isArray(levels.data?.levels)) availableThinkingLevels = levels.data.levels;
+        } catch {
+          // 兼容不返回思考级别列表的精简测试夹具
+        }
+      }
       if (version !== this.metricsVersion || this.current.status === "reclaimed") return;
       this.current = {
-        ...this.current, model: state.model && { provider: state.model.provider, modelId: state.model.id },
-        contextUsage: stats.contextUsage, usage: { tokens: stats.tokens, cost: stats.cost },
+        ...this.current,
+        model: state.model && { provider: state.model.provider, modelId: state.model.id },
+        ...(state.thinkingLevel !== undefined ? { thinkingLevel: state.thinkingLevel } : {}),
+        ...(availableThinkingLevels ? { availableThinkingLevels } : {}),
+        contextUsage: stats.contextUsage,
+        usage: { tokens: stats.tokens, cost: stats.cost },
       };
       this.publish({ type: "session_state", state: this.current });
     } catch { /* RPC 退出时由子进程监听器发送 reclaimed。 */ }
@@ -181,7 +267,18 @@ export class LiveSession {
   }
 
   private trackTask(entry: SessionEntry) {
-    if (entry.type !== "custom" || entry.customType !== "rspi-task") return;
+    if (entry.type !== "custom") return;
+    if (entry.customType === "rspi-permission") {
+      const data = entry.data as { mode?: unknown } | undefined;
+      if (data?.mode === "yolo" || data?.mode === "default") {
+        if (this.current.permissionMode !== data.mode) {
+          this.current = { ...this.current, permissionMode: data.mode };
+          this.publish({ type: "session_state", state: this.current });
+        }
+      }
+      return;
+    }
+    if (entry.customType !== "rspi-task") return;
     const data = entry.data;
     if (!data || typeof data !== "object" || !("taskId" in data) || typeof data.taskId !== "string" || !("status" in data)) return;
     if (data.status === "running") this.activeTasks.add(data.taskId);
@@ -217,6 +314,10 @@ export class LiveSession {
       }
       this.publish(frame);
       if (event.type === "entry_appended") this.trackTask(event.entry);
+      if (event.type === "session_info_changed" && typeof event.name === "string" && event.name.trim()) {
+        this.autoTitleEligible = false;
+        this.autoTitleController?.abort();
+      }
       if (event.type === "agent_start" || event.type === "compaction_start" || event.type === "auto_retry_start") {
         this.setRunning(true);
       } else if (event.type === "compaction_end" && event.reason === "manual") {
@@ -271,7 +372,7 @@ export class LiveSession {
     }
   }
 
-  async setSessionName(name: string): Promise<void> {
+  private async applySessionName(name: string): Promise<void> {
     this.ensureOpen();
     this.commands++;
     this.touch();
@@ -282,6 +383,47 @@ export class LiveSession {
     } finally {
       this.commands--;
       this.touch();
+    }
+  }
+
+  async setSessionName(name: string): Promise<void> {
+    this.autoTitleEligible = false;
+    this.autoTitleController?.abort();
+    await this.applySessionName(name);
+  }
+
+  private async runAutoTitle(input: {
+    userText: string;
+    files?: readonly string[];
+    attachments?: readonly string[];
+    hasImages?: boolean;
+  }): Promise<void> {
+    const controller = new AbortController();
+    this.autoTitleController?.abort();
+    this.autoTitleController = controller;
+    try {
+      const raw = await this.options.generateTitle({
+        agentDir: this.options.agentDir,
+        cwd: this.rootPath,
+        model: this.current.model,
+        userText: input.userText,
+        files: input.files,
+        attachments: input.attachments,
+        hasImages: input.hasImages,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || this.current.status === "reclaimed") return;
+      const title = raw ? sanitizeSessionTitle(raw) : null;
+      if (!title) return;
+      await this.applySessionName(title);
+    } catch (error) {
+      // 自动重命名属于增强能力，失败时记录告警并保留默认名称，不影响正常对话。
+      if (!controller.signal.aborted && this.current.status !== "reclaimed") {
+        const msg = error instanceof Error ? error.message : String(error);
+        console.warn(`RSPi 应用自动会话名称失败: ${msg}`);
+      }
+    } finally {
+      if (this.autoTitleController === controller) this.autoTitleController = undefined;
     }
   }
 
@@ -440,14 +582,51 @@ export class LiveSession {
           }
           this.resolveDialog(response.id);
         } finally { this.answering.delete(response.id); }
+      } else if (message.type === "set_permission_mode") {
+        await this.rpc.command<"prompt">({
+          type: "prompt",
+          message: message.mode === "yolo" ? "/yolo yolo" : "/yolo default",
+        });
+        if (this.current.status !== "reclaimed" && this.current.permissionMode !== message.mode) {
+          this.current = { ...this.current, permissionMode: message.mode };
+          this.publish({ type: "session_state", state: this.current });
+        }
       } else if (message.type === "prompt") {
         const before = this.settled;
         const refs = message.attachments?.map(id => `@${id}`).join(" ");
+        const fileRefs = message.files?.length
+          ? message.files.map((file) => JSON.stringify(file)).join(" ")
+          : "";
+        const baseText = message.text.trim()
+          ? message.text
+          : (fileRefs || refs || message.images?.length)
+            ? "请查看并分析附带的文件。"
+            : "";
+        const fullMessage = [baseText, fileRefs, refs].filter(Boolean).join("\n");
         const result = await this.rpc.command<"prompt">({
-          type: "prompt", message: refs ? [message.text, refs].filter(Boolean).join("\n") : message.text,
+          type: "prompt", message: fullMessage,
           images: message.images, streamingBehavior: message.mode,
         });
-        if (result.data.disposition !== "handled" && before === this.settled) this.setRunning(true);
+        if (result.data.disposition !== "handled") {
+          if (before === this.settled) this.setRunning(true);
+          if (this.autoTitleEligible && !message.text.trim().startsWith("/")) {
+            this.autoTitleEligible = false;
+            void this.runAutoTitle({
+              userText: message.text,
+              files: message.files,
+              attachments: message.attachments,
+              hasImages: Boolean(message.images?.length),
+            });
+          }
+        }
+      } else if (message.type === "set_model") {
+        const { thinkingLevel, ...command } = message;
+        await this.rpc.command(command);
+        this.current = { ...this.current, model: { provider: command.provider, modelId: command.modelId } };
+        if (thinkingLevel !== undefined) {
+          await this.rpc.command({ type: "set_thinking_level", level: thinkingLevel });
+        }
+        void this.refreshMetrics();
       } else {
         await this.rpc.command(message);
         if (message.type !== "abort") void this.refreshMetrics();
@@ -463,6 +642,9 @@ export class LiveSession {
 
   markClosed() {
     if (this.current.status === "reclaimed") return;
+    this.autoTitleEligible = false;
+    this.autoTitleController?.abort();
+    this.autoTitleController = undefined;
     clearTimeout(this.idleTimer);
     this.current = { ...this.current, status: "reclaimed", pendingUiCount: 0 };
     this.finishStartup?.();

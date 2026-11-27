@@ -1,6 +1,7 @@
 import { isAbsolute, relative, sep } from "node:path";
 import type { WorkspaceChange } from "@rspi/protocol";
 import { HTTPException } from "hono/http-exception";
+import { defaultGenerateSessionTitle, type SessionTitleGenerator } from "./auto-title.js";
 import { LiveSession } from "./live-session.js";
 import { rpcError } from "./rpc.js";
 
@@ -20,6 +21,7 @@ export interface SessionPoolOptions {
   idleTtlMs?: number;
   dataRoots?: readonly string[];
   bufferSize?: number;
+  generateTitle?: SessionTitleGenerator;
 }
 
 interface Slot {
@@ -44,6 +46,7 @@ export class SessionPool {
       idleTtlMs: options.idleTtlMs ?? 30 * 60_000,
       dataRoots: options.dataRoots ?? [],
       bufferSize: options.bufferSize ?? 1024,
+      generateTitle: options.generateTitle ?? defaultGenerateSessionTitle,
     };
     for (const key of ["maxSessions", "idleTtlMs", "bufferSize"] as const) {
       if (!Number.isSafeInteger(this.options[key]) || this.options[key] < 1) throw new RangeError(`无效配置 ${key}`);
@@ -67,6 +70,14 @@ export class SessionPool {
   notifyProjectChange(projectId: string | undefined, change: WorkspaceChange) {
     for (const {target, live} of this.slots.values()) {
       if (projectId === undefined || target.projectId === projectId) live.notifyProjectChange(change);
+    }
+  }
+
+  reclaimIdleSessions(projectId?: string) {
+    for (const { target, live } of this.slots.values()) {
+      if (projectId === undefined || target.projectId === projectId) {
+        live.reclaimWhenIdle(true);
+      }
     }
   }
 

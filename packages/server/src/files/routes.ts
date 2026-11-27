@@ -79,7 +79,9 @@ export function fileRoutes(
   });
   app.post("/api/projects/:pid/uploads", async (c) => {
     const project = await getProject(c.req.param("pid"));
-    const path = await uploadFile(c.req.raw, project.rootPath);
+    const rename = c.req.query("rename");
+    const autoRename = rename === "true" || rename === "1";
+    const path = await uploadFile(c.req.raw, project.rootPath, { autoRename });
     notify?.(project.id, { customType: "rspi-files", data: { paths: [path] } });
     return c.json({ path }, 201);
   });

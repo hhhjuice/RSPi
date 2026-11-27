@@ -72,3 +72,30 @@ it("真实权限钩子在 RPC 请求确认，yolo 仅对当前父会话生效", 
   ).toMatchObject({ block: true });
   expect(h.ui.confirm).toHaveBeenCalledTimes(1);
 });
+
+it("yolo 权限模式支持显式参数、写入会话条目并在 session_start 恢复", async () => {
+  const h = extensionHarness(permission, cwd);
+  const event = { toolName: "bash", input: { command: "date" } };
+  h.ui.confirm.mockResolvedValue(false);
+
+  // 显式开启 yolo，写入 rspi-permission 条目
+  await h.command("yolo", "yolo");
+  expect(h.entries.at(-1)).toMatchObject({ customType: "rspi-permission", data: { mode: "yolo" } });
+  expect(await h.emit("tool_call", event)).toBeUndefined();
+
+  // 重新触发 session_start 应保持上次持久化的 yolo 模式
+  await h.emit("session_start", {});
+  expect(await h.emit("tool_call", event)).toBeUndefined();
+
+  // 显式切回 default 后恢复审批拦截
+  await h.command("yolo", "default");
+  expect(h.entries.at(-1)).toMatchObject({ customType: "rspi-permission", data: { mode: "default" } });
+  await h.emit("session_start", {});
+  expect(await h.emit("tool_call", event)).toMatchObject({ block: true });
+
+  // 子智能体启动始终忽略持久化的 yolo 状态
+  await h.command("yolo", "on");
+  vi.stubEnv("RSPI_SUBAGENT", "1");
+  await h.emit("session_start", {});
+  expect(await h.emit("tool_call", event)).toMatchObject({ block: true });
+});

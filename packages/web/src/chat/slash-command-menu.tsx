@@ -5,6 +5,7 @@ import {
   Download,
   FileText,
   Minimize2,
+  Paperclip,
   ShieldOff,
   Sparkles,
   Terminal,
@@ -40,6 +41,10 @@ export interface SlashCommandMenuProps {
   activeIndex: number;
   onHighlight: (index: number) => void;
   onSelect: (command: ResolvedSlashCommand) => void;
+  showUploadAction?: boolean;
+  uploadDisabled?: boolean;
+  onUploadClick?: () => void;
+  onClose?: () => void;
 }
 
 export function SlashCommandMenu({
@@ -47,7 +52,12 @@ export function SlashCommandMenu({
   activeIndex,
   onHighlight,
   onSelect,
+  showUploadAction = false,
+  uploadDisabled = false,
+  onUploadClick,
+  onClose,
 }: SlashCommandMenuProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -55,12 +65,55 @@ export function SlashCommandMenu({
     active?.scrollIntoView?.({ block: "nearest" });
   }, [activeIndex]);
 
+  useEffect(() => {
+    if (!showUploadAction || !onClose) return;
+    const handlePointer = (event: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        onClose();
+      }
+    };
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    document.addEventListener("mousedown", handlePointer);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handlePointer);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [showUploadAction, onClose]);
+
   return (
     <div
+      ref={containerRef}
       role="listbox"
       aria-label="快捷命令列表"
       className="animate-popover-in absolute inset-x-0 bottom-full z-30 mb-2 overflow-hidden rounded-2xl border border-black/[0.09] bg-white/[0.96] backdrop-blur-xl shadow-popover"
     >
+      {showUploadAction && onUploadClick && (
+        <div className="border-b border-border p-1.5">
+          <button
+            type="button"
+            disabled={uploadDisabled}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => onUploadClick()}
+            className="flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-accent/80 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+          >
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary/12 text-primary">
+              <Paperclip className="h-3.5 w-3.5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-[12.5px] font-semibold text-foreground">上传文件</div>
+              <p className="truncate text-[11.5px] text-subtle-foreground">
+                {uploadDisabled
+                  ? "请先选择工作区项目再上传文件"
+                  : "选择遥感影像、矢量、文档或图片发送给 Agent"}
+              </p>
+            </div>
+          </button>
+        </div>
+      )}
+
       <div className="flex items-center justify-between border-b border-border px-3.5 py-2 text-[11px] text-subtle-foreground">
         <span className="font-medium text-muted-foreground">快捷命令</span>
         <span className="hidden sm:inline">↑↓ 选择 · Enter 确认 · Tab 补全 · Esc 关闭</span>

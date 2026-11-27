@@ -1,11 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { link, lstat, open, unlink, type FileHandle } from "node:fs/promises";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import busboy from "busboy";
 import { HTTPException } from "hono/http-exception";
 import { ensureProjectDirectory, fileError, resolveAllowedFile } from "./paths.js";
+
+function numberedFilename(filename: string, index: number): string {
+  const ext = extname(filename);
+  const stem = ext && ext.length < filename.length ? filename.slice(0, -ext.length) : filename;
+  const candidate = `${stem}-${index}${ext}`;
+  return Buffer.byteLength(candidate) <= 255 ? candidate : `${stem.slice(0, Math.max(1, 200 - ext.length))}-${index}${ext}`;
+}
 
 function badMultipart(message: string) {
   return new HTTPException(400, { message });
@@ -59,7 +66,11 @@ async function receiveFile(request: Request, stage: FileHandle): Promise<string>
   return filename;
 }
 
-export async function uploadFile(request: Request, root: string): Promise<string> {
+export async function uploadFile(
+  request: Request,
+  root: string,
+  options?: { autoRename?: boolean },
+): Promise<string> {
   const directory = await ensureProjectDirectory(root, "inputs");
   const stagePath = join(directory, ".upload-" + randomUUID());
   const stage = await open(stagePath, "wx", 0o600).catch(fileError);
@@ -85,15 +96,21 @@ export async function uploadFile(request: Request, root: string): Promise<string
     if (current !== directory || !await isOurStage()) {
       throw new HTTPException(409, { message: "Upload directory changed" });
     }
-    try {
-      await link(stagePath, join(directory, filename));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-        throw new HTTPException(409, { message: "File already exists" });
+    const maxAttempts = options?.autoRename ? 99 : 1;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const targetName = attempt === 1 ? filename : numberedFilename(filename, attempt);
+      try {
+        await link(stagePath, join(directory, targetName));
+        return "inputs/" + targetName;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+          if (attempt < maxAttempts) continue;
+          throw new HTTPException(409, { message: "File already exists" });
+        }
+        fileError(error);
       }
-      fileError(error);
     }
-    return "inputs/" + filename;
+    throw new HTTPException(409, { message: "File already exists" });
   } finally {
     try {
       if (await isOurStage()) {

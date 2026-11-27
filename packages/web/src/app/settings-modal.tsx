@@ -22,10 +22,10 @@ export function SettingsModal() {
         if (!next) closeSettings();
       }}
     >
-      <DialogContent className="h-[min(580px,84vh)] max-w-[740px] gap-0 overflow-hidden p-0">
+      <DialogContent className="h-[min(640px,86vh)] max-w-[820px] gap-0 overflow-hidden p-0">
         <DialogTitle className="sr-only">偏好设置</DialogTitle>
         <DialogDescription className="sr-only">
-          配置默认分析模型、扩展服务、安全审批规则与项目记忆
+          配置模型与提供商、MCP 连接、安全审批规则与项目记忆
         </DialogDescription>
         <SettingsPanel
           projectId={activeProjectId}

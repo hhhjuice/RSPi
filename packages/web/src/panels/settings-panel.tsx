@@ -1,12 +1,11 @@
 import {
   BookOpen,
   Code2,
-  Cpu,
   Plug,
   Plus,
-  RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -14,20 +13,13 @@ import { useCallback, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { restApi, type MemoryFile } from "@/protocol/rest";
 import type { SettingsSectionId } from "@/stores/layout-store";
-import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceStore, useWorkspaceVersion } from "@/stores/workspace-store";
+import { McpSettings } from "./mcp-settings";
+import { ModelSettings } from "./model-settings";
 import { errorMessage, useResource } from "./use-resource";
 
 interface PermissionRule {
@@ -74,216 +66,6 @@ function normalizePermissions(raw: Record<string, unknown> | undefined): Permiss
       ? raw.uploadConfirmBytes
       : 524_288_000;
   return { rules, bashAllowlist, uploadConfirmBytes };
-}
-
-function serviceStatusMeta(state: string, enabled: boolean): {
-  label: string;
-  variant: "success" | "secondary" | "warning" | "destructive";
-} {
-  if (!enabled || state === "disabled") return { label: "已停用", variant: "secondary" };
-  if (state === "connected") return { label: "已连接", variant: "success" };
-  if (state === "error" || state === "failed") return { label: "连接异常", variant: "destructive" };
-  return { label: "未连接", variant: "warning" };
-}
-
-function ModelSettings() {
-  const { data, error, reload } = useResource(
-    restApi.getModelSettings,
-    useWorkspaceVersion("settings/models"),
-  );
-  const [chosen, setChosen] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState("");
-  const current = data?.models.findIndex(
-    (m) => m.provider === data.defaultModel?.provider && m.id === data.defaultModel?.modelId,
-  );
-  const activeIndex = chosen || (current != null && current >= 0 ? String(current) : "");
-  const activeModel = activeIndex ? data?.models[Number(activeIndex)] : undefined;
-
-  async function save() {
-    const model = data?.models[Number(chosen)];
-    if (!model || !chosen) return;
-    const selectedSession = useSessionStore.getState().activeSessionId;
-    setBusy(true);
-    setNotice("");
-    try {
-      await restApi.setDefaultModel(model.provider, model.id);
-      const session = useSessionStore.getState();
-      if (
-        selectedSession &&
-        selectedSession === session.activeSessionId &&
-        session.connectionStatus === "connected"
-      ) {
-        session.setModel(model.provider, model.id);
-      }
-      setNotice("已更新默认模型");
-      setChosen("");
-      reload();
-    } catch (e) {
-      setNotice(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="space-y-4">
-      <div>
-        <h3 className="text-[14px] font-semibold text-foreground">默认分析模型</h3>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          选择用于对话与遥感推理的默认语言模型。
-        </p>
-      </div>
-
-      {error ? (
-        <div role="alert" className="rounded-xl border border-red-200 bg-red-50/70 p-3 text-xs text-red-700">
-          {error}{" "}
-          <button type="button" onClick={reload} className="underline ml-1 cursor-pointer">
-            重试
-          </button>
-        </div>
-      ) : (
-        <div className="space-y-3 rounded-2xl border border-border bg-surface p-4 shadow-card">
-          <div className="space-y-1.5">
-            <label className="text-xs font-medium text-foreground">模型选择</label>
-            <Select
-              value={activeIndex || undefined}
-              disabled={!data || busy || data.models.length === 0}
-              onValueChange={(val) => {
-                setChosen(val);
-                setNotice("");
-              }}
-            >
-              <SelectTrigger aria-label="默认模型">
-                <SelectValue placeholder={data ? "请选择模型" : "正在读取模型列表…"} />
-              </SelectTrigger>
-              <SelectContent>
-                {data?.models.map((m, i) => (
-                  <SelectItem key={`${m.provider}/${m.id}`} value={String(i)}>
-                    {m.name && m.name !== m.id ? `${m.name} (${m.provider})` : `${m.provider} / ${m.id}`}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          {activeModel && (
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-              <Badge variant="secondary">{activeModel.provider}</Badge>
-              {activeModel.contextWindow && (
-                <Badge variant="secondary">
-                  上下文 {Math.round(activeModel.contextWindow / 1000)}K
-                </Badge>
-              )}
-              {activeModel.input?.includes("image") && (
-                <Badge variant="default">支持影像视觉</Badge>
-              )}
-              {activeModel.reasoning && <Badge variant="secondary">深度推理</Badge>}
-            </div>
-          )}
-
-          <div className="flex items-center justify-between pt-1">
-            <span role="status" className="text-xs text-muted-foreground">
-              {notice}
-            </span>
-            <Button size="sm" disabled={!chosen || busy} onClick={() => void save()}>
-              应用模型
-            </Button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function McpSettings({ projectId }: { projectId?: string }) {
-  const loadMcpStatus = useSessionStore((s) => s.loadMcpStatus);
-  const load = useCallback(() => loadMcpStatus(projectId), [loadMcpStatus, projectId]);
-  const { data, error, reload } = useResource(load, useWorkspaceVersion("settings/mcp"));
-  const [busyName, setBusyName] = useState<string | null>(null);
-  const [notice, setNotice] = useState("");
-
-  async function toggle(name: string, enabled: boolean) {
-    setBusyName(name);
-    setNotice("");
-    try {
-      await restApi.setMcpEnabled(name, enabled, projectId);
-      setNotice(enabled ? `已启用「${name}」` : `已停用「${name}」`);
-      reload();
-    } catch (e) {
-      setNotice(errorMessage(e));
-    } finally {
-      setBusyName(null);
-    }
-  }
-
-  return (
-    <div className="space-y-4">
-      <div className="flex items-start justify-between gap-3 pr-9">
-        <div>
-          <h3 className="text-[14px] font-semibold text-foreground">扩展算法服务</h3>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            管理已接入的遥感算法与外部工具服务。
-          </p>
-        </div>
-        <Button size="xs" variant="outline" onClick={reload}>
-          <RefreshCw className="h-3 w-3" />
-          刷新
-        </Button>
-      </div>
-
-      {error && (
-        <div role="alert" className="rounded-xl border border-red-200 bg-red-50/70 p-3 text-xs text-red-700">
-          {error}
-        </div>
-      )}
-
-      {!data && !error && (
-        <p className="py-6 text-center text-xs text-muted-foreground">正在获取服务状态…</p>
-      )}
-
-      {data?.servers.length === 0 && (
-        <div className="rounded-2xl border border-dashed border-border-strong bg-surface/60 px-4 py-8 text-center text-xs text-muted-foreground">
-          尚未配置任何扩展服务
-        </div>
-      )}
-
-      {data && data.servers.length > 0 && (
-        <div className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface shadow-card">
-          {data.servers.map((s) => {
-            const meta = serviceStatusMeta(s.state, s.enabled);
-            return (
-              <div key={s.name} className="flex items-center justify-between gap-3 px-4 py-3">
-                <div className="min-w-0 space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="truncate text-[13px] font-semibold text-foreground">
-                      {s.name}
-                    </span>
-                    <Badge variant={meta.variant}>{meta.label}</Badge>
-                  </div>
-                  <div className="text-[11.5px] text-muted-foreground">
-                    可用能力 {s.tools.length} 项
-                  </div>
-                </div>
-                <Switch
-                  aria-label={`${s.enabled ? "停用" : "启用"} ${s.name}`}
-                  checked={s.enabled}
-                  disabled={busyName !== null}
-                  onCheckedChange={(checked) => void toggle(s.name, checked)}
-                />
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {notice && (
-        <p role="status" className="text-xs text-muted-foreground">
-          {notice}
-        </p>
-      )}
-    </div>
-  );
 }
 
 function PermissionsSettings() {
@@ -698,9 +480,9 @@ function MemorySettings({ projectId }: { projectId?: string }) {
   );
 }
 
-const navItems: ReadonlyArray<{ id: SettingsSectionId; label: string; icon: typeof Cpu }> = [
-  { id: "model", label: "默认模型", icon: Cpu },
-  { id: "mcp", label: "扩展服务", icon: Plug },
+const navItems: ReadonlyArray<{ id: SettingsSectionId; label: string; icon: typeof Sparkles }> = [
+  { id: "model", label: "模型", icon: Sparkles },
+  { id: "mcp", label: "MCP", icon: Plug },
   { id: "permissions", label: "安全与审批", icon: ShieldCheck },
   { id: "memory", label: "项目记忆", icon: BookOpen },
 ];
