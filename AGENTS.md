@@ -1,6 +1,6 @@
 # 仓库指南
 
-本仓库为 **RSPi**（基于 `@earendil-works/pi-coding-agent@1.6.1` 的遥感 Agent），架构设计以 [docs/architecture.md](./docs/architecture.md) 为准。
+本仓库为 **RSPi**（基于 `@earendil-works/pi-coding-agent@1.6.1` 的遥感 Agent），项目概览见 [README.md](./README.md)，架构设计以 [docs/architecture.md](./docs/architecture.md) 为准，联调与影像验证记录见 [docs/stage3/verification.md](./docs/stage3/verification.md)。
 
 ## 项目结构 & 模块组织
 
@@ -31,7 +31,7 @@
 ## 测试指南
 
 - 框架：Vitest，测试文件命名为 `*.test.ts`，通过 `pnpm test` 执行。
-- 关键模块需覆盖：扩展加载顺序、矢量 CRS 守卫、`bashAllowlist` 元字符拦截、SQLite WAL 单飞上传与路径改写，以及 Web 后端的会话池/断线恢复/审批挂起、Range 文件服务与 `realpath` 校验、栅格视图渲染与 CRS 查询。
+- 关键模块需覆盖：扩展加载顺序与跨提供商工具 JSON Schema 审计、矢量 CRS 守卫、`bashAllowlist` 元字符拦截、SQLite WAL 单飞上传与伴随文件（含无扩展名 ENVI `.hdr`）路径改写，以及 Web 后端的会话池/断线恢复/审批挂起、显式项目信任与项目级 MCP 启停、Range 文件服务与 `realpath` 校验、栅格视图渲染与 CRS 查询。
 
 ## 架构与安全约束
 

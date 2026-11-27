@@ -145,7 +145,7 @@ rspi/
 │   │       ├── extensions.ts    # 按顺序组装 inline extensions
 │   │       ├── init.ts          # 生成 ~/.rspi 骨架
 │   │       ├── web.ts           # rspi web 参数解析、服务启动与浏览器打开
-│   │       └── doctor.ts        # 检查 Node、FTS5、模型、MCP、传输端点、本地 GDAL
+│   │       └── doctor.ts        # 检查 Node、SQLite FTS5、Pi RPC 探针与 MCP 服务状态
 │   ├── server/                  # rspi web 后端（Hono + @hono/node-server + ws）
 │   │   └── src/
 │   │       ├── app.ts           # 路由组装、CRS 接口、静态资源（web 构建产物）与优雅关闭
@@ -257,7 +257,7 @@ else {
 - `rspi web [--host 127.0.0.1] [--port 8765] [--no-open] [--token TOKEN] [--data-root DIR ...] [--max-sessions 4] [--idle-ttl-ms 1800000]`：启动 Web 后端并自动打开浏览器；绑定非 `127.0.0.1` 地址时必须提供 `--token` 或 `RSPI_WEB_TOKEN`。
 - `buildExtensions()` 返回 `{ name, factory }[]`。**加载顺序有语义**（见 §8）。
 - 环境变量 `RSPI_SUBAGENT=1` 表示子进程模式：不注册 `dispatch`，审批改为无人值守。
-- `rspi doctor` 检查：Node 版本、`node:sqlite` 是否支持 FTS5、模型连通性、`rspi mcp list`（包括协议版本协商）、各 TransferAdapter 端点是否可达、本地 `gdalinfo` 是否存在（只用于报告 ComputeBackend 的可用性）。
+- `rspi doctor` 检查：Node 版本（≥24）、`node:sqlite` 是否支持 FTS5（缺失时报告降级为 LIKE）、Pi RPC 探针（`get_state`、`entry_appended`、`get_entries` 回放与扩展 UI 通知），以及 `rspi mcp list --json`（含项目信任、凭据与协议版本协商）。模型连通性、TransferAdapter 端点探测与本地 `gdalinfo` 探测留作后续扩展。
 
 ### M1 · 模型与角色路由
 
@@ -411,7 +411,7 @@ interface XferCtx { signal: AbortSignal; onProgress(bytes: number, total: number
 
 | 类别 | 随主文件一起上传 |
 |---|---|
-| 栅格 | `.aux.xml`、World File `.tfw/.tifw/.jgw/.pgw/.wld`、RPC `.rpc/.rpb/_rpc.txt`、外部掩膜 `.msk`、ENVI `.hdr` |
+| 栅格 | `.aux.xml`、World File `.tfw/.tifw/.jgw/.pgw/.wld`、RPC `.rpc/.rpb/_rpc.txt`、外部掩膜 `.msk`、ENVI `.hdr`（同时支持无扩展名 ENVI 主文件自动发现 `.hdr`/`.aux.xml`/`.msk` 并归类为 `raster`） |
 | 矢量 | Shapefile `.shx/.dbf/.prj/.cpg/.qix` |
 | 不上传 | `.ovr` 金字塔（服务端可以自己重建） |
 
@@ -705,7 +705,8 @@ flowchart LR
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET / POST / DELETE | `/api/projects`（及 `DELETE /api/projects/:pid`） | 项目（工作区目录）登记，存于 `~/.rspi/projects.json` |
+| GET / POST / DELETE | `/api/projects`（及 `DELETE /api/projects/:pid`） | 项目（工作区目录）登记与列表（含 `trusted` 状态），存于 `~/.rspi/projects.json`；重复登记已存在路径时支持更新项目名称 |
+| PUT | `/api/projects/:pid/trust` | 切换项目显式信任状态（`{ trusted: boolean }`），同步广播 `rspi-settings` 并更新会话池中该项目的运行策略 |
 | GET / POST | `/api/projects/:pid/sessions` | 列出会话（读取 `.pi/sessions`）/ 新建会话 |
 | GET / POST / DELETE | `/api/sessions/:sid` | 查询状态 / 打开（恢复）/ 关闭会话 |
 | GET | `/api/sessions/:sid/entries?since=` | 会话条目（用于首次加载历史） |
@@ -717,7 +718,7 @@ flowchart LR
 | GET | `/api/projects/:pid/views/overview?asset=&size=&bands=` | 生成或读取缓存的概览 PNG URL + 元数据（bbox / pixelWindow / crs / frame） |
 | GET | `/api/projects/:pid/views/window?asset=&bbox=&bboxCrs=&size=&bands=` | 按需生成窗口视图 |
 | GET | `/api/crs/:code` | 按数字 EPSG 编号获取 `{ crs, definition }`，供前端用 proj4 注册。例如 `/api/crs/4547`。缺少离线转换条件时返回 422 |
-| GET / PUT | `/api/settings/{models,mcp,permissions}` | 模型列表与切换、MCP 服务器状态（调用 `rspi mcp list`）与启停、审批规则（写 `rspi.json`） |
+| GET / PUT | `/api/settings/{models,mcp,permissions}` | 模型列表与切换；MCP 服务器状态与启停（支持 `?projectId=` / body `projectId` 按项目信任范围查询与修改 `.pi/mcp.json` 或全局 `mcp.json`）；审批规则（写 `rspi.json`） |
 | GET / PUT | `/api/projects/:pid/memory/:file` | 查看和编辑项目记忆文件（`project.md` / `datasets.md` / `lessons.md`） |
 
 **安全**：
@@ -746,8 +747,8 @@ flowchart LR
 
 | 模块 | v1 功能 |
 |---|---|
-| 会话侧栏 | 项目/工作区切换与登记；会话列表（名称、时间、运行状态）；新建、恢复、关闭会话 |
-| 对话区 | 由 `message_update` 增量拼接流式文本，`message_end` 校正；工具卡片可折叠；运行中可以插话（steer）、排队（followUp）或中止；审批和计划确认以内联卡片加弹窗显示 |
+| 会话侧栏 | 项目/工作区切换、登记、重命名与显式信任开关；会话列表（名称、时间、运行状态、待处理标记）；新建、恢复、关闭会话 |
+| 对话区 | 由 `message_update` 增量拼接流式文本，`message_end` 校正，支持格式化 Markdown 渲染；工具卡片可折叠；运行中可以插话（steer）、排队（followUp）或中止；审批和计划确认以内联卡片加弹窗显示 |
 | 工具卡片渲染器 | 按工具名注册：`geo_view` 显示图片并可“在地图中打开”；`geo_inspect` 显示元数据表；`dispatch` 显示子任务并行进度（来自 `tool_execution_update`）；`plan_*` 显示计划摘要；`asset_stage` 显示上传进度；`mcp__*` 显示通用 JSON 和产物链接；其余显示默认卡片 |
 | 地图/影像 | OpenLayers：COG 和小于约 200MB 的 GeoTIFF 用 `ol/source/GeoTIFF`（WebGL）通过 Range 直读；大的非 COG 文件用概览 PNG 作为 `ImageStatic` 图层，放大后按需请求窗口视图；GeoJSON 矢量图层；`geo_view` 视图按 `parentTransform` 定位；图层列表支持开关、透明度和顺序；EPSG 定义由后端提供并用 proj4 注册；底图可配置（天地图 / OSM / 无） |
 | 计划面板 | 步骤列表加依赖关系图（DAG）；状态、执行者、耗时、token；子智能体实时进度；计划修订历史 |
@@ -873,10 +874,22 @@ sequenceDiagram
 
 ---
 
-**阶段 3 实现（遥感工具与工作面板）**
+**阶段 2 实现（2026-11-26，Web 前端）**
+
+- `packages/web`：完成 M15 三栏工作台骨架与完整状态同步，包括 REST 客户端与断线自动重连 WebSocket 客户端、`chatStore`（流式增量拼接与重放去重）、`sessionStore` / `uiRequestStore` / `planStore` / `assetStore` / `mapStore`、流式对话与工具卡片注册表、`steer` / `followUp` 输入框与草稿保留、内联及弹窗审批/计划确认对话框。
+- `packages/protocol` / `packages/server`：在会话状态中暴露 `pendingUiCount`，并在重连恢复阶段只恢复仍处于挂起状态的审批请求。
+
+**阶段 3 实现（2026-11-27，遥感工具与工作面板）**
 
 - CLI 通过 Pi 的内联工厂按 §8 的顺序装配九个扩展。父会话维护计划和清单，派遣的角色共享 WAL 账本，在各自步骤目录写入产物。初次概览产生的隐式任务可直接转为获批计划。
 - Web 面板从 REST 读取项目账本，通过会话条目、工具进度和项目变更通知增量更新。地图支持 GeoTIFF Range 直读、按需概览和窗口 PNG、GeoJSON、图层控制及从聊天视图定位。两种运行方式和实测结果见[阶段 3 验证记录](./stage3/verification.md)。
+
+**真模型端到端联调修复（2026-11-27）**
+
+- **跨模型 Schema 兼容**：替换 `geo` 与扩展工具参数中的 tuple `items` 和无类型 `enum`，并在 `packages/cli/src/extensions.test.ts` 中加入全量工具 JSON Schema 审计测试。
+- **项目信任与项目级 MCP**：后端与前端落地显式项目信任生命周期（`PUT /api/projects/:pid/trust`）、项目重复登记重命名，以及按项目信任作用域隔离的 MCP 列表查询与启停（`GET/PUT /api/settings/mcp`）。
+- **ENVI 暂存与计划体验**：`packages/core` 支持无扩展名 ENVI 主文件发现 `.hdr` 伴随文件并归类为 `raster`；`plan` / `subagent` 对自动完成计划发送通知，重复标记 `done` 保持幂等。
+- **Web UI 优化**：对话消息支持 Markdown 格式化渲染，修复报告摘要重复、报告状态列换行、新建会话瞬时休眠闪烁，并补充 SVG Favicon。
 
 ## 11. 演进路线（v1 不做，但已预留接口）
 
