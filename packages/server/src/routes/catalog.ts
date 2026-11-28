@@ -25,6 +25,7 @@ interface SessionMetaMap {
 }
 
 const missingProject = () => new HTTPException(404, { message: "项目不存在" });
+const archivedSession = () => new HTTPException(409, { message: "对话已归档，请先取消归档" });
 
 function insideDirectory(directory: string, target: string): boolean {
   const rel = relative(directory, target);
@@ -76,7 +77,7 @@ export class Catalog {
   private readonly registry: string;
   private readonly sessionMeta: string;
   private readonly trustStore: ProjectTrustStore;
-  private readonly opening = new Map<string, Set<AbortController>>();
+  private readonly opening = new Set<{ projectId: string; sessionId: string; controller: AbortController }>();
 
   constructor(agentDir: string) {
     this.agentDir = agentDir;
@@ -101,6 +102,11 @@ export class Catalog {
       else delete next[sessionId];
       return { archived: next };
     });
+    if (!archived) return;
+    // 已通过归档检查的打开请求也可能还在等待旧进程关闭。
+    for (const request of this.opening) {
+      if (request.sessionId === sessionId) request.controller.abort(archivedSession());
+    }
   }
 
   projectTrust(rootPath: string): { trusted: boolean; needsTrust: boolean } {
@@ -164,19 +170,23 @@ export class Catalog {
       if (!removed) throw missingProject();
       return current.filter(project => project.id !== id);
     });
-    for (const controller of this.opening.get(id) ?? []) controller.abort(missingProject());
+    for (const request of this.opening) {
+      if (request.projectId === id) request.controller.abort(missingProject());
+    }
     return removed!;
   }
 
   async openSession(target: StoredSession, pool: SessionPool) {
     const controller = new AbortController();
-    const id = target.projectId;
-    const requests = this.opening.get(id) ?? new Set<AbortController>();
-    this.opening.set(id, requests);
-    requests.add(controller);
+    const request = { projectId: target.projectId, sessionId: target.id, controller };
+    this.opening.add(request);
     try {
       // Session discovery may have started before the project was removed.
-      await this.project(id);
+      await this.project(target.projectId);
+      const archived = await this.archivedIds();
+      if (target.archived || archived.has(target.id)) {
+        throw archivedSession();
+      }
       const live = await pool.open(target, controller.signal);
       controller.signal.throwIfAborted();
       return live;
@@ -184,8 +194,7 @@ export class Catalog {
       controller.signal.throwIfAborted();
       throw error;
     } finally {
-      requests.delete(controller);
-      if (!requests.size) this.opening.delete(id);
+      this.opening.delete(request);
     }
   }
 

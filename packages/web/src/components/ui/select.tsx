@@ -38,13 +38,15 @@ export function SelectContent({
       <SelectPrimitive.Content
         position={position}
         className={cn(
-          "z-50 max-h-72 min-w-[160px] overflow-hidden rounded-2xl bg-surface p-2 text-foreground shadow-overlay animate-popover-in",
+          "z-50 min-w-[160px] overflow-hidden rounded-2xl bg-surface p-2 text-foreground shadow-overlay animate-popover-in",
           position === "popper" && "w-[var(--radix-select-trigger-width)] translate-y-1",
           className,
         )}
         {...props}
       >
-        <SelectPrimitive.Viewport>{children}</SelectPrimitive.Viewport>
+        <SelectPrimitive.Viewport className="max-h-72 overflow-y-auto">
+          {children}
+        </SelectPrimitive.Viewport>
       </SelectPrimitive.Content>
     </SelectPrimitive.Portal>
   );
@@ -58,12 +60,14 @@ export function SelectItem({
   return (
     <SelectPrimitive.Item
       className={cn(
-        "relative flex h-10 w-full cursor-pointer select-none items-center rounded-xl pl-3 pr-10 text-sm outline-none transition-colors focus:bg-fill data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
+        "relative flex min-h-10 w-full cursor-pointer select-none items-center rounded-xl py-2 pl-3 pr-10 text-sm leading-snug outline-none transition-colors focus:bg-fill data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
         className,
       )}
       {...props}
     >
-      <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
+      <span className="min-w-0 flex-1 break-words">
+        <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
+      </span>
       <span className="absolute right-2 flex items-center justify-center">
         <SelectPrimitive.ItemIndicator>
           <Check className="text-primary" />

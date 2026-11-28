@@ -80,8 +80,8 @@ export function projectRoutes(catalog: Catalog, pool: SessionPool) {
     }
     if (hasArchived) {
       const archived = body.archived as boolean;
-      if (archived) await pool.close(session.id, session);
       await catalog.setSessionArchived(session.id, archived);
+      if (archived) await pool.close(session.id, session);
       session = { ...session, archived };
     }
     return c.json(summary(session));
@@ -110,7 +110,9 @@ export function projectRoutes(catalog: Catalog, pool: SessionPool) {
     // 旧格式会生成新的条目 ID。由同一 RPC 子进程执行并持久化 Pi 原生迁移，
     // 后续的 REST 分页与 WebSocket 重放才能共享同一组游标。
     const live = pool.peek(session.id, session) ??
-      (session.formatVersion < CURRENT_SESSION_VERSION ? await catalog.openSession(session, pool) : undefined);
+      (!session.archived && session.formatVersion < CURRENT_SESSION_VERSION
+        ? await catalog.openSession(session, pool)
+        : undefined);
     return c.json(live ? await live.getEntries(since) : await catalog.history(session, since));
   });
   return app;

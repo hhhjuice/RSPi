@@ -74,6 +74,7 @@ export interface ComposerProps {
   disabled: boolean;
   projectId?: string | null;
   sessionId?: string | null;
+  focusTrigger?: number;
   currentModel?: { provider: string; modelId: string } | null;
   thinkingLevel?: ThinkingLevel;
   availableThinkingLevels?: readonly ThinkingLevel[];
@@ -120,6 +121,7 @@ export function Composer({
   disabled,
   projectId,
   sessionId,
+  focusTrigger,
   currentModel,
   thinkingLevel,
   availableThinkingLevels,
@@ -155,29 +157,42 @@ export function Composer({
   const statuses = useUiRequestStore((s) => s.statuses);
   const openSettings = useLayoutStore((s) => s.openSettings);
 
+  const prevTargetRef = useRef({ projectId, sessionId });
   useEffect(() => {
+    const prev = prevTargetRef.current;
+    prevTargetRef.current = { projectId, sessionId };
+    // 从草稿态 (null) 首次落盘为真实会话时，保留上传文件，交由发送成功回调清理
+    if (prev.projectId === projectId && prev.sessionId === null && sessionId !== null) {
+      setPlusMenuOpen(false);
+      return;
+    }
     setUploadedFiles([]);
     setPlusMenuOpen(false);
   }, [projectId, sessionId]);
 
   useEffect(() => {
-    if (!editorPrefill) return;
+    if (!focusTrigger || disabled) return;
+    textareaRef.current?.focus();
+  }, [focusTrigger, disabled]);
+
+  useEffect(() => {
+    if (!editorPrefill || disabled) return;
     setDraft({ text: editorPrefill.text });
     setMenuDismissed(true);
     setPlusMenuOpen(false);
     consumeEditorPrefill();
-  }, [editorPrefill, consumeEditorPrefill]);
+  }, [editorPrefill, consumeEditorPrefill, disabled]);
 
   const fileReference = useWorkspaceStore((s) => s.fileReference);
   useEffect(() => {
-    if (!fileReference) return;
+    if (!fileReference || disabled) return;
     const reference = JSON.stringify(fileReference.path);
     setDraft((current) => ({
       text: current.text ? current.text.trimEnd() + " " + reference : reference,
     }));
     useWorkspaceStore.setState({ fileReference: null });
     textareaRef.current?.focus();
-  }, [fileReference]);
+  }, [fileReference, disabled]);
 
   // Smooth auto-height textarea
   useEffect(() => {
@@ -407,13 +422,13 @@ export function Composer({
 
         <div
           onDragOver={(e) => {
-            if (!projectId) return;
+            if (disabled || !projectId) return;
             e.preventDefault();
             setDraggingFile(true);
           }}
           onDragLeave={() => setDraggingFile(false)}
           onDrop={(e) => {
-            if (!projectId) return;
+            if (disabled || !projectId) return;
             e.preventDefault();
             setDraggingFile(false);
             const dropped = Array.from(e.dataTransfer.files);
@@ -484,7 +499,7 @@ export function Composer({
             onKeyDown={handleKeyDown}
             disabled={disabled}
             rows={2}
-            placeholder={disabled ? "新建或选择一个对话" : isRunning ? "插话或排队" : "输入遥感分析指令"}
+            placeholder={disabled ? "请先添加或选择一个项目" : isRunning ? "插话或排队" : "输入遥感分析指令"}
             className="block max-h-[180px] min-h-[56px] w-full resize-none bg-transparent px-5 pb-2 pt-4 text-base leading-relaxed text-foreground placeholder:text-placeholder focus:outline-none disabled:cursor-not-allowed"
           />
 

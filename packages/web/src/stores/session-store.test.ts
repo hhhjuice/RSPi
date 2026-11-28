@@ -890,4 +890,99 @@ describe("useSessionStore & event router", () => {
       { type: "set_model", provider: "h100", modelId: "qwen3-32b", thinkingLevel: "high" },
     ]);
   });
+
+  test("多次新建对话仅停留在草稿态，首条消息发送时延迟创建会话并同步草稿权限模式", async () => {
+    const base = makeMockApi();
+    const api = makeMockApi({
+      getSession: vi.fn(async (sid: string) =>
+        sid === "s-new"
+          ? {
+              id: "s-new",
+              projectId: "p1",
+              updatedAt: "2026-11-26T12:05:00.000Z",
+              state: { status: "reclaimed" as const, pendingUiCount: 0 },
+            }
+          : base.getSession(sid),
+      ),
+      getSessionEntries: vi.fn(async (sid: string) =>
+        sid === "s-new" ? { entries: [], leafId: null } : base.getSessionEntries(sid),
+      ),
+    });
+    configureMockTransport(api);
+    const store = useSessionStore.getState();
+    await store.bootstrap();
+
+    // 多次调用 startNewSession 不会创建空会话
+    store.startNewSession();
+    store.startNewSession();
+    store.startNewSession();
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(useSessionStore.getState().activeSessionId).toBeNull();
+    expect(useSessionStore.getState().draftFocusRevision).toBe(3);
+
+    // 草稿态可设置权限模式，/compact 不触发建会话
+    expect(await store.setPermissionMode("yolo")).toBe(true);
+    expect(useSessionStore.getState().draftPermissionMode).toBe("yolo");
+    expect(await store.compactSession()).toBe(false);
+    expect(api.createSession).not.toHaveBeenCalled();
+
+    // 发送首条消息时才延迟创建会话并下发权限与首条消息
+    const sending = store.sendPrompt({ text: "统计水体面积" });
+    await vi.waitFor(() => expect(MockWebSocket.instances.length).toBe(2));
+    const draftSocket = MockWebSocket.instances[1];
+    draftSocket.emitOpen();
+    expect(await sending).toBe(true);
+
+    expect(api.createSession).toHaveBeenCalledTimes(1);
+    expect(useSessionStore.getState().activeSessionId).toBe("s-new");
+    expect(draftSocket.sent.map((message) => JSON.parse(message))).toEqual([
+      { type: "set_permission_mode", mode: "yolo" },
+      { type: "prompt", text: "统计水体面积" },
+    ]);
+  });
+
+  test("已归档对话保持只读，不建连接并拦截交互，取消归档后可恢复发送", async () => {
+    const archivedSession: SessionListItem = {
+      id: "s-arch",
+      projectId: "p1",
+      name: "已归档会话",
+      archived: true,
+      updatedAt: "2026-11-26T10:00:00.000Z",
+      state: { status: "reclaimed", pendingUiCount: 0 },
+    };
+    const api = makeMockApi({
+      listSessions: vi.fn(async () => [archivedSession]),
+      getSession: vi.fn(async () => archivedSession),
+      updateSession: vi.fn(async (_sid, patch) => ({
+        ...archivedSession,
+        archived: patch.archived ? true : undefined,
+      })),
+    });
+    configureMockTransport(api);
+    const store = useSessionStore.getState();
+    await store.bootstrap();
+
+    // 项目仅有已归档会话时默认进入草稿态，不自动打开只读会话
+    expect(useSessionStore.getState().activeSessionId).toBeNull();
+
+    // 显式选择已归档会话：只读加载历史、不建立 WS、所有交互被拦截
+    await store.selectSession("s-arch");
+    expect(useSessionStore.getState().activeSessionId).toBe("s-arch");
+    expect(useSessionStore.getState().connectionStatus).toBe("idle");
+    expect(MockWebSocket.instances).toHaveLength(0);
+    expect(await store.resumeSession("s-arch")).toBe(false);
+    expect(await store.sendPrompt({ text: "不应发送" })).toBe(false);
+    expect(await store.compactSession()).toBe(false);
+    expect(await store.setPermissionMode("yolo")).toBe(false);
+    expect(api.openSession).not.toHaveBeenCalled();
+
+    // 取消归档后即可恢复唤醒并发送消息
+    expect(await store.archiveSession("s-arch", false)).toBe(true);
+    expect(useSessionStore.getState().connectionStatus).toBe("dormant");
+    const sending = store.sendPrompt({ text: "继续分析" });
+    await vi.waitFor(() => expect(MockWebSocket.instances.length).toBe(1));
+    MockWebSocket.instances[0].emitOpen();
+    expect(await sending).toBe(true);
+    expect(api.openSession).toHaveBeenCalledWith("s-arch");
+  });
 });

@@ -595,3 +595,32 @@ it("skips auto-rename for already named or non-empty sessions and respects concu
   expect(aborted).toBe(true);
   expect(renamed).toEqual(["我的自定义名称"]);
 });
+
+it("enables read-only planning and sends the task prompt when message starts with /plan <prompt>", async () => {
+  const generateTitle = vi.fn(async () => "遥感分析方案");
+  const { pool, target } = await setup({ generateTitle });
+  const live = await pool.open(target);
+  const prompts: string[] = [];
+  await live.subscribe(undefined, (frame) => {
+    if (
+      frame.type === "event" &&
+      frame.payload.type === "entry_appended" &&
+      frame.payload.entry.type === "custom" &&
+      frame.payload.entry.customType === "echo"
+    ) {
+      const data = frame.payload.entry.data as { message?: string };
+      if (typeof data.message === "string") prompts.push(data.message);
+    }
+  });
+  await live.dispatch({
+    type: "prompt",
+    text: "/plan 请结合当前项目数据，帮我制定一份遥感分析方案。",
+  });
+  await expect.poll(() => prompts).toEqual([
+    "/plan on",
+    "请结合当前项目数据，帮我制定一份遥感分析方案。",
+  ]);
+  await expect.poll(() => generateTitle).toHaveBeenCalledWith(
+    expect.objectContaining({ userText: "请结合当前项目数据，帮我制定一份遥感分析方案。" }),
+  );
+});

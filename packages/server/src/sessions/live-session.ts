@@ -597,8 +597,16 @@ export class LiveSession {
         const fileRefs = message.files?.length
           ? message.files.map((file) => JSON.stringify(file)).join(" ")
           : "";
-        const baseText = message.text.trim()
-          ? message.text
+        const rawText = message.text.trim();
+        const planMatch = /^\/plan\s+([\s\S]+)$/i.exec(rawText);
+        const planPrompt = planMatch?.[1]?.trim();
+        const isPlanWithPrompt = Boolean(planPrompt && !/^(?:on|off)$/i.test(planPrompt));
+        if (isPlanWithPrompt) {
+          await this.rpc.command<"prompt">({ type: "prompt", message: "/plan on" });
+        }
+        const effectiveText = isPlanWithPrompt ? planPrompt! : message.text;
+        const baseText = effectiveText.trim()
+          ? effectiveText
           : (fileRefs || refs || message.images?.length)
             ? "请查看并分析附带的文件。"
             : "";
@@ -609,10 +617,10 @@ export class LiveSession {
         });
         if (result.data.disposition !== "handled") {
           if (before === this.settled) this.setRunning(true);
-          if (this.autoTitleEligible && !message.text.trim().startsWith("/")) {
+          if (this.autoTitleEligible && (isPlanWithPrompt || !rawText.startsWith("/"))) {
             this.autoTitleEligible = false;
             void this.runAutoTitle({
-              userText: message.text,
+              userText: effectiveText,
               files: message.files,
               attachments: message.attachments,
               hasImages: Boolean(message.images?.length),

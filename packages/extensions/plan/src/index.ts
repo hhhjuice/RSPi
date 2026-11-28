@@ -184,12 +184,27 @@ export default function planExtension(pi: ExtensionAPI) {
     );
   }
   pi.registerCommand("plan", {
-    description: "切换只读规划模式",
-    handler: async (_args, ctx) => {
-      const readOnly = !sessionPlanningReadOnly(ctx.sessionManager);
-      setSessionPlanningReadOnly(ctx.sessionManager, readOnly);
-      ctx.ui.setStatus("rspi-plan-mode", readOnly ? "只读规划" : undefined);
-      ctx.ui.notify(readOnly ? "已进入只读规划" : "已退出只读规划", "info");
+    description: "切换只读规划模式，或附带任务内容直接开始只读规划",
+    handler: async (args, ctx) => {
+      const trimmed = args.trim();
+      const normalized = trimmed.toLowerCase();
+      if (!trimmed || normalized === "on" || normalized === "off") {
+        const readOnly =
+          normalized === "on" ? true : normalized === "off" ? false : !sessionPlanningReadOnly(ctx.sessionManager);
+        const changed = sessionPlanningReadOnly(ctx.sessionManager) !== readOnly;
+        setSessionPlanningReadOnly(ctx.sessionManager, readOnly);
+        ctx.ui.setStatus("rspi-plan-mode", readOnly ? "只读规划" : undefined);
+        if (changed || !trimmed) {
+          ctx.ui.notify(readOnly ? "已进入只读规划" : "已退出只读规划", "info");
+        }
+        return;
+      }
+      if (!sessionPlanningReadOnly(ctx.sessionManager)) {
+        setSessionPlanningReadOnly(ctx.sessionManager, true);
+        ctx.ui.setStatus("rspi-plan-mode", "只读规划");
+        ctx.ui.notify("已进入只读规划", "info");
+      }
+      pi.sendUserMessage(trimmed, ctx.isIdle() ? undefined : { deliverAs: "followUp" });
     },
   });
   pi.registerCommand("todos", {

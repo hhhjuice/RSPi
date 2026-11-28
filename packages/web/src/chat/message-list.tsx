@@ -2,15 +2,16 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
+  Archive,
   ArrowDown,
   Check,
   ChevronRight,
   Compass,
   Copy,
+  Earth,
   Info,
   Layers,
   Loader2,
-  Satellite,
   Sparkles,
 } from "@/components/icons";
 import { MarkdownView } from "@/components/markdown";
@@ -31,6 +32,7 @@ import { ToolCardHost } from "./tool-registry";
 
 export interface MessageListProps {
   children?: ReactNode;
+  readOnly?: boolean;
   onOpenAsset?: (assetId: string) => void;
   onStarterSelect?: (prompt: string) => void;
 }
@@ -245,7 +247,7 @@ function ChatItemView({
   return <NoticeView item={item} />;
 }
 
-export function MessageList({ children, onOpenAsset, onStarterSelect }: MessageListProps) {
+export function MessageList({ children, readOnly = false, onOpenAsset, onStarterSelect }: MessageListProps) {
   const items = useChatStore((s) => s.items);
   const toolCalls = useChatStore((s) => s.toolCalls);
   const isCompacting = useChatStore((s) => s.isCompacting);
@@ -284,26 +286,33 @@ export function MessageList({ children, onOpenAsset, onStarterSelect }: MessageL
       >
         <div className="mx-auto flex min-h-full max-w-[720px] flex-col gap-12">
           {items.length === 0 && !children && (
-            <div className="my-auto flex flex-col items-center py-12 text-center">
-              <Satellite className="text-foreground" />
-              <h2 className="mt-4 text-lg font-semibold tracking-tight text-foreground">
-                今天想分析哪片区域？
-              </h2>
-
-              <div className="mt-8 flex w-full max-w-sm flex-col gap-1 text-left">
-                {STARTERS.map(({ icon: Icon, title, prompt }) => (
-                  <button
-                    key={title}
-                    type="button"
-                    onClick={() => onStarterSelect?.(prompt)}
-                    className="flex h-12 items-center gap-3 rounded-xl px-4 text-left text-sm font-medium text-foreground transition-colors hover:bg-fill cursor-pointer"
-                  >
-                    <Icon className="text-muted-foreground" />
-                    <span>{title}</span>
-                  </button>
-                ))}
+            readOnly ? (
+              <div className="my-auto flex flex-col items-center py-12 text-center text-muted-foreground">
+                <Archive />
+                <p className="mt-4 text-sm">此归档对话暂无消息</p>
               </div>
-            </div>
+            ) : (
+              <div className="my-auto flex flex-col items-center py-12 text-center">
+                <Earth className="text-foreground" />
+                <h2 className="mt-4 text-lg font-semibold tracking-tight text-foreground">
+                  今天想分析哪片区域？
+                </h2>
+
+                <div className="mt-8 flex w-full max-w-sm flex-col gap-1 text-left">
+                  {STARTERS.map(({ icon: Icon, title, prompt }) => (
+                    <button
+                      key={title}
+                      type="button"
+                      onClick={() => onStarterSelect?.(prompt)}
+                      className="flex h-12 items-center gap-3 rounded-xl px-4 text-left text-sm font-medium text-foreground transition-colors hover:bg-fill cursor-pointer"
+                    >
+                      <Icon className="text-muted-foreground" />
+                      <span>{title}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )
           )}
 
           {items.map((item) => (

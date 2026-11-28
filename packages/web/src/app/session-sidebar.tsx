@@ -5,12 +5,12 @@ import {
   ArchiveRestore,
   Check,
   ChevronDown,
+  Earth,
   FolderPlus,
   MoreHorizontal,
   PanelLeftClose,
   Pencil,
   Plus,
-  Satellite,
   Search,
   Settings,
   Trash2,
@@ -60,7 +60,7 @@ export function SessionSidebar({ width }: SessionSidebarProps) {
   const selectProject = useSessionStore((s) => s.selectProject);
   const registerProject = useSessionStore((s) => s.registerProject);
   const removeProject = useSessionStore((s) => s.removeProject);
-  const createSession = useSessionStore((s) => s.createSession);
+  const startNewSession = useSessionStore((s) => s.startNewSession);
   const selectSession = useSessionStore((s) => s.selectSession);
   const renameSession = useSessionStore((s) => s.renameSession);
   const archiveSession = useSessionStore((s) => s.archiveSession);
@@ -296,19 +296,10 @@ export function SessionSidebar({ width }: SessionSidebarProps) {
       {/* 品牌与按意图显示的头部操作 */}
       <div className="group flex h-16 shrink-0 items-center justify-between gap-2 pl-4 pr-2">
         <div className="flex min-w-0 items-center gap-2 text-foreground">
-          <Satellite />
+          <Earth />
           <span className="text-lg font-semibold">RSPi</span>
         </div>
         <div className="flex shrink-0 items-center">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="reveal"
-            onClick={() => setRegisterOpen(true)}
-            aria-label="登记项目"
-          >
-            <FolderPlus />
-          </Button>
           {sessions.length > 3 && !searchOpen && (
             <Button
               variant="ghost"
@@ -373,8 +364,11 @@ export function SessionSidebar({ width }: SessionSidebarProps) {
         <button
           type="button"
           disabled={!activeProjectId}
-          onClick={() => void createSession()}
-          className="flex h-10 w-full items-center gap-2 rounded-xl px-2 text-sm font-medium text-foreground transition-colors hover:bg-fill disabled:pointer-events-none disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 cursor-pointer"
+          onClick={() => startNewSession()}
+          className={cn(
+            "flex h-10 w-full items-center gap-2 rounded-xl px-2 text-sm font-medium text-foreground transition-colors hover:bg-fill disabled:pointer-events-none disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 cursor-pointer",
+            activeProjectId && !activeSessionId && "bg-fill",
+          )}
         >
           <Plus className="text-primary" />
           新建对话

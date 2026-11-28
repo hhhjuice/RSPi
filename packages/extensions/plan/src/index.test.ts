@@ -155,3 +155,26 @@ test("rejects cycles and uninspected assets before approval; cancellation preven
   expect((await h.run("plan_create", input)).details).toMatchObject({ status: "cancelled" });
   await expect(h.run("plan_update", { stepId: "s1", status: "running" })).rejects.toThrow();
 });
+
+test("/plan with prompt enters read-only planning idempotently and dispatches user message", async () => {
+  const h = setup();
+  const { sessionPlanningReadOnly } = await import("@rspi/core");
+
+  await h.command("plan", "请结合当前项目数据，帮我制定一份遥感分析方案。");
+  expect(sessionPlanningReadOnly(h.ctx.sessionManager)).toBe(true);
+  expect(h.ui.setStatus).toHaveBeenCalledWith("rspi-plan-mode", "只读规划");
+  expect(h.ui.notify).toHaveBeenCalledWith("已进入只读规划", "info");
+  expect(h.sendUserMessage).toHaveBeenCalledWith("请结合当前项目数据，帮我制定一份遥感分析方案。", undefined);
+
+  // 已处于只读规划时再次附带任务内容，不会退出只读规划且继续发送消息
+  h.ui.notify.mockClear();
+  await h.command("plan", "补充精度验证步骤");
+  expect(sessionPlanningReadOnly(h.ctx.sessionManager)).toBe(true);
+  expect(h.ui.notify).not.toHaveBeenCalled();
+  expect(h.sendUserMessage).toHaveBeenLastCalledWith("补充精度验证步骤", undefined);
+
+  // /plan on/off 幂等切换，不发送用户消息
+  await h.command("plan", "off");
+  expect(sessionPlanningReadOnly(h.ctx.sessionManager)).toBe(false);
+  expect(h.sendUserMessage).toHaveBeenCalledTimes(2);
+});

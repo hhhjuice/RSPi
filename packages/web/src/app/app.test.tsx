@@ -179,7 +179,7 @@ describe("App Apple-style resizable workbench", () => {
     deleteSpy.mockRestore();
   });
 
-  test("通过侧栏弹窗登记项目并点击新建对话触发对应动作", async () => {
+  test("仅通过项目栏列表登记项目，多次点击新建对话切入草稿态而不重复创建会话", async () => {
     const user = userEvent.setup();
     const registerSpy = vi.spyOn(useSessionStore.getState(), "registerProject").mockResolvedValue({
       id: "p2",
@@ -191,23 +191,75 @@ describe("App Apple-style resizable workbench", () => {
     useSessionStore.setState({
       projects: [{ id: "p1", name: "旧项目", rootPath: "/data/old" }],
       activeProjectId: "p1",
-      sessions: [],
+      sessions: [
+        {
+          id: "s1",
+          projectId: "p1",
+          name: "旧会话",
+          updatedAt: new Date().toISOString(),
+          state: { status: "idle" },
+        },
+      ],
+      activeSessionId: "s1",
     });
 
     render(<App autoBootstrap={false} />);
 
-    await user.click(screen.getByRole("button", { name: /登记项目/ }));
+    // 侧栏顶部不再存在独立的「登记项目」按钮，仅保留项目列表内的「添加项目」
+    expect(screen.queryByRole("button", { name: "登记项目" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "选择项目" }));
+    await user.click(screen.getByRole("menuitem", { name: "添加项目" }));
     const dialog = screen.getByRole("dialog");
     await user.type(within(dialog).getByLabelText("目录路径"), "/data/new");
     await user.type(within(dialog).getByLabelText("名称"), "新项目");
     await user.click(within(dialog).getByRole("button", { name: /确认登记/ }));
     expect(registerSpy).toHaveBeenCalledWith("/data/new", "新项目");
 
-    await user.click(screen.getByRole("button", { name: /新建对话/ }));
-    expect(createSessionSpy).toHaveBeenCalledTimes(1);
+    const newChatBtn = screen.getByRole("button", { name: /新建对话/ });
+    await user.click(newChatBtn);
+    await user.click(newChatBtn);
+    await user.click(newChatBtn);
+    expect(createSessionSpy).not.toHaveBeenCalled();
+    expect(useSessionStore.getState().activeSessionId).toBeNull();
+    expect(screen.getByPlaceholderText(/输入遥感分析指令/i)).toBeEnabled();
 
     registerSpy.mockRestore();
     createSessionSpy.mockRestore();
+  });
+
+  test("查看已归档对话时隐藏输入区并展示只读提示条与取消归档按钮", async () => {
+    const user = userEvent.setup();
+    const archiveSpy = vi.spyOn(useSessionStore.getState(), "archiveSession").mockResolvedValue(true);
+
+    useSessionStore.setState({
+      projects: [{ id: "p1", name: "项目", rootPath: "/data/p1" }],
+      activeProjectId: "p1",
+      sessions: [
+        {
+          id: "s-arch",
+          projectId: "p1",
+          name: "已归档分析",
+          archived: true,
+          updatedAt: new Date().toISOString(),
+          state: { status: "reclaimed" },
+        },
+      ],
+      activeSessionId: "s-arch",
+    });
+
+    render(<App autoBootstrap={false} />);
+
+    const main = within(screen.getByRole("main"));
+    expect(main.getByText("已归档")).toBeVisible();
+    expect(main.getByText("此归档对话暂无消息")).toBeVisible();
+    expect(main.getByText("此对话已归档，无法继续交互")).toBeVisible();
+    expect(main.queryByPlaceholderText(/输入遥感分析指令/i)).not.toBeInTheDocument();
+    expect(main.queryByRole("button", { name: "勘查项目影像" })).not.toBeInTheDocument();
+
+    await user.click(main.getByRole("button", { name: /取消归档/ }));
+    expect(archiveSpy).toHaveBeenCalledWith("s-arch", false);
+
+    archiveSpy.mockRestore();
   });
 
   test("挂起审批以非阻断内联卡呈现在对话流底部，点击放大查看按需打开弹窗", async () => {

@@ -379,17 +379,72 @@ test("PATCH 会话重命名/归档、查询命令列表与 permanent=true 永久
     })).json() as SessionSummary;
     expect(renamed.name).toBe("已重命名对话");
 
-    // 归档自动关闭活跃进程并持久化标记
+    // 归档自动关闭活跃进程并持久化标记；已归档对话拒绝恢复打开与 WS 接入，仅允许只读查看历史
     const archived = await (await app.request(`/api/sessions/${session.id}`, {
       method: "PATCH", body: JSON.stringify({ archived: true }),
     })).json() as SessionSummary;
     expect(archived.archived).toBe(true);
     expect(pool.peek(session.id)).toBeUndefined();
 
+    const blockedOpen = await app.request(`/api/sessions/${session.id}`, { method: "POST" });
+    expect(blockedOpen.status).toBe(409);
+    const blockedWs = await app.request(`/ws/sessions/${session.id}`, {
+      headers: { upgrade: "websocket" },
+    });
+    expect(blockedWs.status).toBe(409);
+    expect((await app.request(`/api/sessions/${session.id}/entries`)).status).toBe(200);
+    expect(pool.peek(session.id)).toBeUndefined();
+
+    // 取消归档后可重新恢复打开
+    const unarchived = await (await app.request(`/api/sessions/${session.id}`, {
+      method: "PATCH", body: JSON.stringify({ archived: false }),
+    })).json() as SessionSummary;
+    expect(unarchived.archived).toBeUndefined();
+    expect((await app.request(`/api/sessions/${session.id}`, { method: "POST" })).status).toBe(200);
+
     // 永久删除移除文件
     expect((await app.request(`/api/sessions/${session.id}?permanent=true`, { method: "DELETE" })).status).toBe(204);
     expect(await (await app.request(`/api/projects/${project.id}/sessions`)).json()).toEqual([]);
   } finally {
+    await pool.shutdown();
+  }
+});
+
+test("归档取消正在等待旧进程关闭的 REST 和 WebSocket 打开请求", async () => {
+  const rootPath = join(dir, "work");
+  const cliPath = fileURLToPath(new URL("./sessions/__fixtures__/rpc.mjs", import.meta.url));
+  const { app, pool } = createApp({ agentDir: join(dir, "agent"), cliPath });
+  let releaseStop!: () => void;
+  const allowStop = new Promise<void>(resolve => { releaseStop = resolve; });
+  try {
+    const project = await registerTestProject(app, rootPath);
+    const session = await openTestSession(app, project);
+    const path = `/api/sessions/${session.id}`;
+    const live = pool.peek(session.id)!;
+    const stop = live.stop.bind(live);
+    vi.spyOn(live, "stop").mockImplementation(async () => {
+      await allowStop;
+      await stop();
+    });
+    const closing = pool.close(session.id);
+
+    const openSpy = vi.spyOn(pool, "open");
+    const rest = app.request(path, { method: "POST" });
+    const ws = app.request(`/ws/sessions/${session.id}`, { headers: { upgrade: "websocket" } });
+    await vi.waitFor(() => expect(openSpy).toHaveBeenCalledTimes(2));
+
+    const closeSpy = vi.spyOn(pool, "close");
+    const archiving = app.request(path, { method: "PATCH", body: JSON.stringify({ archived: true }) });
+    await vi.waitFor(() => expect(closeSpy).toHaveBeenCalledTimes(1));
+    releaseStop();
+
+    const [archived, opened, upgraded] = await Promise.all([archiving, rest, ws, closing]);
+    expect(archived.status).toBe(200);
+    expect(opened.status).toBe(409);
+    expect(upgraded.status).toBe(409);
+    expect(pool.peek(session.id)).toBeUndefined();
+  } finally {
+    releaseStop();
     await pool.shutdown();
   }
 });

@@ -47,6 +47,7 @@ export function extensionHarness(factory: ExtensionFactory | ExtensionFactory[],
     getActiveTools: () => [],
     getAllTools: () => Array.from(annotations, ([name, annotations]) => ({ name, annotations })),
     setActiveTools: vi.fn(),
+    sendUserMessage: vi.fn(),
   };
   const ui = {
     select: vi.fn(async () => "执行"),
@@ -59,6 +60,7 @@ export function extensionHarness(factory: ExtensionFactory | ExtensionFactory[],
     hasUI: true,
     mode: "rpc",
     isProjectTrusted: () => false,
+    isIdle: () => true,
     ui,
     sessionManager: {
       getBranch: () => entries.slice(),
@@ -75,6 +77,7 @@ export function extensionHarness(factory: ExtensionFactory | ExtensionFactory[],
     tools,
     toolSchemas,
     annotations,
+    sendUserMessage: api.sendUserMessage,
     writer: { appendEntry: api.appendEntry },
     run: (name: string, args: unknown) => tools.get(name)!("call", args, undefined, undefined, ctx),
     async emit(name: string, event: unknown) {

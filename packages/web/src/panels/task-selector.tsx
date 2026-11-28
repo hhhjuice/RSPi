@@ -62,7 +62,7 @@ export function TaskSelector({
                 </SelectTrigger>
                 <SelectContent align="start" className="w-auto min-w-[200px] max-w-[360px]">
                   {tasks.map((task) => (
-                    <SelectItem key={task.taskId} value={task.taskId}>
+                    <SelectItem key={task.taskId} value={task.taskId} title={task.goal}>
                       {task.goal}
                     </SelectItem>
                   ))}

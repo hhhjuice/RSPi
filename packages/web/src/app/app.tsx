@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { KeyRound } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { UiRequestModal } from "@/dialogs/ui-request-modal";
@@ -35,6 +35,9 @@ export function App({ autoBootstrap = true }: AppProps) {
   const authRequired = useSessionStore((s) => s.authRequired);
   const activeProjectId = useSessionStore((s) => s.activeProjectId);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
+  const activeSessionArchived = useSessionStore(
+    (s) => Boolean(s.sessions.find((item) => item.id === s.activeSessionId)?.archived),
+  );
   const windowTitle = useUiRequestStore((s) => s.windowTitle);
   const selectAsset = useAssetStore((s) => s.selectAsset);
 
@@ -55,7 +58,14 @@ export function App({ autoBootstrap = true }: AppProps) {
   useViewportWidth();
   const fittedWorkspaceWidth = fitWorkspaceWidth(workspaceWidth, sidebarWidth, sidebarCollapsed);
 
+  const prevSelectionRef = useRef({ activeProjectId, activeSessionId });
   useEffect(() => {
+    const prev = prevSelectionRef.current;
+    prevSelectionRef.current = { activeProjectId, activeSessionId };
+    // 草稿态 (null) 首次发送落盘为真实会话时保留引用，待发送成功后再清理
+    if (prev.activeProjectId === activeProjectId && prev.activeSessionId === null && activeSessionId !== null) {
+      return;
+    }
     setAttachments([]);
   }, [activeProjectId, activeSessionId]);
 
@@ -72,6 +82,10 @@ export function App({ autoBootstrap = true }: AppProps) {
   }, [windowTitle]);
 
   const handleInsertAssetRef = (assetId: string) => {
+    if (activeSessionArchived) {
+      useUiRequestStore.getState().pushNotification("当前对话已归档，请先取消归档", "info");
+      return;
+    }
     setAttachments((prev) =>
       prev.some((attachment) => attachment.assetId === assetId)
         ? prev

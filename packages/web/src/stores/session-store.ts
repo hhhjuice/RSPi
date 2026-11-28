@@ -48,12 +48,15 @@ export interface SessionStoreState {
   lastError: string | null;
   authRequired: boolean;
   initializing: boolean;
+  draftPermissionMode: PermissionMode;
+  draftFocusRevision: number;
   bootstrap(): Promise<void>;
   registerProject(rootPath: string, name?: string): Promise<Project | null>;
   removeProject(projectId: string): Promise<void>;
   trustProject(projectId: string, trusted: boolean): Promise<boolean>;
   loadMcpStatus(projectId?: string): Promise<McpStatusResponse>;
   selectProject(projectId: string, preferredSessionId?: string | null): Promise<void>;
+  startNewSession(): void;
   createSession(name?: string): Promise<SessionListItem | null>;
   selectSession(sessionId: string, options?: { autoResume?: boolean }): Promise<void>;
   resumeSession(sessionId?: string): Promise<boolean>;
@@ -100,6 +103,12 @@ let sessionListRequest = 0;
 let noticeHistory: ReturnType<typeof createNoticeHistorySync> | null = null;
 let sessionLoad: { ready: Promise<void>; finish: () => void } | null = null;
 let connectionWaiters: Array<(connected: boolean) => void> = [];
+let pendingCreateSession: { projectId: string; promise: Promise<SessionListItem | null> } | null = null;
+
+function isSessionArchived(sessionId: string | null | undefined): boolean {
+  if (!sessionId) return false;
+  return Boolean(useSessionStore.getState().sessions.find((item) => item.id === sessionId)?.archived);
+}
 
 export function configureSessionTransport(config: Partial<TransportConfig>): void {
   transport = {
@@ -421,6 +430,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   lastError: null,
   authRequired: false,
   initializing: false,
+  draftPermissionMode: "default",
+  draftFocusRevision: 0,
 
   async bootstrap() {
     const token = ++bootstrapGeneration;
@@ -572,6 +583,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       lastSeq: null,
       lastEntryId: null,
       lastError: null,
+      draftPermissionMode: "default",
     });
 
     void get().loadMcpStatus(projectId).catch(() => {});
@@ -593,7 +605,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       const chosen =
         sessions.find((item) => item.id === preferredSessionId) ??
         sessions.find((item) => !item.archived) ??
-        sessions[0] ??
         null;
       if (chosen) {
         await get().selectSession(chosen.id);
@@ -606,24 +617,69 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     }
   },
 
+  startNewSession() {
+    const projectId = get().activeProjectId;
+    if (!projectId) return;
+    if (get().activeSessionId === null) {
+      set((state) => ({ lastError: null, draftFocusRevision: state.draftFocusRevision + 1 }));
+      return;
+    }
+    sessionGeneration += 1;
+    cancelSessionLoad();
+    noticeHistory = null;
+    disconnectClient();
+    useChatStore.getState().reset();
+    useUiRequestStore.getState().resetSessionState();
+    set((state) => ({
+      activeSessionId: null,
+      sessionState: null,
+      slashCommands: [],
+      connectionStatus: "idle",
+      lastSeq: null,
+      lastEntryId: null,
+      lastError: null,
+      draftPermissionMode: "default",
+      draftFocusRevision: state.draftFocusRevision + 1,
+    }));
+    persistSelection(projectId, null);
+  },
+
   async createSession(name) {
     const projectId = get().activeProjectId;
     if (!projectId) return null;
-    try {
-      const created = await transport.api.createSession(projectId, name);
-      if (get().activeProjectId !== projectId) return created;
-      set((state) => ({
-        sessions: [created, ...state.sessions.filter((item) => item.id !== created.id)],
-        lastError: null,
-      }));
-      await get().selectSession(created.id, { autoResume: true });
-      if (get().activeSessionId === created.id) {
-        await get().resumeSession(created.id);
+    if (!name && pendingCreateSession?.projectId === projectId) {
+      return pendingCreateSession.promise;
+    }
+    const project = projectGeneration;
+    const selection = sessionGeneration;
+    const task = (async (): Promise<SessionListItem | null> => {
+      try {
+        const created = await transport.api.createSession(projectId, name);
+        if (project !== projectGeneration || get().activeProjectId !== projectId) return created;
+        set((state) => ({
+          sessions: [created, ...state.sessions.filter((item) => item.id !== created.id)],
+          lastError: null,
+        }));
+        if (selection !== sessionGeneration) return created;
+        await get().selectSession(created.id, { autoResume: true });
+        if (get().activeSessionId === created.id) {
+          await get().resumeSession(created.id);
+        }
+        return created;
+      } catch (error) {
+        handleApiError(error, "创建会话失败");
+        return null;
       }
-      return created;
-    } catch (error) {
-      handleApiError(error, "创建会话失败");
-      return null;
+    })();
+    if (!name) {
+      pendingCreateSession = { projectId, promise: task };
+    }
+    try {
+      return await task;
+    } finally {
+      if (pendingCreateSession?.promise === task) {
+        pendingCreateSession = null;
+      }
     }
   },
 
@@ -684,6 +740,12 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           : state.sessions,
       }));
 
+      if (Boolean(freshSummary?.archived ?? summary?.archived)) {
+        // 已归档对话为只读模式，不建立活跃连接或唤醒进程
+        set({ connectionStatus: "idle" });
+        return;
+      }
+
       if (resolvedState.status === "reclaimed") {
         // 冷会话采用惰性只读浏览，不占用 maxSessions=4 进程槽位；新建会话直接过渡到连接中，避免闪现休眠态
         set({ connectionStatus: autoResume ? "connecting" : "dormant" });
@@ -701,7 +763,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
   async resumeSession(sessionId) {
     const targetId = sessionId ?? get().activeSessionId;
-    if (!targetId) return false;
+    if (!targetId || isSessionArchived(targetId)) return false;
     const project = projectGeneration;
     const selection = sessionGeneration;
     const wasActive = get().activeSessionId === targetId;
@@ -811,9 +873,12 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
             connectionStatus: "idle",
             lastSeq: null,
             lastEntryId: null,
+            draftPermissionMode: "default",
           });
           persistSelection(projectId, null);
         }
+      } else if (!archived && wasActive && !activeClient) {
+        set({ connectionStatus: "dormant" });
       }
       useUiRequestStore
         .getState()
@@ -832,7 +897,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       const remaining = get().sessions.filter((item) => item.id !== sessionId);
       set({ sessions: remaining, lastError: null });
       if (wasActive) {
-        const next = remaining.find((item) => !item.archived) ?? remaining[0] ?? null;
+        const next = remaining.find((item) => !item.archived) ?? null;
         if (next) {
           await get().selectSession(next.id);
         } else {
@@ -850,6 +915,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
             connectionStatus: "idle",
             lastSeq: null,
             lastEntryId: null,
+            draftPermissionMode: "default",
           });
           persistSelection(projectId, null);
         }
@@ -898,7 +964,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
   reconnect() {
     const sid = get().activeSessionId;
-    if (!sid) return;
+    if (!sid || isSessionArchived(sid)) return;
     if (
       get().connectionStatus === "dormant" ||
       get().sessionState?.status === "reclaimed" ||
@@ -911,32 +977,66 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   },
 
   async sendPrompt(input) {
-    const sid = get().activeSessionId;
-    if (!sid) return false;
-    const selection = sessionGeneration;
-    if (sessionLoad) {
-      await sessionLoad.ready;
-      if (selection !== sessionGeneration) return false;
-    }
+    let sid = get().activeSessionId;
+    if (sid && isSessionArchived(sid)) return false;
 
-    if (
-      !activeClient ||
-      get().connectionStatus === "dormant" ||
-      get().connectionStatus === "closed" ||
-      get().sessionState?.status === "reclaimed"
-    ) {
-      const resumed = await get().resumeSession(sid);
-      if (!resumed || selection !== sessionGeneration) return false;
+    const project = projectGeneration;
+    let selection = sessionGeneration;
+    let pendingDraftPermission: PermissionMode | null = null;
+
+    if (!sid) {
+      const projectId = get().activeProjectId;
+      if (!projectId) return false;
+      const draftPerm = get().draftPermissionMode;
+      const created = await get().createSession();
+      if (!created || project !== projectGeneration || get().activeSessionId !== created.id) {
+        return false;
+      }
+      sid = created.id;
+      selection = sessionGeneration;
+      if (draftPerm !== "default") {
+        pendingDraftPermission = draftPerm;
+      }
+    } else {
+      if (sessionLoad) {
+        await sessionLoad.ready;
+        if (selection !== sessionGeneration || isSessionArchived(sid)) return false;
+      }
+
+      if (
+        !activeClient ||
+        get().connectionStatus === "dormant" ||
+        get().connectionStatus === "closed" ||
+        get().sessionState?.status === "reclaimed"
+      ) {
+        const resumed = await get().resumeSession(sid);
+        if (!resumed || selection !== sessionGeneration) return false;
+      }
     }
 
     const ready = await waitForConnected();
-    if (!ready || !activeClient || selection !== sessionGeneration) {
-      if (selection === sessionGeneration) {
+    if (!ready || !activeClient || selection !== sessionGeneration || isSessionArchived(sid)) {
+      if (selection === sessionGeneration && !isSessionArchived(sid)) {
         const message = "连接尚未就绪，请稍后重试";
         set({ lastError: message });
         useUiRequestStore.getState().pushNotification(message, "warning");
       }
       return false;
+    }
+
+    if (pendingDraftPermission) {
+      const permSent = activeClient.sendSetPermissionMode(pendingDraftPermission);
+      if (permSent) {
+        set((state) => ({
+          draftPermissionMode: "default",
+          sessionState: state.sessionState
+            ? { ...state.sessionState, permissionMode: pendingDraftPermission }
+            : state.sessionState,
+          sessions: state.sessions.map((item) =>
+            item.id === sid ? { ...item, state: { ...item.state, permissionMode: pendingDraftPermission } } : item,
+          ),
+        }));
+      }
     }
 
     return activeClient.sendPrompt(input);
@@ -963,11 +1063,15 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
   async compactSession(customInstructions) {
     const sid = get().activeSessionId;
-    if (!sid) return false;
+    if (!sid) {
+      useUiRequestStore.getState().pushNotification("当前尚无对话内容，无需压缩", "info");
+      return false;
+    }
+    if (isSessionArchived(sid)) return false;
     const selection = sessionGeneration;
     if (sessionLoad) {
       await sessionLoad.ready;
-      if (selection !== sessionGeneration) return false;
+      if (selection !== sessionGeneration || isSessionArchived(sid)) return false;
     }
     if (
       !activeClient ||
@@ -1002,11 +1106,11 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       return false;
     }
 
-    if (!sid) return true;
+    if (!sid || isSessionArchived(sid)) return true;
     if (selection !== sessionGeneration) return false;
     if (sessionLoad) {
       await sessionLoad.ready;
-      if (selection !== sessionGeneration) return false;
+      if (selection !== sessionGeneration || isSessionArchived(sid)) return false;
     }
 
     if (
@@ -1045,11 +1149,11 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       return false;
     }
 
-    if (!sid) return true;
+    if (!sid || isSessionArchived(sid)) return true;
     if (selection !== sessionGeneration) return false;
     if (sessionLoad) {
       await sessionLoad.ready;
-      if (selection !== sessionGeneration) return false;
+      if (selection !== sessionGeneration || isSessionArchived(sid)) return false;
     }
 
     if (
@@ -1075,11 +1179,16 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
   async setPermissionMode(mode) {
     const sid = get().activeSessionId;
-    if (!sid) return false;
+    if (!sid) {
+      if (!get().activeProjectId) return false;
+      set({ draftPermissionMode: mode });
+      return true;
+    }
+    if (isSessionArchived(sid)) return false;
     const selection = sessionGeneration;
     if (sessionLoad) {
       await sessionLoad.ready;
-      if (selection !== sessionGeneration) return false;
+      if (selection !== sessionGeneration || isSessionArchived(sid)) return false;
     }
 
     if (
@@ -1123,6 +1232,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     projectGeneration += 1;
     projectListRequest += 1;
     sessionGeneration += 1;
+    pendingCreateSession = null;
     cancelSessionLoad();
     noticeHistory = null;
     stopSidebarTimer();
@@ -1141,6 +1251,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       lastError: null,
       authRequired: false,
       initializing: false,
+      draftPermissionMode: "default",
+      draftFocusRevision: 0,
     });
   },
 }));
