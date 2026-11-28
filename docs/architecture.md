@@ -152,7 +152,7 @@ rspi/
 │   │       ├── security.ts      # token/cookie 鉴权、本地 Host/同源校验与路径安全拦截
 │   │       ├── sessions/        # 会话管理器：RpcClient 进程池、事件缓冲、游标恢复、首句自动命名（auto-title）、对话生命周期与 TTL 回收
 │   │       ├── ws/              # 每会话 WebSocket 网关：事件/历史/工作区变更下行、命令和 UI 响应上行
-│   │       ├── routes/          # projects / sessions / catalog（含 session-meta.json 归档）/ ledger / settings（model-providers、pi-mcp、map、permissions）
+│   │       ├── routes/          # projects / sessions / catalog（含 session-meta.json 归档）/ ledger / settings（model-providers、pi-mcp、agents、skills、tools、map、permissions）
 │   │       ├── files/           # Range 文件服务、路径白名单、上传落盘（支持自动重命名）、inputs/ 删除与项目记忆文件
 │   │       └── views/           # node:worker_threads 栅格视图渲染与缓存
 │   ├── web/                     # 前端（React + Vite + Tailwind + Zustand + OpenLayers + Geist + Reicon）
@@ -161,9 +161,9 @@ rspi/
 │   │       ├── stores/          # session / chat / plan / assets / map / ui-requests / layout / workspace
 │   │       ├── protocol/        # REST 客户端、自动重连 WS 客户端、事件路由
 │   │       ├── chat/            # 消息流、工具卡片注册表、输入框（+ 菜单、/ 斜杠命令面板、模型/思考强度与权限切换器）
-│   │       ├── components/      # Reicon 图标包装、Markdown 渲染、基础 UI 控件（含带安全三角区的多级级联菜单 menu-sub）
+│   │       ├── components/      # Reicon 图标包装、Markdown 渲染、分组工具选择器（tool-picker）、基础 UI 控件（含带安全三角区的多级级联菜单 menu-sub）
 │   │       ├── map/             # OpenLayers 全画幅图层管理、COG/静态图/矢量图层、在线/天地图底图与投影注册
-│   │       ├── panels/          # plan / assets / files / report / settings（model / mcp / map / permissions / memory）
+│   │       ├── panels/          # plan / assets / files / report / settings（model&agent / connectors&skills / map / permissions / memory）
 │   │       └── dialogs/         # 非阻塞内联审批卡片、计划确认卡片与回退弹窗
 │   ├── protocol/                # 前后端共享的 TS 类型：WS 消息、REST DTO、rspi-* 条目结构
 │   ├── core/                    # 不依赖 Pi UI 的共享基础设施
@@ -174,6 +174,8 @@ rspi/
 │   │       ├── registry/        # GeoAsset 账本：登记、查询、精简清单渲染
 │   │       ├── transfer/        # TransferAdapter 接口、HTTP 适配器、伴随文件规则、复合哈希、跨进程单飞
 │   │       ├── task-store.ts    # 计划状态（会话 CustomEntry + plan.json）
+│   │       ├── tool-catalog.ts  # 静态工具目录单一事实来源（供后端工具列表与 CLI 审计共享）
+│   │       ├── subagent-roles.ts # 子智能体角色 Markdown 解析、校验与安全 YAML 序列化
 │   │       └── policy.ts        # 审批规则匹配、bash 解析
 │   ├── extensions/              # 每个目录导出一个 ExtensionFactory
 │   │   ├── permission/
@@ -728,9 +730,13 @@ flowchart LR
 | GET                         | `/api/projects/:pid/views/window?asset=&bbox=&bboxCrs=&size=&bands=`                  | 按需生成窗口视图                                                                                                                         |
 | GET                         | `/api/crs/:code`                                                                      | 按数字 EPSG 编号获取 `{ crs, definition }`，供前端用 proj4 注册。例如 `/api/crs/4547`。缺少离线转换条件时返回 422                    |
 | GET / PUT / POST / DELETE   | `/api/settings/models` 及 `/models/providers[/:id]`、`/models/providers/discover` | 已添加提供方/模型列表、默认模型与思考强度设置、提供方 CRUD 及远端模型自动发现                                                            |
-| GET / PUT / POST / DELETE   | `/api/settings/mcp`、`/mcp/config` 及 `/mcp/servers[/:name]`                      | MCP 运行态查询与启停、配置查询与 HTTP/Stdio 服务 CRUD（按项目信任范围隔离全局与 `.pi/mcp.json`）                                       |
-| GET / PUT                   | `/api/settings/map`                                                                   | 天地图 API Key（支持 `RSPI_TIANDITU_TOKEN` 环境变量回退）与默认底图样式（`img`/`vec`）读写                                         |
-| GET / PUT                   | `/api/settings/permissions`                                                           | 审批规则、bash 白名单与上传确认阈值读写（写 `rspi.json`）                                                                              |
+| GET / PUT / POST            | `/api/settings/agent` 及 `/agent/prompt/reset`                                    | 主智能体设置（视觉核验模型、子智能体并发数、回复语言、自动反思开关）与全局 `APPEND_SYSTEM.md` 读写/恢复默认                              |
+| GET / POST / PUT / DELETE   | `/api/settings/subagents` 及 `/subagents/:name[/reset]`                           | 全局与已信任项目级（`.pi/agents/*.md`）子智能体角色 CRUD 与内置默认角色恢复（带 `realpath` 与信任复核）                                |
+| GET / PUT / POST / DELETE   | `/api/settings/mcp`、`/mcp/config` 及 `/mcp/servers[/:name]`                      | 连接器（MCP）运行态查询与启停、配置查询与 HTTP/Stdio 服务 CRUD（按项目信任范围隔离全局与 `.pi/mcp.json`）                                |
+| GET / POST / PUT / DELETE   | `/api/settings/skills`、`/skills/:id[/enabled]` 及 `/skills/import`               | 基于 Pi 原生发现的全局/已信任项目级技能列表、作用域启停（写 `settings.json`）、托管技能 CRUD 及单 `.md`/文件夹导入                      |
+| GET                         | `/api/settings/tools`                                                             | 零阻塞静态工具目录 + 当前信任作用域下已配置连接器通配符（`mcp__<ns>__*`）                                                               |
+| GET / PUT                   | `/api/settings/map`                                                               | 天地图 API Key（支持 `RSPI_TIANDITU_TOKEN` 环境变量回退）与默认底图样式（`img`/`vec`）读写                                             |
+| GET / PUT                   | `/api/settings/permissions`                                                       | 审批规则、bash 白名单与上传确认阈值读写（写 `rspi.json`）                                                                              |
 | GET / PUT                   | `/api/projects/:pid/memory/:file`                                                     | 查看和编辑项目记忆文件（`project.md` / `datasets.md` / `lessons.md`）                                                              |
 
 **安全**：
@@ -756,7 +762,7 @@ flowchart LR
 │ 归档/重命名 │ 输入框：+菜单 / 斜杠面板   │                              │
 │ 偏好设置入口│ 模型与思考强度 / 权限切换  │                              │
 └────────────┴───────────────────────────┴─────────────────────────────┘
-偏好设置弹窗（macOS 风格）：模型 | MCP | 地图 | 安全与审批 | 项目记忆
+偏好设置弹窗（macOS 风格）：模型&智能体 | 连接器&技能 | 地图 | 安全与审批 | 项目记忆
 ```
 
 **各模块**
@@ -771,7 +777,7 @@ flowchart LR
 | 资产面板       | 账本表格（ID、类型、路径、CRS、波段、尺寸、远程句柄、来源）；点击后在地图上定位或加载；可插入对话（以 `@a12` 引用）                                                                                                                                                                                                                                                                                                                                                           |
 | 文件与上传     | 工作区文件树；拖拽上传到 `inputs/`（支持自动重命名）；删除 `inputs/` 已上传文件；将文件引用插入输入框或直接在地图打开                                                                                                                                                                                                                                                                                                                                                       |
 | 报告面板       | 渲染 `report.md`（图片走文件接口）；产物列表与下载                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| 偏好设置弹窗   | 模型（提供方 CRUD、远端模型自动发现、默认模型与思考强度）；MCP（HTTP/Stdio 服务 CRUD、运行态探测与启停）；地图（天地图 API Key 与默认样式设置）；安全与审批（可视化规则/白名单/上传阈值编辑器 + 高级 JSON 切换）；项目记忆（`project.md` / `datasets.md` / `lessons.md` 查看与编辑）                                                                                                                                                                                      |
+| 偏好设置弹窗   | 模型&智能体（默认模型与思考强度、提供方 CRUD 与远端模型发现、全局/已信任项目级子智能体角色管理与工具权限多选、视觉核验模型/并发上限/回复语言/自动反思/附加系统提示词设置）；连接器&技能（HTTP/Stdio 连接器 CRUD、运行态探测与启停，以及项目/全局技能列表、启停开关、新建/编辑/删除与本地文件/文件夹导入）；地图（天地图 API Key 与默认样式设置）；安全与审批（带可搜索分组工具选择器的可视化规则/白名单/上传阈值编辑器 + 高级 JSON 切换）；项目记忆（`project.md` / `datasets.md` / `lessons.md` 查看与编辑） |
 
 **状态管理**（Zustand）：`sessionStore`（连接、序号、草稿态/归档态、运行状态）、`chatStore`（消息和工具卡片）、`planStore`、`assetStore`、`mapStore`（图层与底图设置）、`uiRequestStore`（挂起的对话框与通知）、`layoutStore`（面板宽度/折叠与设置弹窗状态，持久化到 localStorage）、`workspaceStore`（文件/记忆/设置变更版本号与地图打开请求）。所有业务 store 由 WS 事件驱动，首次加载时用 REST 填充。
 
@@ -831,10 +837,10 @@ sequenceDiagram
 | 2    | assets     | 补充路径：暂存并改写参数                | 下载、登记、补丁结果 | 资产工具、`rspi_assets`                                    |
 | 3    | geo        | —                                      | —                   | geo 工具（含 `geo_view`）                                  |
 | 4    | plan       | `/plan` 模式下的写入限制              | —                   | 计划工具、预暂存、`rspi-plan` 条目推送、`rspi_task`      |
-| 5    | subagent   | —                                      | —                   | `dispatch`（子进程中不注册）                               |
-| 6    | memory     | —                                      | —                   | 记忆工具、`/memory`、`message_end` 索引、`rspi_memory` |
-| 7    | report     | —                                      | —                   | `report_write`、manifest 导出、任务目录                    |
-| 8    | context    | —                                      | —                   | `context` 钩子：图像预算                                   |
+| 5    | subagent   | —                                      | —                   | `dispatch`（子进程中不注册）、`before_agent_start`（`rspi_subagents` 角色清单注入） |
+| 6    | memory     | —                                      | —                   | 记忆工具、`/memory`、`message_end` 索引、`rspi_memory`                             |
+| 7    | report     | —                                      | —                   | `report_write`、manifest 导出、任务目录                                            |
+| 8    | context    | —                                      | —                   | `context` 钩子：图像预算；`session_before_compact`：`roles.compaction` 压缩路由    |
 | 9    | prompt     | —                                      | —                   | `before_agent_start`：`rspi_env` 等 sections 汇总        |
 
 > 参数校验在所有 `tool_call` 处理器**之前**执行（已核实），这一点由 M3 的句柄优先设计应对。
@@ -919,6 +925,12 @@ sequenceDiagram
 - **前端设计规范落地**：新增 [DESIGN.md](../DESIGN.md) 并将全站重构为 Quiet Instrument 规范（Geist / Geist Mono 字体、Reicon 图标、4px 栅格、按意图显隐控件与带安全三角区的多级级联菜单 `menu-sub.tsx`），新增 `design-lint.test.ts` 进行自动审计。
 - **天地图 API Key 与在线底图**：`rspi.json` 增加 `map` 配置段，新增 `GET/PUT /api/settings/map`（支持 `RSPI_TIANDITU_TOKEN` 回退）及偏好设置「地图」分页；地图面板支持无底图、在线地图（Esri 卫星影像 / OSM 矢量）与天地图（影像/矢量含注记）切换。
 - **归档只读、草稿态与 `/plan` 增强**：归档会话在后端强制只读（拒绝打开 RPC/WS 并返回 409，历史直接从磁盘只读读取），前端切换为只读浏览模式；新建会话进入本地草稿态，首次发送消息时才落盘；`/plan <任务描述>` 支持自动进入只读规划模式并直接派发用户消息。
+
+**偏好设置增强：模型&智能体、连接器&技能与工具选择器（2026-11-29）**
+
+- **共享工具目录与角色解析**：`packages/core` 新增 `STATIC_TOOL_CATALOG` 与 `subagent-roles.ts`，CLI `extensions.test.ts` 增加全量扩展工具与静态工具目录的对齐审计；`packages/protocol` 扩展 `rspi-settings` 广播 `agents`/`skills` 分段；`subagent` 扩展在父会话 `before_agent_start` 注入生效子智能体清单，`context` 扩展与 `auto-title` 补齐 `roles.compaction`、`roles.title` 路由。
+- **后端设置路由与安全守卫**：新增 `routes/agents.ts`（`/api/settings/agent`、`/api/settings/subagents`）、`routes/skills.ts`（基于 Pi 原生 `SettingsManager` / `DefaultPackageManager` 的发现、作用域启停、托管技能 CRUD 与 `busboy` 本地单 `.md` / 技能文件夹导入）及零阻塞 `/api/settings/tools` 接口；项目级配置严格校验项目信任与 `realpath`/防符号链接越界，变更后自动回收空闲会话。
+- **前端面板升级与弹窗排版修复**：偏好设置导航更新为「模型&智能体」「连接器&技能」，页内采用单页纵向分区与吸顶标题；「安全与审批」工具规则与子智能体权限配置统一接入可搜索分组工具选择器（支持自由通配输入与异步并入在线连接器工具）；修复 `DialogContent` CSS Grid 隐式列宽导致的长文本横向溢出及关闭按钮层级遮挡问题。
 
 ## 11. 演进路线（v1 不做，但已预留接口）
 
