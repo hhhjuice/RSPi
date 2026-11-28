@@ -1,6 +1,6 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { X } from "lucide-react";
 import type { ComponentPropsWithoutRef, HTMLAttributes } from "react";
+import { X } from "@/components/icons";
 import { cn } from "@/lib/utils";
 
 export const Dialog = DialogPrimitive.Root;
@@ -14,10 +14,7 @@ export function DialogOverlay({
 }: ComponentPropsWithoutRef<typeof DialogPrimitive.Overlay>) {
   return (
     <DialogPrimitive.Overlay
-      className={cn(
-        "fixed inset-0 z-50 bg-black/22 backdrop-blur-[6px] animate-fade-in",
-        className,
-      )}
+      className={cn("fixed inset-0 z-50 bg-black/20 animate-fade-in", className)}
       {...props}
     />
   );
@@ -34,7 +31,7 @@ export function DialogContent({
       <DialogOverlay />
       <DialogPrimitive.Content
         className={cn(
-          "fixed left-1/2 top-1/2 z-50 grid w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 rounded-2xl border border-black/[0.08] bg-surface p-6 shadow-popover focus:outline-none",
+          "fixed left-1/2 top-1/2 z-50 grid max-h-[88vh] w-[calc(100%-32px)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-6 overflow-y-auto rounded-4xl bg-surface p-8 shadow-overlay animate-popover-in focus:outline-none",
           className,
         )}
         {...props}
@@ -43,9 +40,9 @@ export function DialogContent({
         {!hideClose && (
           <DialogPrimitive.Close
             aria-label="关闭弹窗"
-            className="absolute right-4 top-4 flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 cursor-pointer"
+            className="absolute right-6 top-6 flex size-10 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-fill hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 cursor-pointer"
           >
-            <X className="h-4 w-4" />
+            <X />
           </DialogPrimitive.Close>
         )}
       </DialogPrimitive.Content>
@@ -54,12 +51,12 @@ export function DialogContent({
 }
 
 export function DialogHeader({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("flex flex-col gap-1.5 pr-7", className)} {...props} />;
+  return <div className={cn("flex min-h-10 flex-col justify-center gap-2 pr-12", className)} {...props} />;
 }
 
 export function DialogFooter({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
   return (
-    <div className={cn("flex flex-wrap items-center justify-end gap-2 pt-1", className)} {...props} />
+    <div className={cn("flex flex-wrap items-center justify-end gap-3 pt-2", className)} {...props} />
   );
 }
 
@@ -69,20 +66,21 @@ export function DialogTitle({
 }: ComponentPropsWithoutRef<typeof DialogPrimitive.Title>) {
   return (
     <DialogPrimitive.Title
-      className={cn("text-[15px] font-semibold tracking-tight text-foreground", className)}
+      className={cn("text-lg font-semibold tracking-tight text-foreground", className)}
       {...props}
     />
   );
 }
 
+/** 对话框描述默认仅供读屏器读取（规范禁止副标题与解释性文字）。 */
 export function DialogDescription({
   className,
   ...props
 }: ComponentPropsWithoutRef<typeof DialogPrimitive.Description>) {
-  return (
-    <DialogPrimitive.Description
-      className={cn("text-[13px] leading-relaxed text-muted-foreground", className)}
-      {...props}
-    />
-  );
+  return <DialogPrimitive.Description className={cn("sr-only", className)} {...props} />;
+}
+
+/** 对话框正文：用于必须告知用户的关键信息（如删除对象名称），14px 主色。 */
+export function DialogBody({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
+  return <div className={cn("text-sm text-foreground", className)} {...props} />;
 }

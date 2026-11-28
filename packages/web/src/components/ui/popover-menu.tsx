@@ -49,7 +49,7 @@ export function PopoverMenu({
       ref={ref}
       role="menu"
       className={cn(
-        "glass-surface animate-popover-in absolute top-full z-40 mt-1 min-w-[140px] rounded-xl border border-black/[0.08] p-1 shadow-popover",
+        "animate-popover-in absolute top-full z-40 mt-1 min-w-[176px] rounded-2xl bg-surface p-2 shadow-overlay",
         align === "right" ? "right-0" : "left-0",
         className,
       )}
@@ -65,13 +65,15 @@ export function PopoverMenu({
             item.onSelect();
           }}
           className={cn(
-            "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] font-medium transition-colors cursor-pointer",
-            item.destructive
-              ? "text-destructive hover:bg-red-500/10"
-              : "text-foreground hover:bg-black/[0.05]",
+            "flex h-10 w-full items-center gap-2 rounded-xl px-2 text-left text-sm transition-colors hover:bg-fill focus-visible:bg-fill focus-visible:outline-none cursor-pointer",
+            item.destructive ? "text-destructive" : "text-foreground",
           )}
         >
-          {item.icon && <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center opacity-80">{item.icon}</span>}
+          {item.icon && (
+            <span className={cn("flex shrink-0", !item.destructive && "text-muted-foreground")}>
+              {item.icon}
+            </span>
+          )}
           <span className="truncate">{item.label}</span>
         </button>
       ))}

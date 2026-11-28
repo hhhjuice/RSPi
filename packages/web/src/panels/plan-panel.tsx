@@ -1,8 +1,8 @@
 import type { PlanStep } from "@rspi/protocol";
-import { ClipboardList, GitBranch } from "lucide-react";
 import { useId } from "react";
-import { Badge } from "@/components/ui/badge";
 import { dispatchRows } from "@/chat/tool-data";
+import { AlertCircle, Check, ChevronRight } from "@/components/icons";
+import { Badge } from "@/components/ui/badge";
 import { useChatStore } from "@/stores/chat-store";
 import { usePlanStore } from "@/stores/plan-store";
 import { TaskSelector } from "./task-selector";
@@ -25,26 +25,61 @@ const EXECUTOR_LABELS: Record<string, string> = {
   reporter: "报告撰写",
 };
 
-function statusBadgeVariant(status?: string): "default" | "secondary" | "success" | "warning" | "destructive" {
-  if (status === "done") return "success";
-  if (status === "running") return "default";
-  if (status === "failed") return "destructive";
-  if (status === "approved") return "warning";
-  return "secondary";
-}
-
 function nodeColors(status: string): { fill: string; stroke: string; text: string } {
   switch (status) {
     case "running":
-      return { fill: "#e8f4f7", stroke: "#0b5d73", text: "#0b5d73" };
+      return { fill: "var(--surface)", stroke: "var(--primary)", text: "var(--primary)" };
     case "done":
-      return { fill: "#ecfdf5", stroke: "#15803d", text: "#15803d" };
+      return { fill: "var(--fill)", stroke: "var(--border-strong)", text: "var(--muted-foreground)" };
     case "failed":
-      return { fill: "#fef2f2", stroke: "#dc2626", text: "#b91c1c" };
+      return { fill: "var(--surface)", stroke: "var(--destructive)", text: "var(--destructive)" };
     default:
-      return { fill: "#ffffff", stroke: "#cbd5e1", text: "#1d1d1f" };
+      return { fill: "var(--surface)", stroke: "var(--border-strong)", text: "var(--foreground)" };
   }
 }
+
+function StepStatus({ status }: { status: string }) {
+  if (status === "running") {
+    return (
+      <span
+        role="img"
+        aria-label={statusLabels.running}
+        title={statusLabels.running}
+        className="inline-flex size-6 shrink-0 items-center justify-center"
+      >
+        <span className="size-2 rounded-full bg-primary" />
+      </span>
+    );
+  }
+  if (status === "done") {
+    return (
+      <Check
+        aria-label={statusLabels.done}
+        title={statusLabels.done}
+        className="text-muted-foreground"
+      />
+    );
+  }
+  if (status === "failed") {
+    return (
+      <AlertCircle
+        aria-label={statusLabels.failed}
+        title={statusLabels.failed}
+        className="text-destructive"
+      />
+    );
+  }
+  if (status === "skipped" || status === "cancelled") {
+    return <span className="shrink-0 text-sm text-muted-foreground">{statusLabels[status]}</span>;
+  }
+  return null;
+}
+
+const NODE_W = 96;
+const NODE_H = 36;
+const COL_STEP = 136;
+const ROW_STEP = 48;
+const GRAPH_PAD = 4;
 
 function DependencyGraph({ steps }: { steps: PlanStep[] }) {
   const marker = useId();
@@ -68,39 +103,37 @@ function DependencyGraph({ steps }: { steps: PlanStep[] }) {
       const level = levels.get(step.id) ?? 0;
       const row = counts.get(level) ?? 0;
       counts.set(level, row + 1);
-      return [step.id, { x: level * 114 + 10, y: row * 44 + 10 }];
+      return [step.id, { x: level * COL_STEP + GRAPH_PAD, y: row * ROW_STEP + GRAPH_PAD }];
     }),
   );
+  const width = Math.max(0, ...levels.values()) * COL_STEP + NODE_W + GRAPH_PAD * 2;
+  const height = Math.max(1, ...counts.values()) * ROW_STEP + 16;
+
   return (
-    <div className="overflow-x-auto rounded-2xl border border-border bg-surface p-2 shadow-card">
-      <svg
-        role="img"
-        aria-label="步骤依赖关系图"
-        width={Math.max(0, ...levels.values()) * 114 + 104}
-        height={Math.max(1, ...counts.values()) * 44 + 20}
-      >
+    <div className="overflow-x-auto">
+      <svg role="img" aria-label="步骤依赖关系图" width={width} height={height}>
         <defs>
           <marker id={marker} markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
-            <path d="M0,0 L6,3 L0,6 Z" fill="#94a3b8" />
+            <path d="M0,0 L6,3 L0,6 Z" fill="var(--muted-foreground)" />
           </marker>
         </defs>
         {steps.flatMap((step) =>
           (step.dependsOn ?? []).map((id) => {
-            const from = nodes.get(id),
-              to = nodes.get(step.id);
+            const from = nodes.get(id);
+            const to = nodes.get(step.id);
             if (!from || !to) return null;
-            const x = from.x + 80,
-              y = from.y + 13;
+            const x = from.x + NODE_W;
+            const y = from.y + NODE_H / 2;
             const path =
-              from.y === to.y && to.x - from.x > 114
-                ? `M${from.x + 40},${from.y + 27} C${x},${y + 42} ${to.x},${y + 42} ${to.x + 40},${to.y + 29}`
-                : `M${x},${y} C${x + 20},${y} ${to.x - 20},${to.y + 13} ${to.x - 3},${to.y + 13}`;
+              from.y === to.y && to.x - from.x > COL_STEP
+                ? `M${from.x + NODE_W / 2},${from.y + NODE_H + 1} C${x},${y + 36} ${to.x},${y + 36} ${to.x + NODE_W / 2},${to.y + NODE_H + 3}`
+                : `M${x},${y} C${x + 20},${y} ${to.x - 20},${to.y + NODE_H / 2} ${to.x - 4},${to.y + NODE_H / 2}`;
             return (
               <path
                 key={id + "/" + step.id}
                 d={path}
                 fill="none"
-                stroke="#94a3b8"
+                stroke="var(--muted-foreground)"
                 strokeWidth="1.25"
                 markerEnd={`url(#${marker})`}
               />
@@ -118,22 +151,23 @@ function DependencyGraph({ steps }: { steps: PlanStep[] }) {
               <rect
                 x={x}
                 y={y}
-                width="80"
-                height="26"
-                rx="8"
+                width={NODE_W}
+                height={NODE_H}
+                rx="12"
                 fill={colors.fill}
                 stroke={colors.stroke}
                 strokeWidth="1.25"
               />
               <text
-                x={x + 40}
-                y={y + 16.5}
+                x={x + NODE_W / 2}
+                y={y + NODE_H / 2}
                 textAnchor="middle"
-                fontSize="11"
+                dominantBaseline="central"
+                fontSize="14"
                 fontWeight="500"
                 fill={colors.text}
               >
-                {step.id.length > 10 ? step.id.slice(0, 9) + "…" : step.id}
+                {step.id.length > 9 ? step.id.slice(0, 8) + "…" : step.id}
               </text>
             </g>
           );
@@ -152,95 +186,97 @@ export function PlanPanel({ projectId }: { projectId: string }) {
     .filter((c) => c.name === "dispatch" && c.status === "running")
     .flatMap((c) => dispatchRows(c, id ?? undefined));
 
+  const effectivePlanStatus = status ?? plan?.status;
+  const planStatusTrailing =
+    plan && effectivePlanStatus ? (
+      effectivePlanStatus === "failed" ? (
+        <span className="inline-flex shrink-0 items-center gap-1 text-sm text-muted-foreground">
+          <AlertCircle className="text-destructive" />
+          {statusLabels.failed}
+        </span>
+      ) : (
+        <Badge variant={effectivePlanStatus === "running" ? "default" : "secondary"}>
+          {statusLabels[effectivePlanStatus] ?? effectivePlanStatus}
+        </Badge>
+      )
+    ) : undefined;
+
   return (
     <div className="panel-body">
-      <TaskSelector projectId={projectId} />
+      <TaskSelector projectId={projectId} trailing={planStatusTrailing} />
       {plan ? (
         <>
-          <div className="panel-heading">
-            <h2 className="text-[14px] font-semibold tracking-tight text-foreground">{plan.goal}</h2>
-            <Badge variant={statusBadgeVariant(status ?? plan.status)}>
-              {statusLabels[status ?? plan.status] ?? status}
-            </Badge>
-          </div>
-
           {plan.steps.length > 0 && <DependencyGraph steps={plan.steps} />}
 
-          <ol className="space-y-2.5">
+          <ol className="flex flex-col gap-6">
             {plan.steps.map((step, index) => {
               const start = Date.parse(step.metrics?.startedAt ?? "");
               const stop = Date.parse(step.metrics?.endedAt ?? "");
               const progress = live.find((row) => row.stepId === step.id);
               const effectiveStatus = progress?.status ?? step.status;
+              const summary = progress?.summary || step.result?.summary;
+              const meta = [
+                EXECUTOR_LABELS[step.executor] ?? step.executor,
+                Number.isFinite(start) && Number.isFinite(stop)
+                  ? `${Math.max(0, (stop - start) / 1000).toLocaleString()} 秒`
+                  : undefined,
+                step.metrics?.tokens != null
+                  ? `${step.metrics.tokens.toLocaleString()} token`
+                  : undefined,
+                step.dependsOn?.length ? `前置 ${step.dependsOn.join("、")}` : undefined,
+              ].filter(Boolean);
+
               return (
-                <li key={step.id} className="panel-section">
-                  <div className="panel-heading">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent text-[11px] font-semibold text-primary">
-                        {index + 1}
-                      </span>
-                      <h3 className="truncate text-[13px] font-semibold text-foreground">
+                <li key={step.id} className="flex items-start gap-3">
+                  <span className="w-8 shrink-0 text-lg font-semibold leading-6 text-muted-foreground tabular-nums">
+                    {index + 1}
+                  </span>
+                  <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="min-w-0 truncate text-base font-medium leading-6 text-foreground">
                         {step.title}
                       </h3>
+                      <StepStatus status={effectiveStatus} />
                     </div>
-                    <Badge variant={statusBadgeVariant(effectiveStatus)}>
-                      {statusLabels[effectiveStatus] ?? effectiveStatus}
-                    </Badge>
-                  </div>
 
-                  <div className="flex flex-wrap items-center gap-2 pl-7 text-[11.5px] text-muted-foreground">
-                    <span>{EXECUTOR_LABELS[step.executor] ?? step.executor}</span>
-                    {Number.isFinite(start) && Number.isFinite(stop) && (
-                      <span className="tabular-nums">
-                        · {Math.max(0, (stop - start) / 1000).toLocaleString()} 秒
-                      </span>
+                    {meta.length > 0 && (
+                      <div className="text-sm text-muted-foreground tabular-nums">
+                        {meta.join(" · ")}
+                      </div>
                     )}
-                    {step.metrics?.tokens != null && (
-                      <span className="tabular-nums">
-                        · {step.metrics.tokens.toLocaleString()} token
-                      </span>
-                    )}
-                    {step.dependsOn?.length > 0 && (
-                      <span className="inline-flex items-center gap-1 text-subtle-foreground">
-                        <GitBranch className="h-3 w-3" />
-                        前置 {step.dependsOn.join("、")}
-                      </span>
+
+                    {summary && (
+                      <p className="text-sm leading-relaxed text-muted-foreground">
+                        {summary}
+                      </p>
                     )}
                   </div>
-
-                  {(progress?.summary || step.result?.summary) && (
-                    <p className="pl-7 text-[12.5px] leading-relaxed text-foreground/90">
-                      {progress?.summary || step.result?.summary}
-                    </p>
-                  )}
                 </li>
               );
             })}
           </ol>
 
           {!!plan.revisions?.length && (
-            <details className="panel-section">
-              <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
-                方案调整记录（{plan.revisions.length}）
+            <details className="group">
+              <summary className="flex cursor-pointer list-none items-center gap-1 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
+                <ChevronRight className="text-muted-foreground transition-transform group-open:rotate-90" />
+                <span>方案调整记录（{plan.revisions.length}）</span>
               </summary>
-              <div className="mt-2 space-y-2">
+              <ul className="mt-3 flex flex-col gap-3 pl-8">
                 {plan.revisions.map((r, i) => (
-                  <div key={i} className="rounded-xl bg-background/70 px-3 py-2 text-xs">
-                    <div className="font-medium text-foreground">{r.reason}</div>
-                    <div className="mt-0.5 text-[11px] text-subtle-foreground">{r.at}</div>
-                  </div>
+                  <li key={i} className="text-sm text-muted-foreground">
+                    <div>{r.reason}</div>
+                    <div className="tabular-nums">{r.at}</div>
+                  </li>
                 ))}
-              </div>
+              </ul>
             </details>
           )}
         </>
       ) : (
-        <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-border-strong bg-surface/60 px-4 py-10 text-center">
-          <ClipboardList className="h-6 w-6 text-subtle-foreground/70" />
-          <p className="text-xs text-muted-foreground">
-            {id ? "当前任务尚未生成执行计划" : "暂无分析计划"}
-          </p>
-        </div>
+        <p className="text-sm text-muted-foreground">
+          {id ? "当前任务尚未生成执行计划" : "暂无分析计划"}
+        </p>
       )}
     </div>
   );

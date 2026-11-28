@@ -1,6 +1,4 @@
 import type { RpcExtensionUIResponse } from "@rspi/protocol";
-import { ClipboardCheck, HelpCircle, ShieldAlert } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
 import {
   Dialog,
   DialogContent,
@@ -10,7 +8,7 @@ import {
 } from "@/components/ui/dialog";
 import { usePlanStore } from "@/stores/plan-store";
 import { useUiRequestStore } from "@/stores/ui-request-store";
-import { requestKindMeta, UiRequestFormBody } from "./inline-ui-request";
+import { RequestKindIcon, requestKindMeta, UiRequestFormBody } from "./inline-ui-request";
 
 export interface UiRequestModalProps {
   onRespond: (response: RpcExtensionUIResponse) => boolean;
@@ -38,20 +36,11 @@ export function UiRequestModal({ onRespond }: UiRequestModalProps) {
     >
       <DialogContent className={meta.isPlan ? "max-w-xl" : "max-w-lg"}>
         <DialogHeader>
-          <div className="mb-1 flex items-center gap-2">
-            {active.method === "confirm" ? (
-              <ShieldAlert className="h-4 w-4 text-amber-600" />
-            ) : meta.isPlan ? (
-              <ClipboardCheck className="h-4 w-4 text-primary" />
-            ) : (
-              <HelpCircle className="h-4 w-4 text-primary" />
-            )}
-            <Badge variant={active.method === "confirm" ? "warning" : "default"}>
-              {meta.label}
-            </Badge>
+          <div className="flex min-w-0 items-center gap-3 pr-12">
+            <RequestKindIcon request={active} isPlan={meta.isPlan} />
+            <DialogTitle className="text-lg font-semibold">{active.title}</DialogTitle>
           </div>
-          <DialogTitle>{active.title}</DialogTitle>
-          <DialogDescription className="sr-only">请确认以下操作以继续</DialogDescription>
+          <DialogDescription>{meta.label}</DialogDescription>
         </DialogHeader>
 
         <UiRequestFormBody

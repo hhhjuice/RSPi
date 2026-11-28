@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
+import { AlertCircle } from "@/components/icons";
 import {
   Select,
   SelectContent,
@@ -11,7 +12,13 @@ import { loadTaskDetail, usePlanStore } from "@/stores/plan-store";
 import { useSessionStore } from "@/stores/session-store";
 import { errorMessage } from "./use-resource";
 
-export function TaskSelector({ projectId }: { projectId: string }) {
+export function TaskSelector({
+  projectId,
+  trailing,
+}: {
+  projectId: string;
+  trailing?: ReactNode;
+}) {
   const tasks = usePlanStore((s) => s.tasks);
   const taskId = usePlanStore((s) => s.activeTaskId);
   const setActive = usePlanStore((s) => s.setActiveTask);
@@ -38,32 +45,40 @@ export function TaskSelector({ projectId }: { projectId: string }) {
     };
   }, [projectId, taskId]);
 
+  if (tasks.length === 0 && !trailing && !error) return null;
+
   return (
-    <>
-      {tasks.length > 0 && (
-        <div className="flex items-center gap-2">
-          <span className="shrink-0 text-xs font-medium text-muted-foreground">分析任务</span>
+    <div className="flex flex-col gap-3">
+      {(tasks.length > 0 || trailing) && (
+        <div className="panel-heading group">
           <div className="min-w-0 flex-1">
-            <Select value={taskId ?? undefined} onValueChange={setActive}>
-              <SelectTrigger aria-label="选择任务">
-                <SelectValue placeholder="选择任务" />
-              </SelectTrigger>
-              <SelectContent>
-                {tasks.map((task) => (
-                  <SelectItem key={task.taskId} value={task.taskId}>
-                    {task.goal}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            {tasks.length > 0 && (
+              <Select value={taskId ?? undefined} onValueChange={setActive}>
+                <SelectTrigger
+                  aria-label="选择任务"
+                  className="-ml-2 h-10 w-auto max-w-full rounded-xl bg-transparent px-2 text-lg font-semibold tracking-tight text-foreground hover:bg-fill"
+                >
+                  <SelectValue placeholder="选择任务" />
+                </SelectTrigger>
+                <SelectContent align="start" className="w-auto min-w-[200px] max-w-[360px]">
+                  {tasks.map((task) => (
+                    <SelectItem key={task.taskId} value={task.taskId}>
+                      {task.goal}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
           </div>
+          {trailing}
         </div>
       )}
       {error && (
-        <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-xs text-red-700">
-          {error}
-        </p>
+        <div role="alert" className="flex items-center gap-2 text-sm text-muted-foreground">
+          <AlertCircle className="text-destructive" />
+          <span className="min-w-0 flex-1">{error}</span>
+        </div>
       )}
-    </>
+    </div>
   );
 }

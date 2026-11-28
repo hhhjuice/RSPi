@@ -1,6 +1,5 @@
-import { AlertCircle, AlertTriangle, CheckCircle2, X } from "lucide-react";
 import { useEffect } from "react";
-import { cn } from "@/lib/utils";
+import { AlertCircle, AlertTriangle, CheckCircle2, X } from "@/components/icons";
 import { useUiRequestStore } from "@/stores/ui-request-store";
 
 const AUTO_DISMISS_MS = 4500;
@@ -28,35 +27,28 @@ export function ToastHost() {
   return (
     <div
       aria-live="polite"
-      className="pointer-events-none fixed bottom-5 right-5 z-50 flex w-[340px] max-w-[calc(100vw-2.5rem)] flex-col gap-2"
+      className="pointer-events-none fixed bottom-6 right-6 z-50 flex w-[360px] max-w-[calc(100vw-48px)] flex-col gap-3"
     >
       {notifications.slice(-4).map((item) => (
         <div
           key={item.id}
-          className={cn(
-            "glass-surface animate-popover-in pointer-events-auto flex items-start gap-2.5 rounded-2xl border px-3.5 py-2.5 text-[12.5px] shadow-popover",
-            item.level === "error"
-              ? "border-red-200/90 text-red-900"
-              : item.level === "warning"
-                ? "border-amber-200/90 text-amber-950"
-                : "border-black/[0.08] text-foreground",
-          )}
+          className="group animate-popover-in pointer-events-auto flex items-start gap-3 rounded-2xl bg-surface px-4 py-3 text-sm text-foreground shadow-overlay"
         >
           {item.level === "error" ? (
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+            <AlertCircle className="text-destructive" />
           ) : item.level === "warning" ? (
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <AlertTriangle className="text-muted-foreground" />
           ) : (
-            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+            <CheckCircle2 className="text-primary" />
           )}
-          <span className="min-w-0 flex-1 break-words leading-relaxed">{item.message}</span>
+          <span className="min-w-0 flex-1 break-words leading-6">{item.message}</span>
           <button
             type="button"
             aria-label="关闭通知"
             onClick={() => dismissNotification(item.id)}
-            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-black/[0.06] hover:text-foreground cursor-pointer"
+            className="reveal -my-1 -mr-1 flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-fill hover:text-foreground cursor-pointer"
           >
-            <X className="h-3 w-3" />
+            <X />
           </button>
         </div>
       ))}

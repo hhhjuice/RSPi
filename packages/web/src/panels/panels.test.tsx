@@ -67,9 +67,9 @@ test("首次打开资产面板读取项目账本，实时条目优先于在途�
   expect(read).toHaveBeenCalledWith("p1");
   act(() => replayCustomEntries([entry("rspi-asset", { ...stale, localPath: "inputs/live.tif" })], "live"));
   await act(async () => deliver([stale, { assetId: "a2", kind: "raster", localPath: "inputs/other-session.tif" }]));
-  expect(screen.getByText("inputs/live.tif")).toBeVisible();
-  expect(screen.getByText("inputs/other-session.tif")).toBeVisible();
-  expect(screen.queryByText("inputs/old.tif")).toBeNull();
+  expect(screen.getByText("live.tif")).toBeVisible();
+  expect(screen.getByText("other-session.tif")).toBeVisible();
+  expect(screen.queryByText("old.tif")).toBeNull();
 });
 
 test("切换项目后丢弃上一项目的资产响应，当前请求失败可重试", async () => {
@@ -82,10 +82,10 @@ test("切换项目后丢弃上一项目的资产响应，当前请求失败可�
   act(() => useSessionStore.setState({ activeProjectId: "p2" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("账本暂不可用");
   await userEvent.click(screen.getByRole("button", { name: "重试" }));
-  expect(await screen.findByText("inputs/current.tif")).toBeVisible();
+  expect(await screen.findByText("current.tif")).toBeVisible();
   expect(read.mock.calls.map(([id]) => id)).toEqual(["p1", "p2", "p2"]);
   await act(async () => deliver([{ assetId: "a2", kind: "raster", localPath: "inputs/other-project.tif" }]));
-  expect(screen.queryByText("inputs/other-project.tif")).toBeNull();
+  expect(screen.queryByText("other-project.tif")).toBeNull();
 });
 
 test("上传每个文件使用 multipart file 字段，文件接口编码每个路径片段", async () => {
@@ -409,6 +409,33 @@ test("设置按需读取，支持导航改名「模型」「MCP」、服务开�
   expect(rules).toHaveBeenCalledWith({ rules: [], bashAllowlist: ["ls"], uploadConfirmBytes: 100 });
 });
 
+test("手动添加模型时可填写有效的上下文窗口", async () => {
+  const user = userEvent.setup();
+  const empty = { models: [], defaultModel: null, providers: [], presets: [] };
+  vi.spyOn(restApi, "getModelSettings").mockResolvedValue(empty);
+  const createProvider = vi.spyOn(restApi, "createModelProvider").mockResolvedValue(empty);
+
+  render(<SettingsPanel projectId="p1" />);
+  await screen.findByText("暂无提供商");
+  await user.click(screen.getByRole("button", { name: "添加提供商" }));
+  const dialog = within(screen.getByRole("dialog"));
+  await user.type(dialog.getByLabelText("提供商标识"), "local");
+  await user.type(dialog.getByLabelText("接口地址"), "http://127.0.0.1:8000/v1");
+  await user.type(dialog.getByLabelText("模型 ID 1"), "local-model");
+  const contextWindow = dialog.getByLabelText("上下文窗口 1");
+  await user.type(contextWindow, "65536.5");
+  await user.click(dialog.getByRole("button", { name: "确认添加" }));
+  expect(dialog.getByRole("alert")).toHaveTextContent("上下文窗口必须为正整数");
+  expect(createProvider).not.toHaveBeenCalled();
+
+  await user.clear(contextWindow);
+  await user.type(contextWindow, "65536");
+  await user.click(dialog.getByRole("button", { name: "确认添加" }));
+  expect(createProvider).toHaveBeenCalledWith(expect.objectContaining({
+    models: [expect.objectContaining({ id: "local-model", contextWindow: 65536 })],
+  }));
+});
+
 test("模型设置支持添加自定义提供商（含自动获取模型列表）与删除提供商，MCP 设置支持新建和删除连接", async () => {
   const user = userEvent.setup();
   vi.spyOn(restApi, "getModelSettings").mockResolvedValue({
@@ -430,7 +457,11 @@ test("模型设置支持添加自定义提供商（含自动获取模型列表�
     defaultModel: null,
   });
   const discover = vi.spyOn(restApi, "discoverProviderModels").mockResolvedValue({
-    models: [{ id: "qwen3-32b", reasoning: true, input: ["text", "image"] }],
+    models: [
+      { id: "qwen3-32b", reasoning: true, input: ["text", "image"] },
+      { id: "qwen3-8b", contextWindow: 32768 },
+      { id: "qwen3-4b" },
+    ],
   });
   const createProvider = vi.spyOn(restApi, "createModelProvider").mockResolvedValue({
     models: [{ provider: "vllm", id: "qwen3-32b", name: "qwen3-32b", reasoning: true }],
@@ -456,12 +487,18 @@ test("模型设置支持添加自定义提供商（含自动获取模型列表�
   await user.click(within(dialog).getByRole("button", { name: "获取模型列表" }));
   expect(discover).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: "http://127.0.0.1:8000/v1" }));
   await user.click(await within(dialog).findByRole("button", { name: /导入所选/ }));
+  await user.type(within(dialog).getByLabelText("上下文窗口 1"), "65536");
+  expect(within(dialog).getByLabelText("上下文窗口 2")).toHaveValue("32768");
   await user.click(within(dialog).getByRole("button", { name: "确认添加" }));
   expect(createProvider).toHaveBeenCalledWith(
     expect.objectContaining({
       id: "vllm",
       baseUrl: "http://127.0.0.1:8000/v1",
-      models: [expect.objectContaining({ id: "qwen3-32b", reasoning: true })],
+      models: [
+        expect.objectContaining({ id: "qwen3-32b", reasoning: true, contextWindow: 65536 }),
+        expect.objectContaining({ id: "qwen3-8b", contextWindow: 32768 }),
+        { id: "qwen3-4b", reasoning: false, input: ["text"] },
+      ],
     }),
   );
 

@@ -1,6 +1,7 @@
-import { Check, Copy } from "lucide-react";
 import { marked, type MarkedToken, type Token } from "marked";
 import { createElement, Fragment, useMemo, useState, type ReactNode } from "react";
+import { Check, Copy } from "@/components/icons";
+import { cn } from "@/lib/utils";
 
 export interface MarkdownViewProps {
   text: string;
@@ -18,27 +19,33 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
-    void navigator.clipboard?.writeText(code).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    }).catch(() => {});
+    void navigator.clipboard
+      ?.writeText(code)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      })
+      .catch(() => {});
   };
 
   return (
-    <div className="my-2 overflow-hidden rounded-xl border border-border bg-[#f6f7f9]">
-      <div className="flex items-center justify-between border-b border-border/80 bg-black/[0.02] px-3 py-1.5 text-[11px] text-muted-foreground">
-        <span className="font-mono lowercase">{lang || "code"}</span>
+    <div data-active={copied || undefined} className="group relative my-4 rounded-2xl bg-fill">
+      <div className="reveal absolute right-3 top-3 flex items-center gap-2 rounded-xl bg-fill px-2 py-1 text-sm text-muted-foreground">
+        {lang && <span className="font-mono lowercase">{lang}</span>}
         <button
           type="button"
           onClick={handleCopy}
           aria-label="复制代码"
-          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground cursor-pointer"
+          className={cn(
+            "inline-flex h-8 items-center gap-1 rounded-lg px-2 text-sm transition-colors hover:bg-fill-strong hover:text-foreground cursor-pointer",
+            copied ? "text-primary" : "text-muted-foreground",
+          )}
         >
-          {copied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+          {copied ? <Check className="text-primary" /> : <Copy />}
           <span>{copied ? "已复制" : "复制"}</span>
         </button>
       </div>
-      <pre className="overflow-auto px-3.5 py-2.5 font-mono text-[12px] leading-relaxed text-foreground">
+      <pre className="m-0 overflow-auto rounded-2xl bg-transparent px-5 py-4 font-mono text-sm leading-relaxed text-foreground">
         <code>{code}</code>
       </pre>
     </div>
@@ -80,9 +87,9 @@ export function MarkdownView({
       case "br":
         return <br />;
       case "hr":
-        return <hr className="my-3 border-border" />;
+        return <hr />;
       case "checkbox":
-        return <input type="checkbox" checked={t.checked} disabled className="mr-1.5 accent-primary" />;
+        return <input type="checkbox" checked={t.checked} disabled className="mr-2 accent-primary" />;
       case "list":
         return createElement(
           t.ordered ? "ol" : "ul",
@@ -93,7 +100,7 @@ export function MarkdownView({
         return <li>{children(t.tokens)}</li>;
       case "table":
         return (
-          <div className="my-2 overflow-auto rounded-xl border border-border">
+          <div className="my-4 overflow-auto">
             <table>
               <thead>
                 <tr>

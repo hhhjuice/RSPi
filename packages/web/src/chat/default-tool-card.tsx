@@ -1,12 +1,5 @@
-import {
-  AlertCircle,
-  CheckCircle2,
-  ChevronRight,
-  Loader2,
-  Wrench,
-} from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { Badge } from "@/components/ui/badge";
+import { AlertCircle, Check, ChevronRight, Loader2 } from "@/components/icons";
 import {
   Collapsible,
   CollapsibleContent,
@@ -54,6 +47,13 @@ const FRIENDLY_TOOL_NAMES: Record<string, string> = {
   grep: "检索内容",
   tool_search: "检索分析算法",
   read_mcp_resource: "读取服务资源",
+};
+
+const STATUS_LABELS: Record<ToolCallState["status"], string> = {
+  streaming_args: "准备中",
+  running: "执行中",
+  error: "失败",
+  done: "完成",
 };
 
 export function toolDisplayName(name: string): string {
@@ -118,36 +118,15 @@ function extractResultParts(payload: unknown): {
   return { texts: [], images: [], rawJson: JSON.stringify(payload, null, 2) };
 }
 
-function StatusIndicator({ status }: { status: ToolCallState["status"] }) {
+function StatusIcon({ status }: { status: ToolCallState["status"] }) {
   switch (status) {
     case "streaming_args":
-      return (
-        <Badge variant="secondary" className="gap-1">
-          <Loader2 className="h-2.5 w-2.5 animate-spin" />
-          准备中
-        </Badge>
-      );
     case "running":
-      return (
-        <Badge variant="warning" className="gap-1">
-          <Loader2 className="h-2.5 w-2.5 animate-spin" />
-          执行中
-        </Badge>
-      );
+      return <Loader2 className="animate-spin text-primary" />;
     case "error":
-      return (
-        <Badge variant="destructive" className="gap-1">
-          <AlertCircle className="h-2.5 w-2.5" />
-          失败
-        </Badge>
-      );
+      return <AlertCircle className="text-destructive" />;
     case "done":
-      return (
-        <Badge variant="success" className="gap-1">
-          <CheckCircle2 className="h-2.5 w-2.5" />
-          完成
-        </Badge>
-      );
+      return <Check className="text-muted-foreground" />;
   }
 }
 
@@ -159,63 +138,46 @@ export function DefaultToolCard({ toolCall, preview }: ToolCardProps & { preview
   const displayName = toolDisplayName(toolCall.name);
 
   return (
-    <Collapsible
-      open={expanded}
-      onOpenChange={setOpen}
-      className={cn(
-        "overflow-hidden rounded-2xl border bg-background/60 text-xs transition-colors",
-        toolCall.status === "error" ? "border-red-200/90 bg-red-50/40" : "border-border",
-      )}
-    >
+    <Collapsible open={expanded} onOpenChange={setOpen} className="space-y-3">
       <CollapsibleTrigger asChild>
         <button
           type="button"
-          className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-black/[0.03] cursor-pointer"
+          className="group -mx-2 flex min-h-10 w-[calc(100%+16px)] items-center gap-2 rounded-xl px-2 text-left text-sm transition-colors hover:bg-fill cursor-pointer"
         >
-          <ChevronRight
-            className={cn(
-              "h-3.5 w-3.5 shrink-0 text-subtle-foreground transition-transform duration-150",
-              expanded && "rotate-90",
-            )}
-          />
-          <Wrench className="h-3.5 w-3.5 shrink-0 text-primary/80" />
-          <span className="font-medium text-[12.5px] text-foreground">
-            {displayName}
-          </span>
-          {summary && (
-            <span className="min-w-0 flex-1 truncate text-[11.5px] text-subtle-foreground">
-              {summary}
-            </span>
-          )}
+          <StatusIcon status={toolCall.status} />
+          <span className="shrink-0 font-medium text-foreground">{displayName}</span>
+          {summary && <span className="min-w-0 flex-1 truncate text-muted-foreground">{summary}</span>}
+          <span className="sr-only">{STATUS_LABELS[toolCall.status]}</span>
           <span className="ml-auto flex shrink-0 items-center gap-2">
             {toolCall.durationMs !== undefined && (
-              <span className="tabular-nums text-[11px] text-subtle-foreground">
+              <span className="tabular-nums text-muted-foreground">
                 {toolCall.durationMs >= 1000
                   ? `${(toolCall.durationMs / 1000).toFixed(1)}s`
                   : `${toolCall.durationMs}ms`}
               </span>
             )}
-            <StatusIndicator status={toolCall.status} />
+            <ChevronRight
+              className={cn(
+                "text-muted-foreground transition-transform duration-150",
+                expanded ? "rotate-90" : "reveal",
+              )}
+            />
           </span>
         </button>
       </CollapsibleTrigger>
 
-      <CollapsibleContent className="space-y-3 border-t border-border/80 bg-surface px-3.5 py-3">
+      <CollapsibleContent className="space-y-4 pl-8">
         {preview}
         {preview && toolCall.status !== "error" ? (
-          <div className="pt-0.5">
+          <div className="space-y-3">
             <button
               type="button"
               onClick={() => setShowTech((v) => !v)}
-              className="text-[11px] text-subtle-foreground transition-colors hover:text-foreground cursor-pointer"
+              className="text-sm text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
             >
               {showTech ? "收起详情" : "查看详情"}
             </button>
-            {showTech && (
-              <div className="mt-2 space-y-2.5">
-                <ToolOutput toolCall={toolCall} />
-              </div>
-            )}
+            {showTech && <ToolOutput toolCall={toolCall} />}
           </div>
         ) : (
           <ToolOutput toolCall={toolCall} />
@@ -234,54 +196,48 @@ function ToolOutput({ toolCall }: ToolCardProps) {
       : toolCall.argsText || "{}";
 
   return (
-    <>
-      <div>
-        <div className="mb-1 text-[11px] font-medium text-subtle-foreground">输入参数</div>
-        <pre className="max-h-48 overflow-auto rounded-xl border border-border bg-[#f6f7f9] p-2.5 font-mono text-[11.5px] leading-relaxed text-foreground">
+    <div className="space-y-4">
+      <div className="space-y-2">
+        <div className="text-sm font-medium text-muted-foreground">输入参数</div>
+        <pre className="max-h-56 overflow-auto rounded-2xl bg-fill p-4 font-mono text-sm leading-relaxed text-foreground">
           {formattedArgs}
         </pre>
       </div>
 
       {(partialParts.texts.length > 0 || partialParts.rawJson) && toolCall.status === "running" && (
-        <div>
-          <div className="mb-1 text-[11px] font-medium text-amber-700">实时输出</div>
-          <pre className="max-h-40 overflow-auto rounded-xl border border-amber-200/80 bg-amber-50/50 p-2.5 font-mono text-[11.5px] leading-relaxed text-foreground whitespace-pre-wrap">
+        <div className="space-y-2">
+          <div className="text-sm font-medium text-primary">实时输出</div>
+          <pre className="max-h-48 overflow-auto rounded-2xl bg-fill p-4 font-mono text-sm leading-relaxed text-foreground whitespace-pre-wrap">
             {partialParts.texts.join("\n") || partialParts.rawJson}
           </pre>
         </div>
       )}
 
       {(finalParts.texts.length > 0 || finalParts.images.length > 0 || finalParts.rawJson) && (
-        <div>
-          <div className="mb-1 text-[11px] font-medium text-subtle-foreground">
-            {toolCall.status === "error" ? "错误说明" : "返回结果"}
+        <div className="space-y-2">
+          <div className="flex items-center gap-1 text-sm font-medium text-muted-foreground">
+            {toolCall.status === "error" && <AlertCircle className="text-destructive" />}
+            <span>{toolCall.status === "error" ? "错误说明" : "返回结果"}</span>
           </div>
           {(finalParts.texts.length > 0 || finalParts.rawJson) && (
-            <pre
-              className={cn(
-                "max-h-60 overflow-auto rounded-xl border p-2.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words",
-                toolCall.status === "error"
-                  ? "border-red-200 bg-red-50/60 text-red-900"
-                  : "border-border bg-[#f6f7f9] text-foreground",
-              )}
-            >
+            <pre className="max-h-64 overflow-auto rounded-2xl bg-fill p-4 font-mono text-sm leading-relaxed text-foreground whitespace-pre-wrap break-words">
               {finalParts.texts.join("\n") || finalParts.rawJson}
             </pre>
           )}
           {finalParts.images.length > 0 && (
-            <div className="mt-2 flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-3">
               {finalParts.images.map((img, index) => (
                 <img
                   key={`${toolCall.id}-img-${index}`}
                   src={`data:${img.mimeType};base64,${img.data}`}
                   alt={`结果预览 ${index + 1}`}
-                  className="max-h-48 rounded-xl border border-border object-contain"
+                  className="max-h-48 rounded-2xl object-contain"
                 />
               ))}
             </div>
           )}
         </div>
       )}
-    </>
+    </div>
   );
 }

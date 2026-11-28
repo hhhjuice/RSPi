@@ -1,18 +1,9 @@
-import {
-  BookOpen,
-  Code2,
-  Plug,
-  Plus,
-  ShieldCheck,
-  SlidersHorizontal,
-  Sparkles,
-  Trash2,
-  X,
-} from "lucide-react";
 import { useCallback, useState } from "react";
+import { AlertCircle, Plus, Trash2, X } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { restApi, type MemoryFile } from "@/protocol/rest";
@@ -67,6 +58,41 @@ function normalizePermissions(raw: Record<string, unknown> | undefined): Permiss
       : 524_288_000;
   return { rules, bashAllowlist, uploadConfirmBytes };
 }
+
+/** 设置页标题行：右侧留出弹窗关闭按钮的位置。 */
+function SettingsHeading({ title, children }: { title: string; children?: React.ReactNode }) {
+  return (
+    <div className="flex min-h-10 items-center justify-between gap-4 pr-12">
+      <h3 className="text-lg font-semibold text-foreground">{title}</h3>
+      {children && <div className="flex shrink-0 items-center gap-2">{children}</div>}
+    </div>
+  );
+}
+
+/** 错误提示：一行文字，只有图标用危险色。 */
+function SettingsAlert({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  return (
+    <div role="alert" className="flex items-center gap-2 text-sm text-foreground">
+      <AlertCircle className="text-destructive" />
+      <span className="min-w-0 break-words">{message}</span>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="shrink-0 font-medium text-primary hover:text-primary-hover cursor-pointer"
+        >
+          重试
+        </button>
+      )}
+    </div>
+  );
+}
+
+const ACTION_OPTIONS = [
+  ["allow", "允许"],
+  ["ask", "询问"],
+  ["deny", "拒绝"],
+] as const;
 
 function PermissionsSettings() {
   const version = useWorkspaceVersion("settings/permissions");
@@ -124,68 +150,32 @@ function PermissionsSettings() {
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-start justify-between gap-3 pr-9">
-        <div>
-          <h3 className="text-[14px] font-semibold text-foreground">安全与审批规则</h3>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            控制工具自动执行、弹窗确认与大文件上传的提醒门槛。
-          </p>
-        </div>
-        <Button
-          size="xs"
-          variant="ghost"
-          disabled={busy}
-          onClick={switchView}
-        >
-          {advancedMode ? (
-            <>
-              <SlidersHorizontal className="h-3 w-3" />
-              可视化视图
-            </>
-          ) : (
-            <>
-              <Code2 className="h-3 w-3" />
-              高级 JSON
-            </>
-          )}
+    <div className="flex flex-col gap-12">
+      <SettingsHeading title="安全与审批">
+        <Button size="sm" variant="ghost" disabled={busy} onClick={switchView}>
+          {advancedMode ? "可视化视图" : "高级 JSON"}
         </Button>
-      </div>
+      </SettingsHeading>
 
-      {error && (
-        <div role="alert" className="rounded-xl border border-red-200 bg-red-50/70 p-3 text-xs text-red-700">
-          {error}{" "}
-          <button type="button" onClick={reload} className="underline ml-1 cursor-pointer">
-            重试
-          </button>
-        </div>
-      )}
+      {error && <SettingsAlert message={error} onRetry={reload} />}
 
       {advancedMode ? (
-        <div className="space-y-3 rounded-2xl border border-border bg-surface p-4 shadow-card">
-          <Textarea
-            aria-label="审批规则（JSON）"
-            rows={11}
-            value={rawJson}
-            disabled={busy || !data}
-            onChange={(e) => {
-              setDraft({ json: e.target.value });
-              setNotice("");
-            }}
-            className="font-mono text-xs"
-          />
-        </div>
+        <Textarea
+          aria-label="审批规则（JSON）"
+          rows={16}
+          value={rawJson}
+          disabled={busy || !data}
+          onChange={(e) => {
+            setDraft({ json: e.target.value });
+            setNotice("");
+          }}
+          className="font-mono"
+        />
       ) : (
-        <div className="space-y-3">
-          {/* Upload threshold */}
-          <div className="flex items-center justify-between gap-4 rounded-2xl border border-border bg-surface p-4 shadow-card">
-            <div className="space-y-0.5">
-              <div className="text-[13px] font-medium text-foreground">大文件上传确认阈值</div>
-              <div className="text-[11.5px] text-muted-foreground">
-                单次同步数据超过该大小时，先征询你的确认
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+        <>
+          <section className="flex flex-col gap-4">
+            <h4 className="text-base font-medium text-foreground">上传确认阈值</h4>
+            <div className="flex items-center gap-3">
               <Input
                 type="number"
                 min={0}
@@ -197,42 +187,38 @@ function PermissionsSettings() {
                   const mb = Math.max(0, Number(e.target.value) || 0);
                   updateForm((prev) => ({ ...prev, uploadConfirmBytes: mb * 1024 * 1024 }));
                 }}
-                className="h-8 w-24 text-right tabular-nums"
+                className="w-28 tabular-nums"
               />
-              <span className="text-xs text-muted-foreground">MB</span>
+              <span className="text-sm text-muted-foreground">MB</span>
             </div>
-          </div>
+          </section>
 
-          {/* Bash allowlist */}
-          <div className="space-y-2.5 rounded-2xl border border-border bg-surface p-4 shadow-card">
-            <div className="space-y-0.5">
-              <div className="text-[13px] font-medium text-foreground">免确认基础命令</div>
-              <div className="text-[11.5px] text-muted-foreground">
-                只读查询类命令可直接运行，无需重复打扰
+          <section className="flex flex-col gap-4">
+            <h4 className="text-base font-medium text-foreground">命令白名单</h4>
+            {activeForm.bashAllowlist.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {activeForm.bashAllowlist.map((cmd) => (
+                  <Badge key={cmd} variant="outline" className="h-8 gap-1 pr-1 font-mono">
+                    {cmd}
+                    <button
+                      type="button"
+                      aria-label={`移除命令 ${cmd}`}
+                      onClick={() =>
+                        updateForm((prev) => ({
+                          ...prev,
+                          bashAllowlist: prev.bashAllowlist.filter((item) => item !== cmd),
+                        }))
+                      }
+                      className="flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground cursor-pointer"
+                    >
+                      <X />
+                    </button>
+                  </Badge>
+                ))}
               </div>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {activeForm.bashAllowlist.map((cmd) => (
-                <Badge key={cmd} variant="outline" className="gap-1 pl-2.5 pr-1 py-0.5 font-mono text-[11.5px]">
-                  {cmd}
-                  <button
-                    type="button"
-                    aria-label={`移除命令 ${cmd}`}
-                    onClick={() =>
-                      updateForm((prev) => ({
-                        ...prev,
-                        bashAllowlist: prev.bashAllowlist.filter((item) => item !== cmd),
-                      }))
-                    }
-                    className="rounded-full p-0.5 text-muted-foreground hover:bg-black/[0.06] hover:text-foreground cursor-pointer"
-                  >
-                    <X className="h-2.5 w-2.5" />
-                  </button>
-                </Badge>
-              ))}
-            </div>
+            )}
             <form
-              className="flex gap-2"
+              className="flex gap-3"
               onSubmit={(e) => {
                 e.preventDefault();
                 const cmd = newCmd.trim();
@@ -244,30 +230,24 @@ function PermissionsSettings() {
               }}
             >
               <Input
+                aria-label="新增命令"
                 value={newCmd}
                 onChange={(e) => setNewCmd(e.target.value)}
-                placeholder="添加命令名称，如 gdalinfo"
-                className="h-8 text-xs"
+                placeholder="gdalinfo"
+                className="font-mono"
               />
-              <Button type="submit" size="sm" variant="secondary" disabled={!newCmd.trim()}>
-                <Plus className="h-3.5 w-3.5" />
+              <Button type="submit" variant="secondary" disabled={!newCmd.trim()}>
                 添加
               </Button>
             </form>
-          </div>
+          </section>
 
-          {/* Tool rules */}
-          <div className="space-y-2.5 rounded-2xl border border-border bg-surface p-4 shadow-card">
-            <div className="flex items-center justify-between">
-              <div className="space-y-0.5">
-                <div className="text-[13px] font-medium text-foreground">工具权限策略</div>
-                <div className="text-[11.5px] text-muted-foreground">
-                  按工具名称设置自动允许、每次询问或禁止执行
-                </div>
-              </div>
+          <section className="flex flex-col gap-4">
+            <div className="flex items-center justify-between gap-4">
+              <h4 className="text-base font-medium text-foreground">工具规则</h4>
               <Button
-                size="xs"
-                variant="outline"
+                size="sm"
+                variant="ghost"
                 onClick={() =>
                   updateForm((prev) => ({
                     ...prev,
@@ -275,23 +255,17 @@ function PermissionsSettings() {
                   }))
                 }
               >
-                <Plus className="h-3 w-3" />
+                <Plus />
                 新增规则
               </Button>
             </div>
-
-            {activeForm.rules.length === 0 ? (
-              <p className="py-2 text-xs text-subtle-foreground">
-                暂无自定义规则，将按默认安全策略运行。
-              </p>
-            ) : (
-              <div className="space-y-2">
+            {activeForm.rules.length > 0 && (
+              <div className="flex flex-col gap-2">
                 {activeForm.rules.map((rule, index) => (
-                  <div key={index} className="flex items-center gap-2">
+                  <div key={index} className="group flex items-center gap-4">
                     <Input
                       aria-label={`规则工具 ${index + 1}`}
                       value={rule.tool}
-                      placeholder="工具名或通配符，如 write"
                       onChange={(e) =>
                         updateForm((prev) => ({
                           ...prev,
@@ -300,19 +274,14 @@ function PermissionsSettings() {
                           ),
                         }))
                       }
-                      className="h-8 flex-1 font-mono text-xs"
+                      className="flex-1 font-mono"
                     />
-                    <div className="inline-flex rounded-lg bg-black/[0.045] p-0.5 text-[11.5px]">
-                      {(
-                        [
-                          ["allow", "允许"],
-                          ["ask", "询问"],
-                          ["deny", "拒绝"],
-                        ] as const
-                      ).map(([action, label]) => (
+                    <div className="flex shrink-0 items-center gap-4" role="group" aria-label={`规则动作 ${index + 1}`}>
+                      {ACTION_OPTIONS.map(([action, label]) => (
                         <button
                           key={action}
                           type="button"
+                          aria-pressed={rule.action === action}
                           onClick={() =>
                             updateForm((prev) => ({
                               ...prev,
@@ -322,9 +291,9 @@ function PermissionsSettings() {
                             }))
                           }
                           className={cn(
-                            "rounded-md px-2 py-1 font-medium transition-all cursor-pointer",
+                            "h-10 text-sm transition-colors cursor-pointer",
                             rule.action === action
-                              ? "bg-surface text-foreground shadow-xs"
+                              ? "font-medium text-foreground"
                               : "text-muted-foreground hover:text-foreground",
                           )}
                         >
@@ -333,9 +302,9 @@ function PermissionsSettings() {
                       ))}
                     </div>
                     <Button
-                      size="icon"
+                      size="icon-sm"
                       variant="ghost"
-                      className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                      className="reveal shrink-0"
                       aria-label={`删除规则 ${index + 1}`}
                       onClick={() =>
                         updateForm((prev) => ({
@@ -344,21 +313,21 @@ function PermissionsSettings() {
                         }))
                       }
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <Trash2 />
                     </Button>
                   </div>
                 ))}
               </div>
             )}
-          </div>
-        </div>
+          </section>
+        </>
       )}
 
-      <div className="flex items-center justify-between pt-1">
-        <span role="status" className="text-xs text-muted-foreground">
+      <div className="flex items-center justify-end gap-4">
+        <span role="status" className="min-w-0 flex-1 text-sm text-muted-foreground">
           {notice}
         </span>
-        <Button size="sm" disabled={!draft || busy} onClick={() => void save()}>
+        <Button disabled={!draft || busy} onClick={() => void save()}>
           保存
         </Button>
       </div>
@@ -366,10 +335,10 @@ function PermissionsSettings() {
   );
 }
 
-const memoryTopics: ReadonlyArray<{ file: MemoryFile; label: string; hint: string }> = [
-  { file: "project.md", label: "项目背景", hint: "研究区域、分析目标与约定规范" },
-  { file: "datasets.md", label: "数据集说明", hint: "常用数据源、波段含义与坐标说明" },
-  { file: "lessons.md", label: "分析经验", hint: "历史分析总结的方法偏好与避坑要点" },
+const memoryTopics: ReadonlyArray<{ file: MemoryFile; label: string }> = [
+  { file: "project.md", label: "项目背景" },
+  { file: "datasets.md", label: "数据集说明" },
+  { file: "lessons.md", label: "分析经验" },
 ];
 
 function MemoryEditor({ projectId, file }: { projectId: string; file: MemoryFile }) {
@@ -382,7 +351,6 @@ function MemoryEditor({ projectId, file }: { projectId: string; file: MemoryFile
   const [draft, setDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
-  const topic = memoryTopics.find((t) => t.file === file)!;
 
   async function save() {
     if (draft === null) return;
@@ -401,33 +369,24 @@ function MemoryEditor({ projectId, file }: { projectId: string; file: MemoryFile
   }
 
   return (
-    <div className="space-y-3 rounded-2xl border border-border bg-surface p-4 shadow-card">
-      <p className="text-xs text-muted-foreground">{topic.hint}</p>
-      {error && (
-        <div role="alert" className="text-xs text-red-700">
-          {error}{" "}
-          <button type="button" onClick={reload} className="underline ml-1 cursor-pointer">
-            重试
-          </button>
-        </div>
-      )}
+    <div className="flex flex-col gap-6">
+      {error && <SettingsAlert message={error} onRetry={reload} />}
       <Textarea
         aria-label="项目记忆"
-        rows={11}
+        rows={14}
         value={draft ?? data ?? ""}
-        placeholder="输入可供后续分析自动参考的项目笔记…"
         disabled={busy || (data === undefined && draft === null)}
         onChange={(e) => {
           setDraft(e.target.value);
           setNotice("");
         }}
-        className="text-[13px] leading-relaxed"
+        className="text-base"
       />
-      <div className="flex items-center justify-between">
-        <span role="status" className="text-xs text-muted-foreground">
+      <div className="flex items-center justify-end gap-4">
+        <span role="status" className="min-w-0 flex-1 text-sm text-muted-foreground">
           {notice}
         </span>
-        <Button size="sm" disabled={draft === null || busy} onClick={() => void save()}>
+        <Button disabled={draft === null || busy} onClick={() => void save()}>
           保存
         </Button>
       </div>
@@ -438,53 +397,40 @@ function MemoryEditor({ projectId, file }: { projectId: string; file: MemoryFile
 function MemorySettings({ projectId }: { projectId?: string }) {
   const [file, setFile] = useState<MemoryFile>("project.md");
 
-  if (!projectId) {
-    return (
-      <div className="rounded-2xl border border-dashed border-border-strong bg-surface/60 px-4 py-10 text-center text-xs text-muted-foreground">
-        请先在左侧选择工作区项目，再编辑项目记忆。
-      </div>
-    );
-  }
-
   return (
-    <div className="space-y-4">
-      <div>
-        <h3 className="text-[14px] font-semibold text-foreground">项目记忆</h3>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          记录项目背景、数据说明与分析经验，将在对话中自动作为上下文参考。
-        </p>
-      </div>
-
-      <div className="inline-flex rounded-xl bg-black/[0.045] p-1" role="tablist" aria-label="记忆主题">
-        {memoryTopics.map((topic) => (
-          <button
-            key={topic.file}
-            type="button"
-            role="tab"
-            aria-selected={file === topic.file}
-            onClick={() => setFile(topic.file)}
-            className={cn(
-              "rounded-lg px-3 py-1.5 text-xs font-medium transition-all cursor-pointer",
-              file === topic.file
-                ? "bg-surface text-foreground shadow-xs"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {topic.label}
-          </button>
-        ))}
-      </div>
-
-      <MemoryEditor key={`${projectId}:${file}`} projectId={projectId} file={file} />
+    <div className="flex flex-col gap-12">
+      <SettingsHeading title="项目记忆" />
+      {!projectId ? (
+        <p className="text-sm text-muted-foreground">选择一个项目</p>
+      ) : (
+        <Tabs
+          value={file}
+          onValueChange={(value) => setFile(value as MemoryFile)}
+          className="flex flex-col gap-6"
+        >
+          <TabsList aria-label="记忆主题">
+            {memoryTopics.map((topic) => (
+              <TabsTrigger key={topic.file} value={topic.file}>
+                {topic.label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          {memoryTopics.map((topic) => (
+            <TabsContent key={topic.file} value={topic.file} className="overflow-visible">
+              <MemoryEditor key={`${projectId}:${topic.file}`} projectId={projectId} file={topic.file} />
+            </TabsContent>
+          ))}
+        </Tabs>
+      )}
     </div>
   );
 }
 
-const navItems: ReadonlyArray<{ id: SettingsSectionId; label: string; icon: typeof Sparkles }> = [
-  { id: "model", label: "模型", icon: Sparkles },
-  { id: "mcp", label: "MCP", icon: Plug },
-  { id: "permissions", label: "安全与审批", icon: ShieldCheck },
-  { id: "memory", label: "项目记忆", icon: BookOpen },
+const navItems: ReadonlyArray<{ id: SettingsSectionId; label: string }> = [
+  { id: "model", label: "模型" },
+  { id: "mcp", label: "MCP" },
+  { id: "permissions", label: "安全与审批" },
+  { id: "memory", label: "项目记忆" },
 ];
 
 export interface SettingsPanelProps {
@@ -506,12 +452,9 @@ export function SettingsPanel({ projectId, section, onSectionChange }: SettingsP
     <div className="flex h-full min-h-0 flex-col sm:flex-row">
       <nav
         aria-label="设置类别"
-        className="flex shrink-0 gap-1 border-b border-border bg-background/85 p-3 sm:w-44 sm:flex-col sm:border-b-0 sm:border-r"
+        className="flex shrink-0 gap-1 p-6 sm:w-56 sm:flex-col"
       >
-        <div className="hidden px-2.5 pb-2 pt-1 text-[11px] font-semibold tracking-wide text-subtle-foreground sm:block">
-          偏好设置
-        </div>
-        {navItems.map(({ id, label, icon: Icon }) => {
+        {navItems.map(({ id, label }) => {
           const active = activeSection === id;
           return (
             <button
@@ -520,20 +463,19 @@ export function SettingsPanel({ projectId, section, onSectionChange }: SettingsP
               aria-current={active ? "page" : undefined}
               onClick={() => setSection(id)}
               className={cn(
-                "flex items-center gap-2 rounded-xl px-2.5 py-2 text-[13px] font-medium transition-all cursor-pointer",
+                "flex h-10 items-center gap-2 rounded-xl px-3 text-left text-sm transition-colors cursor-pointer",
                 active
-                  ? "bg-surface text-foreground shadow-card"
-                  : "text-muted-foreground hover:bg-black/[0.045] hover:text-foreground",
+                  ? "bg-fill font-medium text-foreground"
+                  : "text-muted-foreground hover:bg-fill hover:text-foreground",
               )}
             >
-              <Icon className={cn("h-4 w-4 shrink-0", active ? "text-primary" : "opacity-75")} />
               <span className="truncate">{label}</span>
             </button>
           );
         })}
       </nav>
 
-      <div className="min-h-0 flex-1 overflow-y-auto bg-background/40 p-5">
+      <div className="min-h-0 flex-1 overflow-y-auto px-10 pb-10 pt-6">
         {activeSection === "model" && <ModelSettings />}
         {activeSection === "mcp" && (
           <McpSettings key={`${projectId ?? "global"}:${trustVersion}`} projectId={projectId ?? undefined} />

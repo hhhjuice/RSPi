@@ -5,21 +5,20 @@ import TileLayer from "ol/layer/Tile.js";
 import OSM from "ol/source/OSM.js";
 import XYZ from "ol/source/XYZ.js";
 import { transformExtent } from "ol/proj.js";
+import { useEffect, useRef, useState } from "react";
 import {
+  AlertCircle,
+  Check,
   ChevronDown,
   ChevronUp,
   Eye,
   EyeOff,
-  ImagePlus,
   Layers,
-  MapPin,
+  Loader2,
   Plus,
   Trash2,
   Upload,
-  X,
-} from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { Badge } from "@/components/ui/badge";
+} from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { cn } from "@/lib/utils";
@@ -317,8 +316,10 @@ export function MapPanel({ projectId }: { projectId: string }) {
   ];
 
   return (
-    <section aria-label="影像地图" className="rspi-map-canvas relative h-full w-full overflow-hidden bg-[#eef1f4]">
-      {/* Full-bleed OpenLayers Canvas */}
+    <section
+      aria-label="影像地图"
+      className="rspi-map-canvas group/map relative h-full w-full overflow-hidden bg-fill"
+    >
       <div
         ref={target}
         tabIndex={0}
@@ -326,13 +327,11 @@ export function MapPanel({ projectId }: { projectId: string }) {
         className="h-full w-full focus:outline-none"
       />
 
-      {/* Top Floating Frosted Controls */}
-      <div className="pointer-events-none absolute inset-x-3 top-3 z-10 flex flex-wrap items-center justify-between gap-2">
-        {/* Basemap Segmented Control */}
+      <div className="pointer-events-none absolute left-4 right-4 top-4 z-20 flex flex-wrap items-start gap-2">
         <div
           role="group"
           aria-label="底图切换"
-          className="glass-surface pointer-events-auto inline-flex items-center gap-0.5 rounded-xl border border-black/[0.08] p-1 shadow-float"
+          className="pointer-events-auto inline-flex items-center gap-1 rounded-xl bg-surface p-1 shadow-overlay"
         >
           {basemapOptions.map((opt) => (
             <button
@@ -341,102 +340,81 @@ export function MapPanel({ projectId }: { projectId: string }) {
               disabled={frame !== world || opt.disabled}
               onClick={() => state.setBasemap(opt.id)}
               className={cn(
-                "rounded-lg px-2.5 py-1 text-[11.5px] font-medium transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-40",
+                "h-8 rounded-lg px-3 text-sm font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40",
                 state.basemap === opt.id
-                  ? "bg-surface text-foreground shadow-xs"
+                  ? "bg-fill text-foreground"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
               {opt.label}
             </button>
           ))}
-          {frame !== world && (
-            <span className="px-2 text-[11px] font-medium text-primary">图像坐标</span>
-          )}
         </div>
 
-        {/* Right Quick Controls: Add Imagery & Layer Drawer Toggle */}
-        <div className="pointer-events-auto flex items-center gap-1.5">
-          <div className="relative">
-            <button
-              type="button"
-              disabled={uploading}
-              onClick={() => setAddOpen((v) => !v)}
-              className={cn(
-                "glass-surface inline-flex h-8 items-center gap-1.5 rounded-xl border border-black/[0.08] px-2.5 text-[12px] font-medium text-foreground shadow-float transition-colors hover:bg-surface cursor-pointer",
-                addOpen && "bg-surface ring-2 ring-primary/20",
-              )}
+        <div className="pointer-events-auto ml-auto flex items-center gap-2">
+          <Button
+            className="shadow-overlay"
+            disabled={uploading}
+            aria-expanded={addOpen}
+            onClick={() => setAddOpen((v) => !v)}
+          >
+            {uploading ? <Loader2 className="animate-spin" /> : <Plus />}
+            {uploading ? "上传中…" : "添加影像"}
+          </Button>
+
+          {addOpen && (
+            <div
+              role="menu"
+              className="animate-popover-in absolute right-0 top-full z-30 mt-2 w-72 max-w-full rounded-2xl bg-surface p-2 shadow-overlay"
             >
-              <Plus className="h-3.5 w-3.5 text-primary" />
-              <span>{uploading ? "上传中…" : "添加影像"}</span>
-            </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => uploadInput.current?.click()}
+                className="flex h-10 w-full items-center gap-2 rounded-xl px-3 text-left text-sm text-foreground transition-colors hover:bg-fill focus-visible:bg-fill focus-visible:outline-none cursor-pointer"
+              >
+                <Upload className="text-muted-foreground" />
+                上传本地数据
+              </button>
 
-            {addOpen && (
-              <div className="glass-surface animate-popover-in absolute right-0 top-full z-30 mt-2 w-64 overflow-hidden rounded-2xl border border-black/[0.09] p-2 shadow-popover">
-                <button
-                  type="button"
-                  onClick={() => uploadInput.current?.click()}
-                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[12.5px] font-medium text-foreground transition-colors hover:bg-black/[0.05] cursor-pointer"
-                >
-                  <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent text-primary">
-                    <Upload className="h-3.5 w-3.5" />
-                  </div>
-                  <div>
-                    <div>上传本地影像或矢量</div>
-                    <div className="text-[11px] font-normal text-subtle-foreground">
-                      GeoTIFF / GeoJSON / PNG
-                    </div>
-                  </div>
-                </button>
+              {mappableAssets.length > 0 && (
+                <div className="mt-2 max-h-48 overflow-y-auto">
+                  {mappableAssets.map((asset) => {
+                    const filename = asset.localPath?.split("/").at(-1) ?? asset.assetId;
+                    const loaded = state.layers.some((l) => l.id === asset.assetId);
+                    return (
+                      <button
+                        key={asset.assetId}
+                        type="button"
+                        role="menuitem"
+                        title={asset.localPath}
+                        onClick={() => {
+                          openMapAsset(asset);
+                          setLayersOpen(true);
+                          setAddOpen(false);
+                        }}
+                        className="flex h-10 w-full items-center gap-2 rounded-xl px-3 text-left text-sm text-foreground transition-colors hover:bg-fill focus-visible:bg-fill focus-visible:outline-none cursor-pointer"
+                      >
+                        <span className="min-w-0 flex-1 truncate">{filename}</span>
+                        {loaded && <Check className="text-muted-foreground" aria-label="已加载" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
-                {mappableAssets.length > 0 && (
-                  <>
-                    <div className="my-1.5 border-t border-border" />
-                    <div className="px-2.5 py-1 text-[11px] font-medium text-subtle-foreground">
-                      项目已有数据
-                    </div>
-                    <div className="max-h-44 space-y-0.5 overflow-y-auto">
-                      {mappableAssets.map((asset) => {
-                        const filename = asset.localPath?.split("/").at(-1) ?? asset.assetId;
-                        const loaded = state.layers.some((l) => l.id === asset.assetId);
-                        return (
-                          <button
-                            key={asset.assetId}
-                            type="button"
-                            onClick={() => {
-                              openMapAsset(asset);
-                              setLayersOpen(true);
-                              setAddOpen(false);
-                            }}
-                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-foreground transition-colors hover:bg-black/[0.05] cursor-pointer"
-                          >
-                            <span className="min-w-0 flex-1 truncate">{filename}</span>
-                            {loaded && (
-                              <span className="shrink-0 text-[10.5px] text-primary">已加载</span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
-
-          <button
-            type="button"
+          <Button
+            variant="secondary"
             aria-expanded={layersOpen}
             aria-label="切换图层管理"
             onClick={() => setLayersOpen((open) => !open)}
-            className={cn(
-              "glass-surface inline-flex h-8 items-center gap-1.5 rounded-xl border border-black/[0.08] px-2.5 text-[12px] font-medium text-foreground shadow-float transition-colors hover:bg-surface cursor-pointer",
-              layersOpen && state.layers.length > 0 && "bg-surface",
-            )}
+            className="bg-surface shadow-overlay hover:bg-fill"
           >
-            <Layers className="h-3.5 w-3.5 text-primary" />
+            <Layers className="text-muted-foreground" />
             <span className="tabular-nums">图层 {state.layers.length}</span>
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -452,159 +430,103 @@ export function MapPanel({ projectId }: { projectId: string }) {
         }}
       />
 
-      {/* Clean Centered Empty State */}
       {state.layers.length === 0 && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
-          <div className="glass-surface pointer-events-auto flex max-w-[260px] flex-col items-center gap-3 rounded-2xl border border-black/[0.08] px-5 py-5 text-center shadow-float">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-accent text-primary">
-              <ImagePlus className="h-5 w-5" />
-            </div>
-            <div className="space-y-1">
-              <div className="text-[13px] font-semibold text-foreground">地图画布已就绪</div>
-              <p className="text-[11.5px] leading-relaxed text-muted-foreground">
-                从资产、文件或对话结果中选择影像，或直接导入本地数据查看。
-              </p>
-            </div>
-            <Button size="xs" onClick={() => setAddOpen(true)}>
-              <Plus className="h-3 w-3" />
-              添加影像
-            </Button>
-          </div>
+          <Button className="pointer-events-auto shadow-overlay" onClick={() => setAddOpen(true)}>
+            <Plus />
+            添加影像
+          </Button>
         </div>
       )}
 
-      {/* Floating Frosted Layer Panel */}
+      {frame !== world && (
+        <div className="pointer-events-none absolute bottom-4 right-20 z-10 rounded-lg bg-surface px-2 text-sm text-muted-foreground opacity-0 shadow-overlay transition-opacity group-hover/map:opacity-100">
+          图像坐标
+        </div>
+      )}
+
       {layersOpen && state.layers.length > 0 && (
-        <div className="glass-surface animate-popover-in absolute bottom-3.5 left-3 z-10 flex max-h-[52%] w-[min(300px,calc(100%-4.25rem))] flex-col overflow-hidden rounded-2xl border border-black/[0.08] shadow-popover">
-          <div className="flex items-center justify-between border-b border-border px-3.5 py-2.5">
-            <div className="flex items-center gap-1.5 text-[12px] font-semibold text-foreground">
-              <Layers className="h-3.5 w-3.5 text-primary" />
-              <span>已加载图层</span>
-              <span className="tabular-nums text-subtle-foreground">({state.layers.length})</span>
-            </div>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => state.clearLayers()}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-red-500/10 hover:text-destructive cursor-pointer"
-                title="清空所有已加载图层"
-              >
-                <Trash2 className="h-3 w-3" />
-                清空
-              </button>
-              <button
-                type="button"
-                aria-label="收起图层列表"
-                onClick={() => setLayersOpen(false)}
-                className="flex h-6 w-6 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
+        <div className="animate-popover-in absolute bottom-4 left-4 z-10 flex max-h-[52%] w-72 max-w-[calc(100%-96px)] flex-col rounded-2xl bg-surface p-2 shadow-overlay">
+          <div className="flex h-10 shrink-0 items-center justify-between gap-2 pl-3">
+            <span className="text-sm font-semibold text-foreground">图层</span>
+            <Button variant="ghost" size="xs" onClick={() => state.clearLayers()}>
+              清空
+            </Button>
           </div>
 
-          <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5">
+          <div className="min-h-0 flex-1 overflow-y-auto">
             {[...state.layers].reverse().map((item, index) => (
-              <div
-                key={item.id}
-                className="space-y-2 rounded-xl border border-border bg-surface/90 p-2.5 shadow-2xs"
-              >
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
+              <div key={item.id} className="group rounded-xl pb-2">
+                <div className="flex h-10 items-center gap-2 pr-2">
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
                     aria-label={"显示 " + item.name}
                     aria-pressed={item.visible}
-                    onClick={() => state.toggleLayer(item.id)}
-                    className={cn(
-                      "flex h-6 w-6 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer",
-                      item.visible
-                        ? "bg-accent text-primary"
-                        : "bg-black/[0.045] text-subtle-foreground",
-                    )}
                     title={item.visible ? "隐藏图层" : "显示图层"}
+                    onClick={() => state.toggleLayer(item.id)}
+                    className={item.visible ? "text-foreground" : "text-muted-foreground"}
                   >
-                    {item.visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                  </button>
-
+                    {item.visible ? <Eye /> : <EyeOff />}
+                  </Button>
                   <button
                     type="button"
-                    className="min-w-0 flex-1 truncate text-left text-[12.5px] font-medium text-foreground transition-colors hover:text-primary cursor-pointer"
+                    className="min-w-0 flex-1 truncate text-left text-sm font-medium text-foreground transition-colors hover:text-primary cursor-pointer focus-visible:outline-none focus-visible:text-primary"
                     title={"定位到 " + item.name}
                     onClick={() => state.focusLayer(item.id)}
                   >
                     {item.name}
                   </button>
-
-                  <Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-[10px]">
+                  <span className="shrink-0 text-sm text-muted-foreground">
                     {LAYER_KIND_LABEL[item.kind]}
-                  </Badge>
+                  </span>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <span className="shrink-0 text-[11px] text-subtle-foreground">透明度</span>
+                <div className="flex max-h-0 items-center gap-1 overflow-hidden pl-10 opacity-0 transition-all duration-150 group-hover:max-h-10 group-hover:opacity-100 group-focus-within:max-h-10 group-focus-within:opacity-100">
                   <Slider
                     aria-label={`${item.name} 透明度`}
-                    className="flex-1"
+                    className="mr-2 min-w-0 flex-1"
                     min={0}
                     max={1}
                     step={0.05}
                     value={item.opacity}
                     onChange={(val) => state.setOpacity(item.id, val)}
                   />
-                  <span className="w-8 text-right tabular-nums text-[11px] text-muted-foreground">
-                    {Math.round(item.opacity * 100)}%
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between border-t border-border/70 pt-1.5">
-                  <div className="flex items-center gap-0.5">
-                    <button
-                      type="button"
-                      aria-label={"定位 " + item.name}
-                      title="缩放至该图层"
-                      onClick={() => state.focusLayer(item.id)}
-                      className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground cursor-pointer"
-                    >
-                      <MapPin className="h-3 w-3" />
-                      定位
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={"上移 " + item.name}
-                      disabled={index === 0}
-                      onClick={() => reorder(item.id, 1)}
-                      className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground disabled:opacity-30 cursor-pointer"
-                      title="上移图层"
-                    >
-                      <ChevronUp className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={"下移 " + item.name}
-                      disabled={index === state.layers.length - 1}
-                      onClick={() => reorder(item.id, -1)}
-                      className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground disabled:opacity-30 cursor-pointer"
-                      title="下移图层"
-                    >
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-
-                  <button
-                    type="button"
-                    aria-label={"移除 " + item.name}
-                    onClick={() => state.removeLayer(item.id)}
-                    className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-red-500/10 hover:text-destructive cursor-pointer"
-                    title="从地图移除该图层"
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={"上移 " + item.name}
+                    title="上移"
+                    disabled={index === 0}
+                    onClick={() => reorder(item.id, 1)}
                   >
-                    <Trash2 className="h-3 w-3" />
-                    移除
-                  </button>
+                    <ChevronUp />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={"下移 " + item.name}
+                    title="下移"
+                    disabled={index === state.layers.length - 1}
+                    onClick={() => reorder(item.id, -1)}
+                  >
+                    <ChevronDown />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={"移除 " + item.name}
+                    title="移除"
+                    onClick={() => state.removeLayer(item.id)}
+                  >
+                    <Trash2 />
+                  </Button>
                 </div>
 
                 {errors[item.id] && (
-                  <p role="alert" className="rounded-lg bg-red-50 px-2 py-1 text-[11px] text-red-700">
-                    {errors[item.id]}
+                  <p role="alert" className="flex items-start gap-2 pl-10 pr-2 text-sm text-muted-foreground">
+                    <AlertCircle className="text-destructive" />
+                    <span className="min-w-0 flex-1">{errors[item.id]}</span>
                   </p>
                 )}
               </div>

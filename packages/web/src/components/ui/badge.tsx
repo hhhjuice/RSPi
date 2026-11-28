@@ -2,24 +2,24 @@ import { cva, type VariantProps } from "class-variance-authority";
 import type { HTMLAttributes } from "react";
 import { cn } from "@/lib/utils";
 
-const badgeVariants = cva(
-  "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-tight tracking-tight",
-  {
-    variants: {
-      variant: {
-        default: "border-transparent bg-accent text-accent-foreground",
-        secondary: "border-transparent bg-muted text-muted-foreground",
-        outline: "border-border-strong bg-surface text-foreground",
-        warning: "border-amber-200/80 bg-amber-50 text-amber-800",
-        destructive: "border-red-200/80 bg-red-50 text-red-700",
-        success: "border-emerald-200/80 bg-emerald-50 text-emerald-700",
-      },
-    },
-    defaultVariants: {
-      variant: "secondary",
+/**
+ * 徽标：默认不带底框，仅以字色区分。
+ * - secondary：次要灰字（默认）
+ * - default：强调色字，仅用于关键状态或计数
+ * - outline：浅灰底的小标签（如可移除的命令/附件标签）
+ */
+const badgeVariants = cva("inline-flex items-center gap-1 text-sm leading-6 whitespace-nowrap", {
+  variants: {
+    variant: {
+      default: "font-medium text-primary",
+      secondary: "text-muted-foreground",
+      outline: "rounded-lg bg-fill px-2 text-foreground",
     },
   },
-);
+  defaultVariants: {
+    variant: "secondary",
+  },
+});
 
 export interface BadgeProps
   extends HTMLAttributes<HTMLSpanElement>,

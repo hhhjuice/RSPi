@@ -4,16 +4,14 @@ import { cn } from "@/lib/utils";
 
 export const Tabs = TabsPrimitive.Root;
 
+/** 纯文字标签：靠字色区分选中态，不画底块与分割线。 */
 export function TabsList({
   className,
   ...props
 }: ComponentPropsWithoutRef<typeof TabsPrimitive.List>) {
   return (
     <TabsPrimitive.List
-      className={cn(
-        "inline-flex items-center gap-0.5 rounded-xl bg-black/[0.045] p-1",
-        className,
-      )}
+      className={cn("inline-flex items-center gap-6", className)}
       {...props}
     />
   );
@@ -26,7 +24,7 @@ export function TabsTrigger({
   return (
     <TabsPrimitive.Trigger
       className={cn(
-        "inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-all duration-150 hover:text-foreground data-[state=active]:bg-surface data-[state=active]:text-foreground data-[state=active]:shadow-[0_1px_3px_rgba(15,23,42,0.10),0_1px_1px_rgba(15,23,42,0.04)] cursor-pointer select-none",
+        "inline-flex h-10 items-center justify-center gap-2 text-sm font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground data-[state=active]:text-foreground focus-visible:outline-none focus-visible:text-foreground cursor-pointer select-none",
         className,
       )}
       {...props}

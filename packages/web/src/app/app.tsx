@@ -1,9 +1,9 @@
-import { KeyRound } from "lucide-react";
 import { useEffect, useState } from "react";
+import { KeyRound } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { UiRequestModal } from "@/dialogs/ui-request-modal";
 import { useAssetStore } from "@/stores/asset-store";
-import { useLayoutStore } from "@/stores/layout-store";
+import { fitWorkspaceWidth, useLayoutStore } from "@/stores/layout-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useUiRequestStore } from "@/stores/ui-request-store";
 import { ChatPane } from "./chat-pane";
@@ -15,6 +15,17 @@ import { WorkspacePanel, type WorkspaceTabId } from "./workspace-panel";
 
 export interface AppProps {
   autoBootstrap?: boolean;
+}
+
+/** 窗口尺寸变化时触发重渲染，以便按可用宽度重新夹取工作区宽度。 */
+function useViewportWidth(): number {
+  const [width, setWidth] = useState(() => (typeof window === "undefined" ? 0 : window.innerWidth));
+  useEffect(() => {
+    const handleResize = () => setWidth(window.innerWidth);
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, []);
+  return width;
 }
 
 export function App({ autoBootstrap = true }: AppProps) {
@@ -39,6 +50,10 @@ export function App({ autoBootstrap = true }: AppProps) {
 
   const [activeTab, setActiveTab] = useState<WorkspaceTabId>("map");
   const [attachments, setAttachments] = useState<Array<{ assetId: string }>>([]);
+
+  // 订阅窗口宽度：变化时重新计算工作区可用宽度，避免对话栏被挤压
+  useViewportWidth();
+  const fittedWorkspaceWidth = fitWorkspaceWidth(workspaceWidth, sidebarWidth, sidebarCollapsed);
 
   useEffect(() => {
     setAttachments([]);
@@ -81,22 +96,13 @@ export function App({ autoBootstrap = true }: AppProps) {
 
   if (authRequired) {
     return (
-      <div className="flex h-full items-center justify-center bg-background p-6">
-        <div className="max-w-sm space-y-4 rounded-2xl border border-black/[0.08] bg-surface p-7 shadow-popover">
-          <div className="flex items-center gap-2.5 text-[15px] font-semibold tracking-tight text-foreground">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent text-primary">
-              <KeyRound className="h-4.5 w-4.5" />
-            </div>
-            <span>需要访问口令</span>
+      <div className="flex h-full items-center justify-center bg-canvas p-6">
+        <div className="flex w-full max-w-sm flex-col items-center gap-8 rounded-4xl bg-surface p-10 text-center">
+          <div className="flex flex-col items-center gap-4">
+            <KeyRound className="text-foreground" />
+            <h1 className="text-lg font-semibold text-foreground">需要访问口令</h1>
           </div>
-          <p className="text-[13px] leading-relaxed text-muted-foreground">
-            请使用启动时生成的专属访问链接（包含{" "}
-            <code className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-[12px] text-foreground">
-              ?token=…
-            </code>
-            ）打开本页面，完成验证后即可进入工作台。
-          </p>
-          <Button size="sm" className="w-full" onClick={() => void bootstrap()}>
+          <Button className="w-full" onClick={() => void bootstrap()}>
             重新验证
           </Button>
         </div>
@@ -105,7 +111,7 @@ export function App({ autoBootstrap = true }: AppProps) {
   }
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-background text-foreground">
+    <div className="flex h-full w-full overflow-hidden bg-canvas p-2 text-foreground">
       {!sidebarCollapsed && (
         <>
           <SessionSidebar width={sidebarWidth} />
@@ -130,14 +136,14 @@ export function App({ autoBootstrap = true }: AppProps) {
         <ResizeHandle
           direction="left"
           label="调节右侧工作面板宽度"
-          currentWidth={workspaceWidth}
+          currentWidth={fittedWorkspaceWidth}
           onResize={setWorkspaceWidth}
           onReset={resetWorkspaceWidth}
         />
       )}
 
       <WorkspacePanel
-        width={workspaceWidth}
+        width={fittedWorkspaceWidth}
         collapsed={workspaceCollapsed}
         onCollapsedChange={setWorkspaceCollapsed}
         activeTab={activeTab}

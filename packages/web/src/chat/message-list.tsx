@@ -1,7 +1,8 @@
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
+  AlertCircle,
   AlertTriangle,
   ArrowDown,
-  Brain,
   Check,
   ChevronRight,
   Compass,
@@ -11,16 +12,13 @@ import {
   Loader2,
   Satellite,
   Sparkles,
-} from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+} from "@/components/icons";
+import { MarkdownView } from "@/components/markdown";
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { MarkdownView } from "@/components/markdown";
 import { cn } from "@/lib/utils";
 import {
   type AssistantChatItem,
@@ -41,47 +39,37 @@ const STARTERS = [
   {
     icon: Layers,
     title: "勘查项目影像",
-    desc: "查看工作区中的遥感影像坐标系、波段与分辨率",
     prompt: "请勘查当前工作区里的影像文件，汇总坐标系、波段与尺寸信息。",
   },
   {
     icon: Compass,
     title: "制定分析方案",
-    desc: "先梳理可行步骤与数据源，确认后再执行",
     prompt: "/plan 请结合当前项目数据，帮我制定一份遥感分析方案。",
   },
   {
     icon: Sparkles,
     title: "生成影像快视图",
-    desc: "快速渲染真彩色或假彩色视图并在地图中查看",
     prompt: "请为工作区中的主影像生成概览视图并在地图中展示。",
   },
 ] as const;
 
-function ThinkingBlock({ thinking, redacted }: { thinking: string; redacted?: boolean }) {
+function ThinkingBlock({ thinking }: { thinking: string; redacted?: boolean }) {
   const [open, setOpen] = useState(false);
   return (
-    <Collapsible
-      open={open}
-      onOpenChange={setOpen}
-      className="rounded-xl bg-background/75 text-xs transition-colors"
-    >
+    <Collapsible open={open} onOpenChange={setOpen}>
       <CollapsibleTrigger asChild>
         <button
           type="button"
-          className="flex w-full items-center gap-2 px-3 py-2 text-left text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
+          className="inline-flex h-8 items-center gap-1 rounded-lg px-1 text-sm text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
         >
           <ChevronRight
-            className={cn("h-3.5 w-3.5 transition-transform duration-150", open && "rotate-90")}
+            className={cn("transition-transform duration-150", open && "rotate-90")}
           />
-          <Brain className="h-3.5 w-3.5 text-primary/70" />
-          <span className="font-medium">
-            {redacted ? "思考过程" : "思考过程"}
-          </span>
+          <span>思考过程</span>
         </button>
       </CollapsibleTrigger>
-      <CollapsibleContent className="border-t border-border/70 px-3.5 py-2.5 text-[12px] leading-relaxed text-muted-foreground whitespace-pre-wrap">
-        {thinking || "（已完成推理）"}
+      <CollapsibleContent className="mt-2 pl-8 text-sm leading-relaxed text-muted-foreground whitespace-pre-wrap">
+        {thinking || "已完成推理"}
       </CollapsibleContent>
     </Collapsible>
   );
@@ -104,117 +92,115 @@ function AssistantMessageView({
 
   const handleCopy = () => {
     if (!fullText) return;
-    void navigator.clipboard?.writeText(fullText).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    }).catch(() => {});
+    void navigator.clipboard
+      ?.writeText(fullText)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      })
+      .catch(() => {});
   };
 
   return (
-    <article className="group flex gap-3">
-      <div className="mt-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent text-primary">
-        <Satellite className="h-3.5 w-3.5" />
-      </div>
-      <div className="min-w-0 flex-1 space-y-2.5">
-        <div className="flex items-center gap-2 text-[11.5px] text-subtle-foreground">
-          <span className="font-semibold text-foreground">RSPi</span>
-          {item.isStreaming && (
-            <span className="inline-flex items-center gap-1 text-primary">
-              <Loader2 className="h-3 w-3 animate-spin" />
-              分析中
-            </span>
-          )}
-          {item.stopReason === "aborted" && <Badge variant="warning">已停止</Badge>}
-          {item.stopReason === "error" && <Badge variant="destructive">执行中断</Badge>}
-        </div>
-
-        <div className="space-y-2.5">
-          {item.blocks.map((block, index) => {
-            if (block.type === "thinking") {
-              return (
-                <ThinkingBlock
-                  key={`${item.id}-think-${index}`}
-                  thinking={block.thinking}
-                  redacted={block.redacted}
-                />
-              );
-            }
-            if (block.type === "toolCall") {
-              const call = toolCalls[block.toolCallId];
-              if (!call) return null;
-              return (
-                <ToolCardHost
-                  key={`${item.id}-tc-${call.id}`}
-                  toolCall={call}
-                  onOpenAsset={onOpenAsset}
-                />
-              );
-            }
+    <article data-active={copied || undefined} className="group space-y-4">
+      <div className="space-y-4">
+        {item.blocks.map((block, index) => {
+          if (block.type === "thinking") {
             return (
-              <div key={`${item.id}-text-${index}`} className="text-[14px] leading-relaxed text-foreground break-words">
-                <MarkdownView text={block.text} />
-                {item.isStreaming && index === item.blocks.length - 1 && (
-                  <span
-                    aria-hidden="true"
-                    className="ml-1 inline-block h-4 w-1.5 animate-pulse rounded-xs bg-primary align-middle"
-                  />
-                )}
-              </div>
+              <ThinkingBlock
+                key={`${item.id}-think-${index}`}
+                thinking={block.thinking}
+                redacted={block.redacted}
+              />
             );
-          })}
-
-          {item.blocks.length === 0 && item.isStreaming && (
-            <div className="inline-flex items-center gap-2 rounded-full bg-background px-3 py-1.5 text-xs text-muted-foreground">
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-              正在思考…
-            </div>
-          )}
-
-          {item.errorMessage && (
-            <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50/70 px-3.5 py-2.5 text-xs text-red-700">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span className="break-words">{item.errorMessage}</span>
-            </div>
-          )}
-        </div>
-
-        {!item.isStreaming && fullText && (
-          <div className="flex items-center gap-1 pt-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-            <button
-              type="button"
-              onClick={handleCopy}
-              aria-label="复制回复"
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-subtle-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground cursor-pointer"
+          }
+          if (block.type === "toolCall") {
+            const call = toolCalls[block.toolCallId];
+            if (!call) return null;
+            return (
+              <ToolCardHost
+                key={`${item.id}-tc-${call.id}`}
+                toolCall={call}
+                onOpenAsset={onOpenAsset}
+              />
+            );
+          }
+          return (
+            <div
+              key={`${item.id}-text-${index}`}
+              className="text-base leading-relaxed text-foreground break-words"
             >
-              {copied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
-              <span>{copied ? "已复制" : "复制"}</span>
-            </button>
+              <MarkdownView text={block.text} />
+              {item.isStreaming && index === item.blocks.length - 1 && (
+                <span
+                  aria-hidden="true"
+                  className="ml-1 inline-block h-4 w-1 animate-pulse rounded-full bg-primary align-middle"
+                />
+              )}
+            </div>
+          );
+        })}
+
+        {item.blocks.length === 0 && item.isStreaming && (
+          <div className="inline-flex items-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="animate-spin text-primary" />
+            <span>正在思考</span>
+          </div>
+        )}
+
+        {item.stopReason === "aborted" && (
+          <div className="text-sm text-muted-foreground">已停止</div>
+        )}
+
+        {item.stopReason === "error" && !item.errorMessage && (
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <AlertCircle className="text-destructive" />
+            <span>执行中断</span>
+          </div>
+        )}
+
+        {item.errorMessage && (
+          <div className="flex items-start gap-2 text-sm text-foreground">
+            <AlertCircle className="text-destructive" />
+            <span className="break-words leading-6">{item.errorMessage}</span>
           </div>
         )}
       </div>
+
+      {!item.isStreaming && fullText && (
+        <div className="reveal flex items-center gap-1">
+          <button
+            type="button"
+            onClick={handleCopy}
+            aria-label="复制回复"
+            className={cn(
+              "inline-flex h-8 items-center gap-1 rounded-lg px-2 text-sm transition-colors hover:bg-fill hover:text-foreground cursor-pointer",
+              copied ? "text-primary" : "text-muted-foreground",
+            )}
+          >
+            {copied ? <Check className="text-primary" /> : <Copy />}
+            <span>{copied ? "已复制" : "复制"}</span>
+          </button>
+        </div>
+      )}
     </article>
   );
 }
 
 function NoticeView({ item }: { item: SystemNoticeItem }) {
   return (
-    <div
-      className={cn(
-        "flex items-start gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs",
-        item.tone === "error"
-          ? "border-red-200/80 bg-red-50/70 text-red-800"
-          : item.tone === "warning"
-            ? "border-amber-200/80 bg-amber-50/70 text-amber-950"
-            : "border-border bg-background/75 text-muted-foreground",
+    <div className="flex items-start gap-2 text-sm text-muted-foreground">
+      {item.tone === "error" ? (
+        <AlertCircle className="text-destructive" />
+      ) : item.tone === "warning" ? (
+        <AlertTriangle className="text-muted-foreground" />
+      ) : (
+        <Info className="text-muted-foreground" />
       )}
-    >
-      <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-      <div className="min-w-0 flex-1 space-y-0.5">
+      <div className="min-w-0 flex-1 space-y-1 leading-6">
         <div className="font-medium text-foreground">{item.title}</div>
         {item.text && (
-          <div className="whitespace-pre-wrap break-words text-[12px] leading-relaxed opacity-90">
-            {item.text}
-          </div>
+          <div className="whitespace-pre-wrap break-words text-muted-foreground">{item.text}</div>
         )}
       </div>
     </div>
@@ -233,8 +219,8 @@ function ChatItemView({
   if (item.kind === "user") {
     return (
       <article className="flex justify-end">
-        <div className="max-w-[82%] space-y-2">
-          <div className="rounded-2xl rounded-tr-md bg-primary px-4 py-2.5 text-[14px] leading-relaxed text-primary-foreground whitespace-pre-wrap break-words shadow-xs">
+        <div className="max-w-[82%] space-y-3">
+          <div className="rounded-3xl bg-fill px-5 py-3 text-base leading-relaxed text-foreground whitespace-pre-wrap break-words">
             {item.text}
           </div>
           {item.images.length > 0 && (
@@ -244,7 +230,7 @@ function ChatItemView({
                   key={`${item.id}-uimg-${index}`}
                   src={`data:${img.mimeType};base64,${img.data}`}
                   alt={`附件图像 ${index + 1}`}
-                  className="max-h-40 rounded-xl border border-border object-contain shadow-card"
+                  className="max-h-40 rounded-2xl object-contain"
                 />
               ))}
             </div>
@@ -294,34 +280,26 @@ export function MessageList({ children, onOpenAsset, onStarterSelect }: MessageL
       <div
         ref={scrollerRef}
         onScroll={handleScroll}
-        className="h-full overflow-y-auto px-5 py-6"
+        className="h-full overflow-y-auto px-8 py-8"
       >
-        <div className="mx-auto flex max-w-3xl flex-col gap-6">
+        <div className="mx-auto flex min-h-full max-w-[720px] flex-col gap-12">
           {items.length === 0 && !children && (
             <div className="my-auto flex flex-col items-center py-12 text-center">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent text-primary shadow-card">
-                <Satellite className="h-6 w-6" />
-              </div>
-              <h2 className="mt-4 text-[18px] font-semibold tracking-tight text-foreground">
+              <Satellite className="text-foreground" />
+              <h2 className="mt-4 text-lg font-semibold tracking-tight text-foreground">
                 今天想分析哪片区域？
               </h2>
-              <p className="mt-1.5 max-w-md text-[13px] leading-relaxed text-muted-foreground">
-                直接描述遥感分析目标，或将影像文件拖入下方输入框即可开始。
-              </p>
 
-              <div className="mt-7 grid w-full max-w-2xl grid-cols-1 gap-2.5 sm:grid-cols-3 text-left">
-                {STARTERS.map(({ icon: Icon, title, desc, prompt }) => (
+              <div className="mt-8 flex w-full max-w-sm flex-col gap-1 text-left">
+                {STARTERS.map(({ icon: Icon, title, prompt }) => (
                   <button
                     key={title}
                     type="button"
                     onClick={() => onStarterSelect?.(prompt)}
-                    className="group flex flex-col gap-2 rounded-2xl border border-border bg-background/60 p-3.5 transition-all duration-150 hover:border-primary/30 hover:bg-surface hover:shadow-float cursor-pointer"
+                    className="flex h-12 items-center gap-3 rounded-xl px-4 text-left text-sm font-medium text-foreground transition-colors hover:bg-fill cursor-pointer"
                   >
-                    <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-surface text-primary shadow-card transition-colors group-hover:bg-accent">
-                      <Icon className="h-3.5 w-3.5" />
-                    </div>
-                    <div className="text-[13px] font-semibold text-foreground">{title}</div>
-                    <div className="text-[11.5px] leading-relaxed text-muted-foreground">{desc}</div>
+                    <Icon className="text-muted-foreground" />
+                    <span>{title}</span>
                   </button>
                 ))}
               </div>
@@ -338,15 +316,15 @@ export function MessageList({ children, onOpenAsset, onStarterSelect }: MessageL
           ))}
 
           {isCompacting && (
-            <div className="inline-flex items-center gap-2 self-center rounded-full border border-border bg-background px-3.5 py-1.5 text-xs text-muted-foreground shadow-card">
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-              正在提炼上下文…
+            <div className="inline-flex items-center gap-2 self-center text-sm text-muted-foreground">
+              <Loader2 className="animate-spin text-primary" />
+              <span>正在提炼上下文</span>
             </div>
           )}
 
           {retryNotice && (
-            <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/75 px-3.5 py-2 text-xs text-amber-900">
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <AlertTriangle className="text-muted-foreground" />
               <span>{retryNotice}</span>
             </div>
           )}
@@ -356,16 +334,15 @@ export function MessageList({ children, onOpenAsset, onStarterSelect }: MessageL
       </div>
 
       {!isNearBottom && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center">
-          <Button
-            variant="outline"
-            size="xs"
+        <div className="pointer-events-none absolute inset-x-0 bottom-6 flex justify-center">
+          <button
+            type="button"
+            aria-label="回到底部"
             onClick={scrollToBottom}
-            className="glass-surface pointer-events-auto rounded-full shadow-float"
+            className="pointer-events-auto flex size-10 items-center justify-center rounded-full bg-surface text-foreground shadow-overlay transition-colors hover:bg-fill cursor-pointer"
           >
-            <ArrowDown className="h-3 w-3" />
-            回到底部
-          </Button>
+            <ArrowDown />
+          </button>
         </div>
       )}
     </div>

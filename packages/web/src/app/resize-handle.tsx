@@ -11,6 +11,7 @@ export interface ResizeHandleProps {
   step?: number;
 }
 
+/** 两块表面之间 8px 的透明间隔即拖拽条；悬停、聚焦或拖动时中间显示 2px 强调色细线。 */
 export function ResizeHandle({
   direction,
   label,
@@ -22,6 +23,13 @@ export function ResizeHandle({
   const [dragging, setDragging] = useState(false);
   const startRef = useRef<{ x: number; width: number } | null>(null);
 
+  const endDrag = () => {
+    startRef.current = null;
+    setDragging(false);
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+  };
+
   return (
     <div
       role="separator"
@@ -29,7 +37,6 @@ export function ResizeHandle({
       aria-label={label}
       aria-valuenow={currentWidth}
       tabIndex={0}
-      title="拖动调节宽度，双击恢复默认"
       onDoubleClick={onReset}
       onKeyDown={(event) => {
         if (event.key === "ArrowLeft") {
@@ -60,29 +67,18 @@ export function ResizeHandle({
       }}
       onPointerUp={(event) => {
         if (!startRef.current) return;
-        startRef.current = null;
         if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
           event.currentTarget.releasePointerCapture?.(event.pointerId);
         }
-        setDragging(false);
-        document.body.style.cursor = "";
-        document.body.style.userSelect = "";
+        endDrag();
       }}
-      onPointerCancel={() => {
-        startRef.current = null;
-        setDragging(false);
-        document.body.style.cursor = "";
-        document.body.style.userSelect = "";
-      }}
-      className="group relative z-20 w-0 shrink-0 select-none focus:outline-none"
+      onPointerCancel={endDrag}
+      className="group relative z-20 flex w-2 shrink-0 cursor-col-resize select-none justify-center focus:outline-none"
     >
       <div
         className={cn(
-          "absolute inset-y-0 -left-[4px] w-[9px] cursor-col-resize",
-          "after:absolute after:inset-y-0 after:left-[4px] after:w-[1px] after:transition-all after:duration-150",
-          dragging
-            ? "after:w-[2px] after:left-[3.5px] after:bg-primary/65"
-            : "after:bg-border group-hover:after:w-[2px] group-hover:after:left-[3.5px] group-hover:after:bg-primary/45 group-focus-visible:after:w-[2px] group-focus-visible:after:bg-primary",
+          "my-6 border-l-2 border-primary transition-opacity duration-150",
+          dragging ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100",
         )}
       />
     </div>

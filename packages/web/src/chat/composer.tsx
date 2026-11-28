@@ -1,4 +1,5 @@
 import type { ContextUsage, PermissionMode, SlashCommandItem, ThinkingLevel } from "@rspi/protocol";
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   File as FileIcon,
@@ -9,8 +10,7 @@ import {
   Square,
   X,
   Zap,
-} from "lucide-react";
-import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+} from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -95,16 +95,15 @@ function ContextRing({ percent }: { percent: number }) {
   const radius = 5.5;
   const circumference = 2 * Math.PI * radius;
   const offset = circumference * (1 - clamped / 100);
-  const stroke = clamped >= 85 ? "#d92d20" : clamped >= 70 ? "#d97706" : "#0b5d73";
   return (
-    <svg width="14" height="14" viewBox="0 0 16 16" className="-rotate-90 shrink-0" aria-hidden="true">
-      <circle cx="8" cy="8" r={radius} fill="none" stroke="rgba(15,23,42,0.12)" strokeWidth="2" />
+    <svg width="16" height="16" viewBox="0 0 16 16" className="-rotate-90 shrink-0" aria-hidden="true">
+      <circle cx="8" cy="8" r={radius} fill="none" stroke="currentColor" strokeOpacity="0.16" strokeWidth="2" />
       <circle
         cx="8"
         cy="8"
         r={radius}
         fill="none"
-        stroke={stroke}
+        stroke="currentColor"
         strokeWidth="2"
         strokeLinecap="round"
         strokeDasharray={circumference}
@@ -347,39 +346,36 @@ export function Composer({
     !sending &&
     uploadingCount === 0;
   const ctxPercent = contextUsage?.percent ?? null;
+  const hasQueue = queue.steering.length > 0 || queue.followUp.length > 0;
 
   return (
-    <div className="shrink-0 bg-surface px-4 pb-4 pt-2">
-      <div className="relative mx-auto max-w-3xl space-y-2">
+    <div className="shrink-0 bg-surface px-8 pb-6 pt-2">
+      <div className="relative mx-auto flex max-w-[720px] flex-col gap-2">
         {aboveWidgets.length > 0 && (
-          <div className="space-y-1">
+          <div className="flex flex-col gap-1 px-5">
             {aboveWidgets.map(([key, widget]) => (
-              <div
-                key={key}
-                className="rounded-xl border border-border bg-background/70 px-3 py-1.5 text-[11.5px] text-muted-foreground"
-              >
+              <p key={key} className="truncate text-sm text-muted-foreground">
                 {widget.lines.join(" · ")}
-              </div>
+              </p>
             ))}
           </div>
         )}
 
-        {(queue.steering.length > 0 || queue.followUp.length > 0) && (
-          <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-background/70 px-3 py-1.5 text-[11.5px]">
+        {hasQueue && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 text-sm text-muted-foreground">
             {queue.steering.map((msg, idx) => (
-              <Badge key={`steer-${idx}`} variant="warning">
+              <span key={`steer-${idx}`} className="min-w-0 truncate">
                 插话：{msg}
-              </Badge>
+              </span>
             ))}
             {queue.followUp.map((msg, idx) => (
-              <Badge key={`follow-${idx}`} variant="secondary">
+              <span key={`follow-${idx}`} className="min-w-0 truncate">
                 排队：{msg}
-              </Badge>
+              </span>
             ))}
           </div>
         )}
 
-        {/* Upward floating Unified Plus / Slash Command Popover */}
         {menuOpen && (
           <SlashCommandMenu
             commands={filteredCommands}
@@ -409,7 +405,6 @@ export function Composer({
           }}
         />
 
-        {/* Unified Floating Apple Composer Card */}
         <div
           onDragOver={(e) => {
             if (!projectId) return;
@@ -425,62 +420,53 @@ export function Composer({
             if (dropped.length > 0) void handleUploadFiles(dropped);
           }}
           className={cn(
-            "rounded-2xl border bg-surface transition-all duration-150 shadow-float",
-            draggingFile
-              ? "border-primary ring-3 ring-primary/20 bg-accent/30"
-              : "border-black/[0.10] focus-within:border-primary/45 focus-within:ring-3 focus-within:ring-primary/12",
-            disabled && "opacity-65",
+            "rounded-3xl border bg-surface transition-colors duration-150",
+            draggingFile ? "border-primary" : "border-border focus-within:border-border-strong",
+            disabled && "opacity-60",
           )}
         >
           {(attachments.length > 0 || uploadedFiles.length > 0 || uploadingCount > 0) && (
-            <div className="flex flex-wrap items-center gap-1.5 px-3.5 pt-3">
+            <div className="flex flex-wrap items-center gap-2 px-5 pt-4">
               {attachments.map((assetId) => (
-                <Badge key={assetId} variant="default" className="gap-1 pl-2.5 pr-1 font-mono text-[11.5px]">
+                <Badge key={assetId} variant="outline" className="pr-1">
                   @{assetId}
                   {onRemoveAttachment && (
                     <button
                       type="button"
                       aria-label={`移除引用 ${assetId}`}
                       onClick={() => onRemoveAttachment(assetId)}
-                      className="rounded-full p-0.5 hover:bg-primary/15 cursor-pointer"
+                      className="flex items-center justify-center rounded-lg text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
                     >
-                      <X className="h-2.5 w-2.5" />
+                      <X />
                     </button>
                   )}
                 </Badge>
               ))}
 
               {uploadedFiles.map((item) => (
-                <Badge
-                  key={item.id}
-                  variant="secondary"
-                  className="max-w-[220px] gap-1.5 pl-2 pr-1 text-[11.5px]"
-                  title={item.path}
-                >
+                <Badge key={item.id} variant="outline" className="max-w-[240px] pl-1 pr-1" title={item.path}>
                   {item.image ? (
-                    <FileImage className="h-3 w-3 shrink-0 text-primary" />
+                    <FileImage className="text-muted-foreground" />
                   ) : (
-                    <FileIcon className="h-3 w-3 shrink-0 text-muted-foreground" />
+                    <FileIcon className="text-muted-foreground" />
                   )}
                   <span className="truncate">{item.name}</span>
                   <button
                     type="button"
                     aria-label={`移除文件 ${item.name}`}
-                    onClick={() =>
-                      setUploadedFiles((prev) => prev.filter((file) => file.id !== item.id))
-                    }
-                    className="rounded-full p-0.5 hover:bg-black/[0.08] cursor-pointer"
+                    onClick={() => setUploadedFiles((prev) => prev.filter((file) => file.id !== item.id))}
+                    className="flex items-center justify-center rounded-lg text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
                   >
-                    <X className="h-2.5 w-2.5" />
+                    <X />
                   </button>
                 </Badge>
               ))}
 
               {uploadingCount > 0 && (
-                <Badge variant="outline" className="gap-1.5 text-[11px] text-muted-foreground">
-                  <Loader2 className="h-3 w-3 animate-spin text-primary" />
-                  正在上传 {uploadingCount} 个文件…
-                </Badge>
+                <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">
+                  <Loader2 className="animate-spin" />
+                  正在上传 {uploadingCount} 个文件
+                </span>
               )}
             </div>
           )}
@@ -498,49 +484,35 @@ export function Composer({
             onKeyDown={handleKeyDown}
             disabled={disabled}
             rows={2}
-            placeholder={
-              disabled
-                ? "请先新建或选择一个对话…"
-                : isRunning
-                  ? "运行中可随时插话或排队，Enter 默认排队…"
-                  : "输入遥感分析指令，输入 / 呼出快捷命令…"
-            }
-            className="block max-h-[180px] min-h-[52px] w-full resize-none bg-transparent px-4 pt-3 pb-2 text-[14px] leading-relaxed text-foreground placeholder:text-subtle-foreground focus:outline-none disabled:cursor-not-allowed"
+            placeholder={disabled ? "新建或选择一个对话" : isRunning ? "插话或排队" : "输入遥感分析指令"}
+            className="block max-h-[180px] min-h-[56px] w-full resize-none bg-transparent px-5 pb-2 pt-4 text-base leading-relaxed text-foreground placeholder:text-placeholder focus:outline-none disabled:cursor-not-allowed"
           />
 
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2.5 pt-1">
-            {/* Left subtle meta, plus trigger & model picker */}
-            <div className="flex min-w-0 items-center gap-1.5">
-              <button
-                type="button"
+          <div className="@container/model-menu relative flex items-center justify-between gap-2 px-3 pb-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <Button
+                variant="ghost"
+                size="icon-sm"
                 disabled={disabled}
                 aria-label="上传文件与快捷命令"
                 aria-expanded={plusMenuOpen}
-                title="上传文件与快捷命令"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
                   setPlusMenuOpen((prev) => !prev);
                   setMenuDismissed(false);
                 }}
-                className={cn(
-                  "flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground disabled:opacity-40 cursor-pointer",
-                  plusMenuOpen && "bg-accent text-primary",
-                )}
+                className={cn(plusMenuOpen && "bg-fill text-foreground")}
               >
-                <Plus className="h-4 w-4" />
-              </button>
+                <Plus />
+              </Button>
 
               <ModelPickerPopover
                 disabled={disabled}
                 currentModel={currentModel}
                 thinkingLevel={thinkingLevel}
                 availableThinkingLevels={availableThinkingLevels}
-                onSelectModel={(provider, modelId) =>
-                  onSelectModel ? onSelectModel(provider, modelId) : false
-                }
-                onSelectThinkingLevel={(level) =>
-                  onSelectThinkingLevel ? onSelectThinkingLevel(level) : false
-                }
+                onSelectModel={(provider, modelId) => (onSelectModel ? onSelectModel(provider, modelId) : false)}
+                onSelectThinkingLevel={(level) => (onSelectThinkingLevel ? onSelectThinkingLevel(level) : false)}
                 onManageModels={() => openSettings("model")}
                 onResolvedModelCapabilities={handleResolvedCapabilities}
               />
@@ -555,10 +527,10 @@ export function Composer({
                     setPlusMenuOpen(false);
                     textareaRef.current?.focus();
                   }}
-                  title={`上下文已用 ${ctxPercent.toFixed(0)}%，点击填入 /compact 压缩`}
+                  title={`上下文 ${ctxPercent.toFixed(0)}%`}
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-[11.5px] tabular-nums transition-colors hover:bg-black/[0.05] cursor-pointer",
-                    ctxPercent >= 75 ? "text-amber-700 font-medium" : "text-subtle-foreground",
+                    "inline-flex h-8 items-center gap-1 rounded-lg px-2 text-sm tabular-nums transition-colors hover:bg-fill cursor-pointer disabled:cursor-not-allowed disabled:opacity-40",
+                    ctxPercent >= 75 ? "text-primary" : "text-muted-foreground",
                   )}
                 >
                   <ContextRing percent={ctxPercent} />
@@ -567,54 +539,43 @@ export function Composer({
               )}
 
               {extraStatuses.map(([key, label]) => (
-                <Badge key={key} variant="default" className="text-[10.5px]">
+                <Badge key={key} variant="secondary" className="truncate">
                   {label}
                 </Badge>
               ))}
             </div>
 
-            {/* Right action controls: permission mode + send/run actions */}
-            <div className="flex items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-2">
               <PermissionModeButton
                 mode={permissionMode}
                 disabled={disabled}
-                onChange={(nextMode) =>
-                  onSelectPermissionMode ? onSelectPermissionMode(nextMode) : false
-                }
+                onChange={(nextMode) => (onSelectPermissionMode ? onSelectPermissionMode(nextMode) : false)}
               />
 
               {isRunning ? (
                 <>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    className="rounded-full"
-                    disabled={!canSubmit}
-                    onClick={() => void submit("steer")}
-                    title="在当前步骤完成后立即插入引导"
+                  <div
+                    className={cn(
+                      "flex items-center gap-1 transition-opacity duration-150",
+                      canSubmit ? "opacity-100" : "pointer-events-none opacity-0",
+                    )}
                   >
-                    <Zap className="h-3 w-3 text-amber-600" />
-                    插话
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    className="rounded-full"
-                    disabled={!canSubmit}
-                    onClick={() => void submit("followUp")}
-                    title="等待当前回复结束后执行"
-                  >
-                    <ListPlus className="h-3 w-3" />
-                    排队
-                  </Button>
+                    <Button variant="ghost" size="xs" disabled={!canSubmit} onClick={() => void submit("steer")}>
+                      <Zap />
+                      插话
+                    </Button>
+                    <Button variant="ghost" size="xs" disabled={!canSubmit} onClick={() => void submit("followUp")}>
+                      <ListPlus />
+                      排队
+                    </Button>
+                  </div>
                   <button
                     type="button"
                     aria-label="中止"
-                    title="停止生成"
                     onClick={onAbort}
-                    className="flex h-8 w-8 items-center justify-center rounded-full bg-foreground text-surface shadow-xs transition-transform hover:opacity-90 active:scale-95 cursor-pointer"
+                    className="flex size-10 items-center justify-center rounded-full bg-foreground text-surface transition-opacity hover:opacity-90 active:scale-95 cursor-pointer"
                   >
-                    <Square className="h-3 w-3 fill-current" />
+                    <Square />
                   </button>
                 </>
               ) : (
@@ -624,13 +585,13 @@ export function Composer({
                   disabled={!canSubmit}
                   onClick={() => void submit()}
                   className={cn(
-                    "flex h-8 w-8 items-center justify-center rounded-full transition-all duration-150 cursor-pointer",
+                    "flex size-10 items-center justify-center rounded-full transition-colors duration-150",
                     canSubmit
-                      ? "bg-primary text-primary-foreground shadow-xs hover:bg-[#094d60] active:scale-95"
-                      : "bg-black/[0.07] text-subtle-foreground cursor-not-allowed",
+                      ? "bg-primary text-primary-foreground hover:bg-primary-hover active:scale-95 cursor-pointer"
+                      : "bg-fill text-muted-foreground cursor-not-allowed",
                   )}
                 >
-                  <ArrowUp className="h-4 w-4 stroke-[2.25]" />
+                  <ArrowUp />
                 </button>
               )}
             </div>

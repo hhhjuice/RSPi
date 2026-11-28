@@ -1,12 +1,5 @@
-import {
-  ClipboardList,
-  Database,
-  FileText,
-  FolderTree,
-  Map as MapIcon,
-  PanelRightClose,
-} from "lucide-react";
 import { lazy, Suspense, useEffect } from "react";
+import { Loader2, PanelRightClose } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AssetPanel } from "@/panels/asset-panel";
@@ -22,11 +15,11 @@ const ReportPanel = lazy(() =>
 );
 
 const tabs = [
-  ["map", "地图", MapIcon],
-  ["plan", "计划", ClipboardList],
-  ["assets", "资产", Database],
-  ["files", "文件", FolderTree],
-  ["report", "报告", FileText],
+  ["map", "地图"],
+  ["plan", "计划"],
+  ["assets", "资产"],
+  ["files", "文件"],
+  ["report", "报告"],
 ] as const;
 
 export type WorkspaceTabId = (typeof tabs)[number][0];
@@ -66,19 +59,18 @@ export function WorkspacePanel({
   return (
     <aside
       style={{ width }}
-      className="flex h-full shrink-0 flex-col bg-background"
+      className="isolate flex h-full shrink-0 flex-col overflow-hidden rounded-3xl bg-surface"
     >
       <Tabs
         value={activeTab}
         onValueChange={(value) => onTabChange(value as WorkspaceTabId)}
         className="flex min-h-0 flex-1 flex-col"
       >
-        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface/80 px-3">
-          <TabsList className="grid min-w-0 flex-1 grid-cols-5">
-            {tabs.map(([id, label, Icon]) => (
-              <TabsTrigger key={id} value={id} className="px-1.5 py-1 whitespace-nowrap">
-                <Icon className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">{label}</span>
+        <div className="group flex h-16 shrink-0 items-center justify-between gap-4 px-6">
+          <TabsList className="min-w-0 flex-1 overflow-x-auto">
+            {tabs.map(([id, label]) => (
+              <TabsTrigger key={id} value={id} className="whitespace-nowrap">
+                {label}
               </TabsTrigger>
             ))}
           </TabsList>
@@ -86,13 +78,13 @@ export function WorkspacePanel({
           {onCollapsedChange && (
             <Button
               variant="ghost"
-              size="icon"
-              className="h-7.5 w-7.5 shrink-0"
+              size="icon-sm"
+              className="reveal shrink-0"
               aria-label="收起工作面板"
               title="收起工作面板"
               onClick={() => onCollapsedChange(true)}
             >
-              <PanelRightClose className="h-4 w-4" />
+              <PanelRightClose />
             </Button>
           )}
         </div>
@@ -100,17 +92,17 @@ export function WorkspacePanel({
         <TabsContent
           key={projectId ?? "none"}
           value={activeTab}
-          className={activeTab === "map" ? "overflow-hidden" : "bg-background"}
+          className={activeTab === "map" ? "relative overflow-hidden" : undefined}
         >
           {!projectId ? (
-            <div className="flex h-full items-center justify-center p-6 text-center text-xs text-muted-foreground">
-              请先在左侧选择或添加一个工作区项目
+            <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">
+              选择一个项目
             </div>
           ) : (
             <Suspense
               fallback={
-                <div className="flex h-full items-center justify-center p-6 text-xs text-muted-foreground">
-                  正在加载…
+                <div className="flex h-full items-center justify-center p-6 text-muted-foreground">
+                  <Loader2 className="animate-spin" aria-label="加载中" />
                 </div>
               }
             >

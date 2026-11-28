@@ -1,40 +1,7 @@
-import {
-  BookOpen,
-  ClipboardList,
-  Compass,
-  Download,
-  FileText,
-  Minimize2,
-  Paperclip,
-  ShieldOff,
-  Sparkles,
-  Terminal,
-} from "lucide-react";
 import { useEffect, useRef } from "react";
+import { Paperclip } from "@/components/icons";
 import { cn } from "@/lib/utils";
 import type { ResolvedSlashCommand } from "./slash-commands";
-
-function CommandIcon({ name, source }: { name: string; source: ResolvedSlashCommand["source"] }) {
-  const cls = "h-3.5 w-3.5 shrink-0";
-  switch (name) {
-    case "compact":
-      return <Minimize2 className={cls} />;
-    case "plan":
-      return <Compass className={cls} />;
-    case "todos":
-      return <ClipboardList className={cls} />;
-    case "memory":
-      return <BookOpen className={cls} />;
-    case "export":
-      return <Download className={cls} />;
-    case "yolo":
-      return <ShieldOff className={cls} />;
-    default:
-      if (source === "skill") return <Sparkles className={cls} />;
-      if (source === "prompt") return <FileText className={cls} />;
-      return <Terminal className={cls} />;
-  }
-}
 
 export interface SlashCommandMenuProps {
   commands: readonly ResolvedSlashCommand[];
@@ -88,42 +55,25 @@ export function SlashCommandMenu({
       ref={containerRef}
       role="listbox"
       aria-label="快捷命令列表"
-      className="animate-popover-in absolute inset-x-0 bottom-full z-30 mb-2 overflow-hidden rounded-2xl border border-black/[0.09] bg-white/[0.96] backdrop-blur-xl shadow-popover"
+      className="animate-popover-in absolute inset-x-0 bottom-full z-30 mb-2 rounded-2xl bg-surface p-2 shadow-overlay"
     >
       {showUploadAction && onUploadClick && (
-        <div className="border-b border-border p-1.5">
-          <button
-            type="button"
-            disabled={uploadDisabled}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onUploadClick()}
-            className="flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-accent/80 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
-          >
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary/12 text-primary">
-              <Paperclip className="h-3.5 w-3.5" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-[12.5px] font-semibold text-foreground">上传文件</div>
-              <p className="truncate text-[11.5px] text-subtle-foreground">
-                {uploadDisabled
-                  ? "请先选择工作区项目再上传文件"
-                  : "选择遥感影像、矢量、文档或图片发送给 Agent"}
-              </p>
-            </div>
-          </button>
-        </div>
+        <button
+          type="button"
+          disabled={uploadDisabled}
+          title={uploadDisabled ? "请先选择项目" : undefined}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => onUploadClick()}
+          className="flex h-10 w-full items-center gap-2 rounded-xl px-3 text-left text-sm text-foreground transition-colors hover:bg-fill disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+        >
+          <Paperclip className="text-muted-foreground" />
+          <span>上传文件</span>
+        </button>
       )}
 
-      <div className="flex items-center justify-between border-b border-border px-3.5 py-2 text-[11px] text-subtle-foreground">
-        <span className="font-medium text-muted-foreground">快捷命令</span>
-        <span className="hidden sm:inline">↑↓ 选择 · Enter 确认 · Tab 补全 · Esc 关闭</span>
-      </div>
-
-      <div ref={listRef} className="max-h-[360px] overflow-y-auto p-1.5">
+      <div ref={listRef} className="max-h-[360px] overflow-y-auto">
         {commands.length === 0 ? (
-          <div className="px-3 py-4 text-center text-xs text-subtle-foreground">
-            没有匹配的命令
-          </div>
+          <div className="flex h-10 items-center px-3 text-sm text-muted-foreground">没有匹配的命令</div>
         ) : (
           commands.map((cmd, index) => {
             const active = index === activeIndex;
@@ -134,6 +84,7 @@ export function SlashCommandMenu({
                 role="option"
                 aria-selected={active}
                 data-active={active}
+                title={cmd.description || undefined}
                 onMouseEnter={() => onHighlight(index)}
                 onMouseDown={(e) => {
                   // Prevent textarea blur before selection triggers
@@ -141,48 +92,12 @@ export function SlashCommandMenu({
                 }}
                 onClick={() => onSelect(cmd)}
                 className={cn(
-                  "flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors cursor-pointer",
-                  active ? "bg-accent/90 text-foreground" : "text-foreground hover:bg-black/[0.04]",
+                  "flex min-h-10 w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm transition-colors cursor-pointer",
+                  active ? "bg-fill" : "hover:bg-fill",
                 )}
               >
-                <div
-                  className={cn(
-                    "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors",
-                    active ? "bg-primary text-primary-foreground shadow-xs" : "bg-black/[0.05] text-muted-foreground",
-                  )}
-                >
-                  <CommandIcon name={cmd.name} source={cmd.source} />
-                </div>
-
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-[12.5px] font-semibold text-foreground">
-                      /{cmd.name}
-                    </span>
-                    {cmd.argHint && (
-                      <span className="font-mono text-[11px] text-subtle-foreground">
-                        {cmd.argHint}
-                      </span>
-                    )}
-                    <span className="text-[12px] font-medium text-muted-foreground">
-                      {cmd.title}
-                    </span>
-                  </div>
-                  <p className="truncate text-[11.5px] text-subtle-foreground">
-                    {cmd.description}
-                  </p>
-                </div>
-
-                <span
-                  className={cn(
-                    "shrink-0 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium",
-                    active
-                      ? "bg-primary/12 text-primary"
-                      : "text-subtle-foreground",
-                  )}
-                >
-                  {cmd.mode === "execute" ? "直达" : "填入"}
-                </span>
+                <span className="shrink-0 font-medium text-foreground">/{cmd.name}</span>
+                <span className="min-w-0 flex-1 truncate text-muted-foreground">{cmd.title}</span>
               </button>
             );
           })

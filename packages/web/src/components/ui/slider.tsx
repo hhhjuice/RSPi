@@ -23,15 +23,15 @@ export function Slider({
 }: SliderProps) {
   const ratio = max > min ? Math.max(0, Math.min(1, (value - min) / (max - min))) : 0;
   return (
-    <div className={cn("relative flex h-5 items-center", className)}>
-      <div className="relative h-1 w-full rounded-full bg-black/[0.1]">
+    <div className={cn("relative flex h-6 items-center", className)}>
+      <div className="relative h-1 w-full rounded-full bg-fill-strong">
         <div
-          className="absolute inset-y-0 left-0 rounded-full bg-primary transition-[width] duration-75"
+          className="absolute inset-y-0 left-0 rounded-full bg-foreground transition-[width] duration-75"
           style={{ width: `${ratio * 100}%` }}
         />
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-black/[0.12] bg-white shadow-[0_1px_3px_rgba(15,23,42,0.22)]"
+          className="pointer-events-none absolute top-1/2 size-4 -translate-x-1/2 -translate-y-1/2 rounded-full border border-border-strong bg-white"
           style={{ left: `${ratio * 100}%` }}
         />
       </div>

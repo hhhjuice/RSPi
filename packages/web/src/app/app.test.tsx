@@ -64,10 +64,10 @@ describe("App Apple-style resizable workbench", () => {
 
     render(<App autoBootstrap={false} />);
 
-    // 左侧栏会话与待确认徽章
+    // 左侧栏会话与待确认计数
     expect(screen.getAllByText("主分析会话").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("后台批处理")).toBeInTheDocument();
-    expect(screen.getByText("待确认 2")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "待确认 2" })).toHaveTextContent("2");
 
     // 不再有终端式底部状态栏或顶栏「压缩上下文」按钮
     expect(screen.queryByRole("contentinfo")).not.toBeInTheDocument();
@@ -79,7 +79,7 @@ describe("App Apple-style resizable workbench", () => {
     }
     expect(screen.queryByRole("tab", { name: /设置/ })).not.toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: /资产/ }));
-    expect(screen.getByText("data/scene.tif")).toBeInTheDocument();
+    expect(screen.getByText("scene.tif")).toBeInTheDocument();
 
     // 输入区展示极简模型胶囊与上下文占比
     expect(screen.getByText("qwen3-32b")).toBeInTheDocument();
@@ -198,8 +198,8 @@ describe("App Apple-style resizable workbench", () => {
 
     await user.click(screen.getByRole("button", { name: /登记项目/ }));
     const dialog = screen.getByRole("dialog");
-    await user.type(within(dialog).getByPlaceholderText(/工作区目录绝对路径/), "/data/new");
-    await user.type(within(dialog).getByPlaceholderText(/可选项目名称/), "新项目");
+    await user.type(within(dialog).getByLabelText("目录路径"), "/data/new");
+    await user.type(within(dialog).getByLabelText("名称"), "新项目");
     await user.click(within(dialog).getByRole("button", { name: /确认登记/ }));
     expect(registerSpy).toHaveBeenCalledWith("/data/new", "新项目");
 
@@ -277,7 +277,7 @@ describe("App Apple-style resizable workbench", () => {
     useSessionStore.setState({ authRequired: true, lastError: "需要有效 token" });
     render(<App autoBootstrap={false} />);
     expect(screen.getByText(/需要访问口令/)).toBeInTheDocument();
-    expect(screen.getByText(/\?token=/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "重新验证" })).toBeInTheDocument();
     expect(screen.queryByText(/Cookie/i)).not.toBeInTheDocument();
   });
 
@@ -337,7 +337,8 @@ describe("App Apple-style resizable workbench", () => {
 
     render(<App autoBootstrap={false} />);
 
-    await user.click(screen.getByRole("button", { name: /移除当前项目/ }));
+    await user.click(screen.getByRole("button", { name: "选择项目" }));
+    await user.click(screen.getByRole("menuitem", { name: /移除当前项目/ }));
     expect(removeSpy).not.toHaveBeenCalled();
     const confirmDialog = screen.getByRole("dialog");
     await user.click(within(confirmDialog).getByRole("button", { name: /确认移除/ }));

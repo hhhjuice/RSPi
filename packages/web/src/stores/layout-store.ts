@@ -6,9 +6,11 @@ export const DEFAULT_SIDEBAR_WIDTH = 256;
 export const MIN_SIDEBAR_WIDTH = 216;
 export const MAX_SIDEBAR_WIDTH = 360;
 
-export const DEFAULT_WORKSPACE_WIDTH = 420;
+export const DEFAULT_WORKSPACE_WIDTH = 440;
 export const MIN_WORKSPACE_WIDTH = 320;
-export const MIN_CHAT_WIDTH = 340;
+export const MIN_CHAT_WIDTH = 400;
+/** 窗口外边距（左右各 8px）与两条 8px 拖拽间隔占用的宽度。 */
+const LAYOUT_CHROME_WIDTH = 32;
 
 const STORAGE_KEY = "rspi.web.layout.v1";
 
@@ -26,10 +28,18 @@ function clamp(value: number, min: number, max: number): number {
 
 export function maxWorkspaceWidth(sidebarWidth: number, sidebarCollapsed: boolean): number {
   if (typeof window === "undefined") return 960;
-  const occupied = (sidebarCollapsed ? 0 : sidebarWidth) + MIN_CHAT_WIDTH;
+  const occupied = (sidebarCollapsed ? 0 : sidebarWidth) + MIN_CHAT_WIDTH + LAYOUT_CHROME_WIDTH;
   const available = window.innerWidth - occupied;
   const cap = Math.floor(window.innerWidth * 0.72);
   return Math.max(MIN_WORKSPACE_WIDTH, Math.min(cap, available));
+}
+
+/**
+ * 按当前窗口宽度夹取工作区实际渲染宽度（不改写用户偏好）。
+ * 窗口缩小时保证对话栏不被挤压到 MIN_CHAT_WIDTH 以下，窗口放大后恢复用户设定的宽度。
+ */
+export function fitWorkspaceWidth(width: number, sidebarWidth: number, sidebarCollapsed: boolean): number {
+  return clamp(width, MIN_WORKSPACE_WIDTH, maxWorkspaceWidth(sidebarWidth, sidebarCollapsed));
 }
 
 function readPersisted(): PersistedLayout {

@@ -1,8 +1,8 @@
 import type { GeoAsset } from "@rspi/protocol";
-import { AtSign, ChevronDown, ChevronRight, Database, MapPin, Search } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
-import { Badge } from "@/components/ui/badge";
+import { AlertCircle, AtSign, MapPin, Search } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { useAssetStore } from "@/stores/asset-store";
 import { openMapAsset, useMapStore } from "@/stores/map-store";
@@ -38,6 +38,18 @@ function assetMetadata(asset: GeoAsset) {
     用途: asset.dataRole ? (ROLE_LABELS[asset.dataRole] ?? asset.dataRole) : "—",
     路径: asset.localPath ?? "远程数据",
   };
+}
+
+function assetSummary(asset: GeoAsset) {
+  const { spatial, spectral } = asset;
+  return [
+    assetKinds[asset.kind],
+    spatial?.crs,
+    spatial?.width && spatial?.height ? `${spatial.width} × ${spatial.height}` : undefined,
+    spectral?.bandCount ? `${spectral.bandCount} 波段` : undefined,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 export function AssetPanel({
@@ -82,33 +94,33 @@ export function AssetPanel({
 
   return (
     <div className="panel-body">
-      {/* Search + Filter pills */}
-      <div className="space-y-2.5">
+      <div className="flex flex-col gap-4">
         <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-subtle-foreground" />
-          <input
+          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <Input
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索资产名称、路径或坐标系…"
+            placeholder="搜索"
             aria-label="搜索资产"
-            className="h-8.5 w-full rounded-xl border border-border bg-surface pl-8.5 pr-3 text-[12.5px] text-foreground placeholder:text-subtle-foreground shadow-2xs focus:border-primary/40 focus:outline-none focus:ring-2 focus:ring-primary/15"
+            className="pl-10"
           />
         </div>
 
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label="资产类型筛选">
+        <div className="flex flex-wrap items-center gap-6" role="group" aria-label="资产类型筛选">
           {filterChips.map((chip) => {
             const active = (filter.kind ?? undefined) === chip.id;
             return (
               <button
                 key={chip.label}
                 type="button"
+                aria-pressed={active}
                 onClick={() => setFilter({ kind: chip.id })}
                 className={cn(
-                  "rounded-full px-2.5 py-1 text-[11.5px] font-medium transition-all cursor-pointer",
+                  "h-8 text-sm transition-colors cursor-pointer focus-visible:outline-none focus-visible:text-foreground",
                   active
-                    ? "bg-primary text-primary-foreground shadow-2xs"
-                    : "bg-surface text-muted-foreground border border-border hover:text-foreground",
+                    ? "font-medium text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
                 )}
               >
                 {chip.label}
@@ -119,25 +131,21 @@ export function AssetPanel({
       </div>
 
       {error && (
-        <div role="alert" className="rounded-xl border border-red-200 bg-red-50/75 p-3 text-xs text-red-700">
-          {error}{" "}
-          <button type="button" onClick={reload} className="ml-1 underline cursor-pointer">
+        <div role="alert" className="flex items-center gap-2 text-sm text-muted-foreground">
+          <AlertCircle className="text-destructive" />
+          <span className="min-w-0 flex-1">{error}</span>
+          <Button variant="ghost" size="xs" onClick={reload}>
             重试
-          </button>
+          </Button>
         </div>
       )}
 
       {!visible.length ? (
         !error && (
-          <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-border-strong bg-surface/60 px-4 py-10 text-center">
-            <Database className="h-6 w-6 text-subtle-foreground/70" />
-            <p className="text-xs text-muted-foreground">
-              {data ? "暂无匹配的数据资产" : "正在读取数据资产…"}
-            </p>
-          </div>
+          <p className="text-sm text-muted-foreground">{data ? "暂无数据资产" : "正在读取…"}</p>
         )
       ) : (
-        <div className="space-y-2.5">
+        <ul className="-mx-3 flex flex-col gap-1">
           {visible.map((asset) => {
             const isSelected = asset.assetId === selectedAssetId;
             const title = asset.localPath?.split("/").at(-1) ?? asset.assetId;
@@ -146,106 +154,60 @@ export function AssetPanel({
               Boolean(asset.spatial?.bboxWgs84);
 
             return (
-              <div
+              <li
                 key={asset.assetId}
-                className={cn(
-                  "overflow-hidden rounded-2xl border bg-surface transition-all shadow-card",
-                  isSelected ? "border-primary/45 ring-2 ring-primary/12" : "border-border hover:border-border-strong",
-                )}
+                data-active={isSelected}
+                className="group rounded-xl px-3 py-3 transition-colors hover:bg-fill data-[active=true]:bg-fill"
               >
-                <div className="p-3.5 space-y-2.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => selectAsset(isSelected ? null : asset.assetId)}
-                      className="flex min-w-0 flex-1 items-start gap-2 text-left cursor-pointer"
-                    >
-                      {isSelected ? (
-                        <ChevronDown className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
-                      ) : (
-                        <ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0 text-subtle-foreground" />
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-[13px] font-semibold text-foreground" title={title}>
-                          {title}
-                        </div>
-                        <div className="truncate text-[11px] text-subtle-foreground" title={asset.localPath}>
-                          {asset.localPath ?? asset.assetId}
-                        </div>
-                      </div>
-                    </button>
-                    <Badge variant="default" className="shrink-0">
-                      {assetKinds[asset.kind]}
-                    </Badge>
-                  </div>
-
-                  {/* Quick spatial summary chips */}
-                  {(asset.spatial?.crs || asset.spatial?.width || asset.spectral?.bandCount) && (
-                    <div className="flex flex-wrap gap-1.5 pl-5.5">
-                      {asset.spatial?.crs && (
-                        <Badge variant="secondary" className="font-mono text-[10.5px]">
-                          {asset.spatial.crs}
-                        </Badge>
-                      )}
-                      {asset.spatial?.width && asset.spatial?.height && (
-                        <Badge variant="secondary" className="tabular-nums text-[10.5px]">
-                          {asset.spatial.width} × {asset.spatial.height}
-                        </Badge>
-                      )}
-                      {asset.spectral?.bandCount && (
-                        <Badge variant="secondary" className="text-[10.5px]">
-                          {asset.spectral.bandCount} 波段
-                        </Badge>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Actions */}
-                  <div className="flex items-center justify-between gap-2 pl-5.5 pt-0.5">
-                    <span className="font-mono text-[10.5px] text-subtle-foreground">
-                      {asset.assetId}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <Button size="xs" variant="ghost" onClick={() => onReference?.(asset.assetId)}>
-                        <AtSign className="h-3 w-3" />
-                        引用
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    aria-expanded={isSelected}
+                    title={asset.assetId}
+                    onClick={() => selectAsset(isSelected ? null : asset.assetId)}
+                    className="min-w-0 flex-1 text-left cursor-pointer focus-visible:outline-none"
+                  >
+                    <div className="truncate text-sm font-medium text-foreground">{title}</div>
+                    <div className="truncate text-sm text-muted-foreground">{assetSummary(asset)}</div>
+                  </button>
+                  <div className="reveal flex shrink-0 items-center gap-1">
+                    <Button size="xs" variant="ghost" onClick={() => onReference?.(asset.assetId)}>
+                      <AtSign />
+                      引用
+                    </Button>
+                    {canMap && (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => {
+                          selectAsset(asset.assetId);
+                          if (!openMapAsset(asset) && asset.spatial?.bboxWgs84) {
+                            useMapStore.getState().focusBbox(asset.spatial.bboxWgs84);
+                          }
+                          onMap();
+                        }}
+                      >
+                        <MapPin />
+                        定位
                       </Button>
-                      {canMap && (
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          onClick={() => {
-                            selectAsset(asset.assetId);
-                            if (!openMapAsset(asset) && asset.spatial?.bboxWgs84) {
-                              useMapStore.getState().focusBbox(asset.spatial.bboxWgs84);
-                            }
-                            onMap();
-                          }}
-                        >
-                          <MapPin className="h-3 w-3 text-primary" />
-                          定位
-                        </Button>
-                      )}
-                    </div>
+                    )}
                   </div>
                 </div>
 
                 {isSelected && (
-                  <div className="border-t border-border/80 bg-background/50 px-4 py-3">
-                    <dl className="metadata-grid">
-                      {Object.entries(assetMetadata(asset)).map(([label, value]) => (
-                        <div key={label} className="contents">
-                          <dt>{label}</dt>
-                          <dd>{value}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  </div>
+                  <dl className="metadata-grid mt-4 pl-3">
+                    {Object.entries(assetMetadata(asset)).map(([label, value]) => (
+                      <div key={label} className="contents">
+                        <dt>{label}</dt>
+                        <dd>{value}</dd>
+                      </div>
+                    ))}
+                  </dl>
                 )}
-              </div>
+              </li>
             );
           })}
-        </div>
+        </ul>
       )}
     </div>
   );

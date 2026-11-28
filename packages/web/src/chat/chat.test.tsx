@@ -384,12 +384,17 @@ describe("Composer & Slash Command Popover", () => {
     await user.click(screen.getByRole("button", { name: "选择模型与思考强度" }));
     expect(useLayoutStore.getState().settingsOpen).toBe(false);
     const popover = await screen.findByRole("dialog", { name: "模型与思考强度" });
-    expect(within(popover).getByText("H100 节点")).toBeVisible();
+    const providerItem = within(popover).getByRole("menuitem", { name: /H100 节点/ });
+    expect(providerItem).toBeVisible();
 
-    await user.click(within(popover).getByRole("button", { name: /Qwen3 Fast/ }));
+    await user.click(providerItem);
+    await user.click(within(popover).getByRole("menuitemradio", { name: /Qwen3 Fast/ }));
     expect(onSelectModel).toHaveBeenCalledWith("h100", "qwen3-fast");
 
-    await user.click(within(popover).getByRole("radio", { name: "高" }));
+    await user.click(screen.getByRole("button", { name: "选择模型与思考强度" }));
+    const reopened = await screen.findByRole("dialog", { name: "模型与思考强度" });
+    await user.click(within(reopened).getByRole("menuitem", { name: /思考强度/ }));
+    await user.click(within(reopened).getByRole("menuitemradio", { name: "高" }));
     expect(onSelectThinkingLevel).toHaveBeenCalledWith("high");
   });
 

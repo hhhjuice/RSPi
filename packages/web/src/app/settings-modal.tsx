@@ -22,7 +22,7 @@ export function SettingsModal() {
         if (!next) closeSettings();
       }}
     >
-      <DialogContent className="h-[min(640px,86vh)] max-w-[820px] gap-0 overflow-hidden p-0">
+      <DialogContent className="h-[min(720px,88vh)] max-h-[88vh] max-w-[880px] gap-0 overflow-hidden rounded-[40px] p-0">
         <DialogTitle className="sr-only">偏好设置</DialogTitle>
         <DialogDescription className="sr-only">
           配置模型与提供商、MCP 连接、安全审批规则与项目记忆

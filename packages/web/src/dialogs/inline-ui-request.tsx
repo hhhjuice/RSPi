@@ -1,17 +1,10 @@
 import type { InteractiveUiRequest, RpcExtensionUIResponse } from "@rspi/protocol";
-import {
-  Check,
-  ClipboardCheck,
-  HelpCircle,
-  Maximize2,
-  ShieldAlert,
-  X,
-} from "lucide-react";
 import { useEffect, useState } from "react";
-import { Badge } from "@/components/ui/badge";
+import { ClipboardCheck, HelpCircle, Maximize2, ShieldAlert } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 import { usePlanStore } from "@/stores/plan-store";
 import { isPlanConfirmation, useUiRequestStore } from "@/stores/ui-request-store";
 import { PlanConfirmBody } from "./plan-confirm-card";
@@ -20,9 +13,12 @@ export interface UiRequestFormProps {
   request: InteractiveUiRequest;
   submitting: boolean;
   onRespond: (response: RpcExtensionUIResponse) => boolean;
+  /** 位于 fill 色块内时，内部输入与预览改用白色表面以区分层次。 */
+  onFill?: boolean;
 }
 
-export function UiRequestFormBody({ request, submitting, onRespond }: UiRequestFormProps) {
+export function UiRequestFormBody({ request, submitting, onRespond, onFill = false }: UiRequestFormProps) {
+  const inner = onFill ? "bg-surface" : "bg-fill";
   const plansByTaskId = usePlanStore((s) => s.plansByTaskId);
   const planMode = isPlanConfirmation(request, Object.keys(plansByTaskId));
 
@@ -34,18 +30,29 @@ export function UiRequestFormBody({ request, submitting, onRespond }: UiRequestF
     setInputValue(request.method === "editor" ? (request.prefill ?? "") : "");
   }, [request]);
 
+  const cancel = () =>
+    onRespond({
+      type: "extension_ui_response",
+      id: request.id,
+      cancelled: true,
+    });
+
   if (request.method === "confirm") {
     return (
-      <div className="space-y-3">
+      <div className="flex flex-col gap-6">
         {request.message && (
-          <pre className="max-h-52 overflow-auto rounded-xl border border-border bg-background/80 p-3 font-mono text-[12px] leading-relaxed text-foreground whitespace-pre-wrap break-words">
+          <div
+            className={cn(
+              "max-h-52 overflow-auto whitespace-pre-wrap break-words rounded-2xl p-4 font-mono text-sm leading-relaxed text-foreground",
+              inner,
+            )}
+          >
             {request.message}
-          </pre>
+          </div>
         )}
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-3">
           <Button
-            variant="outline"
-            size="sm"
+            variant="secondary"
             disabled={submitting}
             onClick={() =>
               onRespond({
@@ -55,12 +62,9 @@ export function UiRequestFormBody({ request, submitting, onRespond }: UiRequestF
               })
             }
           >
-            <X className="h-3.5 w-3.5" />
             拒绝
           </Button>
           <Button
-            variant="default"
-            size="sm"
             disabled={submitting}
             onClick={() =>
               onRespond({
@@ -70,7 +74,6 @@ export function UiRequestFormBody({ request, submitting, onRespond }: UiRequestF
               })
             }
           >
-            <Check className="h-3.5 w-3.5" />
             {submitting ? "正在提交…" : "允许"}
           </Button>
         </div>
@@ -83,13 +86,12 @@ export function UiRequestFormBody({ request, submitting, onRespond }: UiRequestF
       return <PlanConfirmBody request={request} submitting={submitting} onRespond={onRespond} />;
     }
     return (
-      <div className="space-y-2.5">
-        <div className="flex flex-col gap-1.5">
+      <div className="flex flex-col gap-6">
+        <div className="flex flex-col gap-1">
           {request.options.map((option) => (
-            <Button
+            <button
               key={option}
-              variant="outline"
-              size="sm"
+              type="button"
               disabled={submitting}
               onClick={() =>
                 onRespond({
@@ -98,25 +100,17 @@ export function UiRequestFormBody({ request, submitting, onRespond }: UiRequestF
                   value: option,
                 })
               }
-              className="justify-start text-left"
+              className={cn(
+                "flex h-10 items-center rounded-xl px-3 text-left text-sm text-foreground transition-colors disabled:pointer-events-none disabled:opacity-40 cursor-pointer",
+                onFill ? "hover:bg-surface" : "hover:bg-fill",
+              )}
             >
               {option}
-            </Button>
+            </button>
           ))}
         </div>
         <div className="flex justify-end">
-          <Button
-            variant="ghost"
-            size="xs"
-            disabled={submitting}
-            onClick={() =>
-              onRespond({
-                type: "extension_ui_response",
-                id: request.id,
-                cancelled: true,
-              })
-            }
-          >
+          <Button variant="secondary" disabled={submitting} onClick={cancel}>
             取消
           </Button>
         </div>
@@ -127,7 +121,7 @@ export function UiRequestFormBody({ request, submitting, onRespond }: UiRequestF
   if (request.method === "input") {
     return (
       <form
-        className="space-y-3"
+        className="flex flex-col gap-6"
         onSubmit={(event) => {
           event.preventDefault();
           if (submitting) return;
@@ -141,25 +135,15 @@ export function UiRequestFormBody({ request, submitting, onRespond }: UiRequestF
         <Input
           value={inputValue}
           onChange={(e) => setInputValue(e.target.value)}
-          placeholder={request.placeholder ?? "请输入内容…"}
+          placeholder={request.placeholder}
           disabled={submitting}
+          className={onFill ? "bg-surface" : undefined}
         />
-        <div className="flex items-center justify-end gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={submitting}
-            onClick={() =>
-              onRespond({
-                type: "extension_ui_response",
-                id: request.id,
-                cancelled: true,
-              })
-            }
-          >
+        <div className="flex items-center justify-end gap-3">
+          <Button variant="secondary" disabled={submitting} onClick={cancel}>
             取消
           </Button>
-          <Button type="submit" size="sm" disabled={submitting}>
+          <Button type="submit" disabled={submitting}>
             {submitting ? "正在提交…" : "提交"}
           </Button>
         </div>
@@ -169,7 +153,7 @@ export function UiRequestFormBody({ request, submitting, onRespond }: UiRequestF
 
   return (
     <form
-      className="space-y-3"
+      className="flex flex-col gap-6"
       onSubmit={(event) => {
         event.preventDefault();
         if (submitting) return;
@@ -185,23 +169,13 @@ export function UiRequestFormBody({ request, submitting, onRespond }: UiRequestF
         value={inputValue}
         onChange={(e) => setInputValue(e.target.value)}
         disabled={submitting}
+        className={onFill ? "bg-surface" : undefined}
       />
-      <div className="flex items-center justify-end gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={submitting}
-          onClick={() =>
-            onRespond({
-              type: "extension_ui_response",
-              id: request.id,
-              cancelled: true,
-            })
-          }
-        >
+      <div className="flex items-center justify-end gap-3">
+        <Button variant="secondary" disabled={submitting} onClick={cancel}>
           取消
         </Button>
-        <Button type="submit" size="sm" disabled={submitting}>
+        <Button type="submit" disabled={submitting}>
           {submitting ? "正在提交…" : "提交"}
         </Button>
       </div>
@@ -219,6 +193,13 @@ export function requestKindMeta(
   return { label: "需要输入", isPlan: false };
 }
 
+/** 请求类型图标：审批、方案确认与一般询问。 */
+export function RequestKindIcon({ request, isPlan }: { request: InteractiveUiRequest; isPlan: boolean }) {
+  if (request.method === "confirm") return <ShieldAlert className="text-primary" />;
+  if (isPlan) return <ClipboardCheck className="text-primary" />;
+  return <HelpCircle className="text-primary" />;
+}
+
 export interface InlineUiRequestListProps {
   onRespond: (response: RpcExtensionUIResponse) => boolean;
 }
@@ -233,50 +214,39 @@ export function InlineUiRequestList({ onRespond }: InlineUiRequestListProps) {
   const knownTaskIds = Object.keys(plansByTaskId);
 
   return (
-    <div className="space-y-3 pt-1" data-testid="inline-ui-requests">
+    <div className="flex flex-col gap-4" data-testid="inline-ui-requests">
       {pendingDialogs.map((request) => {
         const meta = requestKindMeta(request, knownTaskIds);
         const submitting = Boolean(submittingIds[request.id]);
         return (
           <section
             key={request.id}
-            className="animate-popover-in overflow-hidden rounded-2xl border border-amber-300/75 bg-surface shadow-float"
+            aria-label={meta.label}
+            className="group flex animate-popover-in flex-col gap-6 rounded-3xl bg-fill p-6"
           >
-            <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-amber-50/45 px-4 py-2.5">
-              <div className="flex min-w-0 items-center gap-2">
-                {request.method === "confirm" ? (
-                  <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600" />
-                ) : meta.isPlan ? (
-                  <ClipboardCheck className="h-4 w-4 shrink-0 text-primary" />
-                ) : (
-                  <HelpCircle className="h-4 w-4 shrink-0 text-primary" />
-                )}
-                <Badge variant={request.method === "confirm" ? "warning" : "default"}>
-                  {meta.label}
-                </Badge>
-                <span className="truncate text-[13px] font-semibold text-foreground">
-                  {request.title}
-                </span>
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <RequestKindIcon request={request} isPlan={meta.isPlan} />
+                <h3 className="truncate text-lg font-semibold text-foreground">{request.title}</h3>
               </div>
               <Button
                 variant="ghost"
-                size="icon"
-                className="h-7 w-7 shrink-0 text-muted-foreground"
+                size="icon-sm"
+                className="reveal shrink-0"
                 aria-label="放大查看"
-                title="弹窗放大查看"
+                title="放大查看"
                 onClick={() => openModal(request.id)}
               >
-                <Maximize2 className="h-3.5 w-3.5" />
+                <Maximize2 />
               </Button>
             </div>
 
-            <div className="p-4">
-              <UiRequestFormBody
-                request={request}
-                submitting={submitting}
-                onRespond={onRespond}
-              />
-            </div>
+            <UiRequestFormBody
+              request={request}
+              submitting={submitting}
+              onRespond={onRespond}
+              onFill
+            />
           </section>
         );
       })}

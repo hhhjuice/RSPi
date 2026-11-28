@@ -1,4 +1,6 @@
+import { useCallback, useRef, useState } from "react";
 import {
+  AlertCircle,
   AtSign,
   ChevronDown,
   ChevronRight,
@@ -10,11 +12,11 @@ import {
   MapPin,
   Trash2,
   Upload,
-} from "lucide-react";
-import { useCallback, useRef, useState } from "react";
+} from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -32,15 +34,15 @@ const MAPPABLE_EXT = /\.(tiff?|geojson|json|png|jpe?g|webp|bmp|gif)$/i;
 
 function FileGlyph({ name }: { name: string }) {
   if (/\.(tiff?|png|jpe?g|webp|bmp|gif)$/i.test(name)) {
-    return <FileImage className="h-3.5 w-3.5 shrink-0 text-primary/80" />;
+    return <FileImage className="text-muted-foreground" />;
   }
   if (/\.(geojson|json|shp|gpkg)$/i.test(name)) {
-    return <Layers className="h-3.5 w-3.5 shrink-0 text-emerald-600/85" />;
+    return <Layers className="text-muted-foreground" />;
   }
   if (/\.(md|txt|csv|log)$/i.test(name)) {
-    return <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
+    return <FileText className="text-muted-foreground" />;
   }
-  return <FileIcon className="h-3.5 w-3.5 shrink-0 text-subtle-foreground" />;
+  return <FileIcon className="text-muted-foreground" />;
 }
 
 function Directory({
@@ -61,19 +63,20 @@ function Directory({
 
   if (error) {
     return (
-      <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-xs text-red-700">
-        {error}{" "}
-        <button type="button" onClick={reload} className="ml-1 underline cursor-pointer">
+      <div role="alert" className="flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground">
+        <AlertCircle className="text-destructive" />
+        <span className="min-w-0 flex-1">{error}</span>
+        <Button variant="ghost" size="xs" onClick={reload}>
           重试
-        </button>
-      </p>
+        </Button>
+      </div>
     );
   }
-  if (!data) return <p className="px-2 py-1 text-xs text-subtle-foreground">正在读取目录…</p>;
-  if (!data.entries.length) return <p className="px-2 py-1 text-xs text-subtle-foreground">暂无文件</p>;
+  if (!data) return <p className="px-3 py-2 text-sm text-muted-foreground">正在读取目录…</p>;
+  if (!data.entries.length) return <p className="px-3 py-2 text-sm text-muted-foreground">暂无文件</p>;
 
   return (
-    <ul className="space-y-0.5">
+    <ul className="flex flex-col gap-1">
       {data.entries.map((entry) => {
         const canDelete = entry.type === "file" && entry.path.startsWith("inputs/");
         const canMap = entry.type === "file" && MAPPABLE_EXT.test(entry.name);
@@ -86,18 +89,18 @@ function Directory({
                   type="button"
                   aria-expanded={!!open[entry.path]}
                   onClick={() => setOpen((prev) => ({ ...prev, [entry.path]: !prev[entry.path] }))}
-                  className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[12.5px] font-medium text-foreground transition-colors hover:bg-black/[0.045] cursor-pointer"
+                  className="flex h-10 w-full items-center gap-2 rounded-xl px-3 text-left text-sm font-medium text-foreground transition-colors hover:bg-fill focus-visible:outline-none focus-visible:bg-fill cursor-pointer"
                 >
                   {open[entry.path] ? (
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-subtle-foreground" />
+                    <ChevronDown className="text-muted-foreground" />
                   ) : (
-                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-subtle-foreground" />
+                    <ChevronRight className="text-muted-foreground" />
                   )}
-                  <Folder className="h-3.5 w-3.5 shrink-0 text-primary/75" />
+                  <Folder className="text-muted-foreground" />
                   <span className="truncate">{entry.name}</span>
                 </button>
                 {open[entry.path] && (
-                  <div className="ml-3.5 border-l border-border pl-2 pt-0.5">
+                  <div className="pl-6">
                     <Directory
                       projectId={projectId}
                       path={entry.path}
@@ -108,16 +111,17 @@ function Directory({
                 )}
               </>
             ) : (
-              <div className="group flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12.5px] text-foreground transition-colors hover:bg-surface hover:shadow-2xs">
+              <div className="group flex h-10 items-center gap-2 rounded-xl px-3 text-sm text-foreground transition-colors hover:bg-fill">
                 <FileGlyph name={entry.name} />
                 <span className="min-w-0 flex-1 truncate" title={entry.path}>
                   {entry.name}
                 </span>
 
-                <div className="flex shrink-0 items-center gap-0.5 opacity-80 transition-opacity group-hover:opacity-100">
+                <div className="reveal flex shrink-0 items-center gap-1">
                   {canMap && (
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
                       aria-label={`在地图中打开 ${entry.name}`}
                       title="在地图中打开"
                       onClick={() => {
@@ -136,32 +140,31 @@ function Directory({
                             .pushNotification("已填入勘查指令，发送后即可在地图中查看该影像", "info");
                         }
                       }}
-                      className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-primary cursor-pointer"
                     >
-                      <MapPin className="h-3.5 w-3.5" />
-                    </button>
+                      <MapPin />
+                    </Button>
                   )}
 
                   <Button
                     variant="ghost"
                     size="xs"
-                    className="h-6 px-1.5 text-[11px]"
                     onClick={() => useWorkspaceStore.getState().insertFile(entry.path)}
                   >
-                    <AtSign className="h-3 w-3" />
+                    <AtSign />
                     引用
                   </Button>
 
                   {canDelete && (
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
                       aria-label={`删除 ${entry.name}`}
                       title="删除已上传文件"
                       onClick={() => onRequestDelete({ name: entry.name, path: entry.path })}
-                      className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-red-500/10 hover:text-destructive cursor-pointer"
+                      className="hover:text-destructive"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                      <Trash2 />
+                    </Button>
                   )}
                 </div>
               </div>
@@ -223,37 +226,38 @@ export function FilePanel({
   }
 
   return (
-    <div className="panel-body">
-      <button
-        type="button"
-        onClick={() => input.current?.click()}
-        onDragOver={(e) => {
-          e.preventDefault();
-          setDragging(true);
-        }}
-        onDragLeave={() => setDragging(false)}
-        onDrop={(e) => {
-          e.preventDefault();
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!dragging) setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
           setDragging(false);
-          void upload(Array.from(e.dataTransfer.files));
-        }}
-        className={cn(
-          "flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-dashed px-4 py-5 text-center transition-all cursor-pointer",
-          dragging
-            ? "border-primary bg-accent/70 text-primary"
-            : "border-border-strong bg-surface/80 text-foreground hover:border-primary/45 hover:bg-surface",
-        )}
-      >
-        <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-accent text-primary">
-          <Upload className="h-4 w-4" />
-        </div>
-        <span className="text-[13px] font-medium">
-          {pending ? `正在上传 ${pending} 个文件…` : "拖入或选择遥感数据上传"}
-        </span>
-        <span className="text-[11px] text-subtle-foreground">
-          支持 GeoTIFF、GeoJSON、影像与表格文件
-        </span>
-      </button>
+        }
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragging(false);
+        void upload(Array.from(e.dataTransfer?.files ?? []));
+      }}
+      className={cn(
+        "panel-body min-h-full transition-shadow",
+        dragging && "ring-2 ring-primary ring-inset rounded-3xl",
+      )}
+    >
+      <div className="panel-heading">
+        <h2 className="text-lg font-semibold tracking-tight text-foreground">文件</h2>
+        <Button
+          variant="secondary"
+          size="sm"
+          aria-label="拖入或选择遥感数据上传"
+          onClick={() => input.current?.click()}
+        >
+          <Upload />
+          {pending ? `上传中 ${pending}` : "上传"}
+        </Button>
+      </div>
 
       <input
         ref={input}
@@ -267,7 +271,7 @@ export function FilePanel({
         }}
       />
 
-      <div className="rounded-2xl border border-border bg-surface/75 p-2.5 shadow-card">
+      <div className="-mx-3">
         <Directory
           projectId={projectId}
           path="."
@@ -285,12 +289,11 @@ export function FilePanel({
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>删除文件</DialogTitle>
-            <DialogDescription>
-              确定删除已上传的文件「{deleteTarget?.name}」？删除后将同步移出地图图层且无法恢复。
-            </DialogDescription>
+            <DialogDescription>删除「{deleteTarget?.name}」？</DialogDescription>
           </DialogHeader>
+          <DialogBody>删除「{deleteTarget?.name}」？</DialogBody>
           <DialogFooter>
-            <Button variant="outline" size="sm" disabled={deleting} onClick={() => setDeleteTarget(null)}>
+            <Button variant="secondary" size="sm" disabled={deleting} onClick={() => setDeleteTarget(null)}>
               取消
             </Button>
             <Button variant="destructive" size="sm" disabled={deleting} onClick={() => void confirmDelete()}>

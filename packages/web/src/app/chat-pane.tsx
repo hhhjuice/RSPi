@@ -1,3 +1,5 @@
+import { Composer } from "@/chat/composer";
+import { MessageList } from "@/chat/message-list";
 import {
   AlertCircle,
   PanelLeftOpen,
@@ -5,10 +7,7 @@ import {
   RefreshCw,
   ShieldAlert,
   WifiOff,
-  X,
-} from "lucide-react";
-import { Composer } from "@/chat/composer";
-import { MessageList } from "@/chat/message-list";
+} from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { InlineUiRequestList } from "@/dialogs/inline-ui-request";
 import { useLayoutStore } from "@/stores/layout-store";
@@ -59,6 +58,8 @@ export function ChatPane({
   const latestPendingDialog = pendingDialogs.at(-1);
   const isRunning = sessionState?.status === "running";
   const isDormant = connectionStatus === "dormant";
+  const needsTrust = Boolean(activeProject?.needsTrust);
+  const hasNotices = Boolean(latestPendingDialog) || needsTrust || Boolean(lastError);
 
   const showTransientStatus =
     connectionStatus === "connecting" ||
@@ -75,35 +76,33 @@ export function ChatPane({
   };
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col bg-surface">
-      {/* Minimal Apple Header */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border px-4">
-        <div className="flex min-w-0 items-center gap-2">
+    <main className="flex min-w-[400px] flex-1 flex-col overflow-hidden rounded-3xl bg-surface">
+      <header className="flex h-16 shrink-0 items-center justify-between gap-4 px-8">
+        <div className="flex min-w-0 items-center gap-3">
           {sidebarCollapsed && (
             <Button
               variant="ghost"
-              size="icon"
-              className="h-7.5 w-7.5"
+              size="icon-sm"
+              className="-ml-2"
               onClick={toggleSidebar}
               aria-label="展开侧边栏"
-              title="展开侧边栏"
             >
-              <PanelLeftOpen className="h-4 w-4" />
+              <PanelLeftOpen />
             </Button>
           )}
-          <h1 className="truncate text-[14px] font-semibold tracking-tight text-foreground">
-            {activeSession ? activeSession.name?.trim() || "新对话" : "RSPi 遥感分析"}
+          <h1 className="truncate text-lg font-semibold text-foreground">
+            {activeSession ? activeSession.name?.trim() || "新对话" : "RSPi"}
           </h1>
           {showTransientStatus && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+            <span className="inline-flex shrink-0 items-center gap-1 text-sm text-muted-foreground">
               {connectionStatus === "closed" ? (
                 <>
-                  <WifiOff className="h-3 w-3" />
+                  <WifiOff />
                   连接已断开
                 </>
               ) : (
                 <>
-                  <RefreshCw className="h-3 w-3 animate-spin" />
+                  <RefreshCw className="animate-spin" />
                   {connectionStatus === "connecting" ? "连接中" : "重新连接中"}
                 </>
               )}
@@ -111,79 +110,86 @@ export function ChatPane({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-2">
           {(connectionStatus === "closed" || connectionStatus === "reconnecting") &&
             activeSessionId && (
-              <Button variant="outline" size="xs" onClick={reconnect}>
-                <RefreshCw className="h-3 w-3" />
+              <Button variant="link" size="xs" onClick={reconnect}>
                 重连
               </Button>
             )}
           {workspaceCollapsed && (
             <Button
               variant="ghost"
-              size="xs"
+              size="icon-sm"
+              className="-mr-2"
               onClick={toggleWorkspace}
               aria-label="展开工作面板"
-              className="gap-1.5 text-muted-foreground"
             >
-              <PanelRightOpen className="h-3.5 w-3.5" />
-              工作区
+              <PanelRightOpen />
             </Button>
           )}
         </div>
       </header>
 
-      {latestPendingDialog && (
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-amber-200/80 bg-amber-50/75 px-4 py-2 text-xs text-amber-950">
-          <span role="status" className="flex items-center gap-2">
-            <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600" />
-            {pendingDialogs.length} 项待确认
-          </span>
-          <Button variant="warning" size="xs" onClick={() => openModal(latestPendingDialog.id)}>
-            查看待审批
-          </Button>
-        </div>
-      )}
-
-      {activeProject?.needsTrust && (
-        <div className="flex items-center justify-between gap-3 border-b border-amber-200/80 bg-amber-50/75 px-4 py-2 text-xs text-amber-950">
-          <div className="flex min-w-0 items-center gap-2">
-            <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600" />
-            <span className="truncate">
-              该项目包含本地工作区配置，信任后将在新对话中启用。
-            </span>
-          </div>
-          <Button
-            variant="warning"
-            size="xs"
-            onClick={() => void trustProject(activeProject.id, true)}
-          >
-            信任项目
-          </Button>
-        </div>
-      )}
-
-      {lastError && (
-        <div className="flex items-center justify-between gap-2 border-b border-red-200/80 bg-red-50/75 px-4 py-2 text-xs text-red-800">
-          <div className="flex min-w-0 items-center gap-2">
-            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{lastError}</span>
-          </div>
-          <button
-            type="button"
-            aria-label="关闭错误提示"
-            onClick={clearError}
-            className="rounded-full p-1 transition-colors hover:bg-red-100 cursor-pointer"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
       <MessageList onOpenAsset={onOpenAsset} onStarterSelect={handlePrefillPrompt}>
         <InlineUiRequestList onRespond={respondUi} />
       </MessageList>
+
+      {hasNotices && (
+        <div className="shrink-0 px-8">
+          <div className="mx-auto flex max-w-[720px] flex-col">
+            {latestPendingDialog && (
+              <div className="flex h-10 items-center gap-2 text-sm text-foreground">
+                <ShieldAlert className="text-muted-foreground" />
+                <span role="status" className="min-w-0 flex-1 truncate">
+                  {pendingDialogs.length} 项待确认
+                </span>
+                <Button
+                  variant="link"
+                  size="xs"
+                  className="px-0"
+                  onClick={() => openModal(latestPendingDialog.id)}
+                >
+                  查看待审批
+                </Button>
+              </div>
+            )}
+
+            {activeProject && needsTrust && (
+              <div className="flex h-10 items-center gap-2 text-sm text-foreground">
+                <ShieldAlert className="text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate">需信任此项目</span>
+                <Button
+                  variant="link"
+                  size="xs"
+                  className="px-0"
+                  onClick={() => void trustProject(activeProject.id, true)}
+                >
+                  信任项目
+                </Button>
+              </div>
+            )}
+
+            {lastError && (
+              <div className="flex min-h-10 items-center gap-2 text-sm text-foreground">
+                <AlertCircle className="text-destructive" />
+                <span className="min-w-0 flex-1 truncate" title={lastError}>
+                  {lastError}
+                </span>
+                <Button
+                  variant="link"
+                  size="xs"
+                  className="px-0"
+                  aria-label="关闭错误提示"
+                  onClick={clearError}
+                >
+                  关闭
+                </Button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       <Composer
         isRunning={isRunning}
