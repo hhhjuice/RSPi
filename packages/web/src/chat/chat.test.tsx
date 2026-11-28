@@ -293,15 +293,23 @@ describe("Composer & Slash Command Popover", () => {
     expect(screen.getByText(/优先看波段 4/)).toBeInTheDocument();
     expect(screen.getByText(/导出报告/)).toBeInTheDocument();
 
+    // 运行中未输入内容时不渲染隐藏占位的插话/排队按钮，避免权限按钮左移
+    expect(screen.queryByRole("button", { name: /插话/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /排队/ })).not.toBeInTheDocument();
+    const permissionTrigger = screen.getByRole("button", { name: "权限模式" });
+    const abortButton = screen.getByRole("button", { name: /中止/ });
+    expect(permissionTrigger.parentElement?.nextElementSibling).toBe(abortButton);
+
     await user.type(textarea, "改成假彩色");
     await user.click(screen.getByRole("button", { name: /插话/ }));
     expect(onSend).toHaveBeenCalledWith({ text: "改成假彩色", attachments: [], mode: "steer" });
+    expect(screen.queryByRole("button", { name: /插话/ })).not.toBeInTheDocument();
 
     await user.type(textarea, "完成后写报告");
     await user.click(screen.getByRole("button", { name: /排队/ }));
     expect(onSend).toHaveBeenCalledWith({ text: "完成后写报告", attachments: [], mode: "followUp" });
 
-    await user.click(screen.getByRole("button", { name: /中止/ }));
+    await user.click(abortButton);
     expect(onAbort).toHaveBeenCalledTimes(1);
   });
 

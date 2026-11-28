@@ -569,21 +569,18 @@ export function Composer({
 
               {isRunning ? (
                 <>
-                  <div
-                    className={cn(
-                      "flex items-center gap-1 transition-opacity duration-150",
-                      canSubmit ? "opacity-100" : "pointer-events-none opacity-0",
-                    )}
-                  >
-                    <Button variant="ghost" size="xs" disabled={!canSubmit} onClick={() => void submit("steer")}>
-                      <Zap />
-                      插话
-                    </Button>
-                    <Button variant="ghost" size="xs" disabled={!canSubmit} onClick={() => void submit("followUp")}>
-                      <ListPlus />
-                      排队
-                    </Button>
-                  </div>
+                  {canSubmit && (
+                    <div className="flex items-center gap-1">
+                      <Button variant="ghost" size="xs" onClick={() => void submit("steer")}>
+                        <Zap />
+                        插话
+                      </Button>
+                      <Button variant="ghost" size="xs" onClick={() => void submit("followUp")}>
+                        <ListPlus />
+                        排队
+                      </Button>
+                    </div>
+                  )}
                   <button
                     type="button"
                     aria-label="中止"
