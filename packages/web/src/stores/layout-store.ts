@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-export type SettingsSectionId = "model" | "mcp" | "permissions" | "memory";
+export type SettingsSectionId = "model" | "mcp" | "map" | "permissions" | "memory";
 
 export const DEFAULT_SIDEBAR_WIDTH = 256;
 export const MIN_SIDEBAR_WIDTH = 216;

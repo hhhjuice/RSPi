@@ -1,5 +1,14 @@
 export { getAgentDir, getProjectPaths, getTaskDir } from "./paths.js";
-export { defaultConfig, loadConfig, RspiConfigSchema, type ConfigOptions, type RspiConfig } from "./config.js";
+export {
+  defaultConfig,
+  isValidGlobalConfig,
+  loadConfig,
+  RspiConfigSchema,
+  TiandituStyleSchema,
+  type ConfigOptions,
+  type RspiConfig,
+  type TiandituStyle,
+} from "./config.js";
 export { openDatabase } from "./db/index.js";
 export { listAssets } from "./registry/rows.js";
 export { getAsset, getAssetFiles, getTransferUsage, ledgerPath, listProjectAssets, upsertAsset, type AssetInput } from "./registry/index.js";

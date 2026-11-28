@@ -29,6 +29,9 @@ const server = Type.Object({
   handleTtlHours: Type.Optional(Type.Number({ exclusiveMinimum: 0 })),
 }, closed);
 
+export const TiandituStyleSchema = Type.Union([Type.Literal("img"), Type.Literal("vec")]);
+export type TiandituStyle = Static<typeof TiandituStyleSchema>;
+
 export const RspiConfigSchema = Type.Object({
   roles: Type.Object({
     vision: Type.Optional(text), compaction: Type.Optional(text), title: Type.Optional(text),
@@ -45,6 +48,10 @@ export const RspiConfigSchema = Type.Object({
   }, closed),
   limits: Type.Object({ geoIndexMaxPixels: Type.Integer({ minimum: 1 }) }, closed),
   web: Type.Object({ dataRoots: strings }, closed),
+  map: Type.Object({
+    tiandituToken: Type.Optional(text),
+    tiandituStyle: TiandituStyleSchema,
+  }, closed),
   language: text,
 }, closed);
 
@@ -64,6 +71,7 @@ export function defaultConfig(): RspiConfig {
     subagent: { maxTasks: 8, maxConcurrency: 4 },
     limits: { geoIndexMaxPixels: 16_000_000 },
     web: { dataRoots: [] },
+    map: { tiandituStyle: "img" },
     language: "zh-CN",
   };
 }
@@ -78,6 +86,10 @@ function merge(base: unknown, override: unknown): unknown {
     key, Object.hasOwn(base, key) ? merge(base[key], value) : value,
   ]);
   return { ...base, ...Object.fromEntries(entries) };
+}
+
+export function isValidGlobalConfig(data: Record<string, unknown>): boolean {
+  return Value.Check(RspiConfigSchema, merge(defaultConfig(), data));
 }
 
 export interface ConfigOptions {
@@ -96,20 +108,24 @@ export function loadConfig({ workspace, trusted, agentDir = getAgentDir() }: Con
   let config = defaultConfig();
   for (const path of files) {
     try {
-      const data: unknown = JSON.parse(readFileSync(path, "utf8"));
+      const data: unknown = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
       if (!isObject(data)) throw new Error("配置文件必须包含 JSON 对象");
-      const candidate = merge(config, data);
-      if (Value.Check(RspiConfigSchema, candidate)) {
-        if (isObject(data.web) && Object.hasOwn(data.web, "dataRoots")) {
-          const base = path === files[0] ? agentDir : workspace;
-          candidate.web.dataRoots = candidate.web.dataRoots.map(root => resolve(base, root));
-        }
-        config = candidate;
-      } else {
+      let candidate = merge(config, data);
+      if (!Value.Check(RspiConfigSchema, candidate)) {
         for (const error of Value.Errors(RspiConfigSchema, candidate)) {
           errors.push(`${path} ${error.instancePath} · ${error.message}`);
         }
+        // A bad basemap preference must not invalidate the layer's permissions.
+        if (!Object.hasOwn(data, "map")) continue;
+        const { map: _map, ...rest } = data;
+        candidate = merge(config, rest);
+        if (!Value.Check(RspiConfigSchema, candidate)) continue;
       }
+      if (isObject(data.web) && Object.hasOwn(data.web, "dataRoots")) {
+        const base = path === files[0] ? agentDir : workspace;
+        candidate.web.dataRoots = candidate.web.dataRoots.map(root => resolve(base, root));
+      }
+      config = candidate;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       errors.push(`${path} · ${String(error)}`);

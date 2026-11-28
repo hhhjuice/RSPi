@@ -97,7 +97,12 @@ describe("domain stores (plan, asset, map)", () => {
 
   test("mapStore 默认不加载底图并支持图层管理与视角定位", () => {
     const store = useMapStore.getState();
+    store.resetSettings();
     expect(store.basemap).toBe("none");
+    expect(store.onlineStyle).toBe("img");
+    expect(store.tiandituStyle).toBe("img");
+    store.setOnlineStyle("vec");
+    expect(useMapStore.getState().onlineStyle).toBe("vec");
 
     store.upsertLayer({ id: "l1", assetId: "a1", name: "scene.tif", kind: "raster", visible: true, opacity: 1, order: 0 });
     store.upsertLayer({ id: "l2", assetId: "a2", name: "flood.geojson", kind: "vector", visible: true, opacity: 0.8, order: 1 });
@@ -114,5 +119,33 @@ describe("domain stores (plan, asset, map)", () => {
       ["l2", true, 0.5, 0],
       ["l1", false, 1, 1],
     ]);
+
+    // 同步天地图设置、切换样式并在清除 Key 后自动回退为无底图
+    state.applyMapSettings({
+      tiandituToken: "tdt-key-1",
+      tiandituTokenSource: "config",
+      tiandituStyle: "vec",
+    });
+    expect(useMapStore.getState().tiandituToken).toBe("tdt-key-1");
+    expect(useMapStore.getState().tiandituStyle).toBe("vec");
+
+    useMapStore.getState().setBasemap("tianditu");
+    useMapStore.getState().setTiandituStyle("img");
+    expect(useMapStore.getState().tiandituStyle).toBe("img");
+
+    // 切换项目 reset 保留已加载的全局天地图 Key，并恢复默认样式
+    useMapStore.getState().reset();
+    expect(useMapStore.getState().basemap).toBe("none");
+    expect(useMapStore.getState().tiandituToken).toBe("tdt-key-1");
+    expect(useMapStore.getState().tiandituStyle).toBe("vec");
+
+    useMapStore.getState().setBasemap("tianditu");
+    useMapStore.getState().applyMapSettings({
+      tiandituToken: null,
+      tiandituTokenSource: "none",
+      tiandituStyle: "vec",
+    });
+    expect(useMapStore.getState().tiandituToken).toBeNull();
+    expect(useMapStore.getState().basemap).toBe("none");
   });
 });

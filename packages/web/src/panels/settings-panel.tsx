@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import { restApi, type MemoryFile } from "@/protocol/rest";
 import type { SettingsSectionId } from "@/stores/layout-store";
 import { useWorkspaceStore, useWorkspaceVersion } from "@/stores/workspace-store";
+import { MapSettings } from "./map-settings";
 import { McpSettings } from "./mcp-settings";
 import { ModelSettings } from "./model-settings";
 import { errorMessage, useResource } from "./use-resource";
@@ -429,6 +430,7 @@ function MemorySettings({ projectId }: { projectId?: string }) {
 const navItems: ReadonlyArray<{ id: SettingsSectionId; label: string }> = [
   { id: "model", label: "模型" },
   { id: "mcp", label: "MCP" },
+  { id: "map", label: "地图" },
   { id: "permissions", label: "安全与审批" },
   { id: "memory", label: "项目记忆" },
 ];
@@ -480,6 +482,7 @@ export function SettingsPanel({ projectId, section, onSectionChange }: SettingsP
         {activeSection === "mcp" && (
           <McpSettings key={`${projectId ?? "global"}:${trustVersion}`} projectId={projectId ?? undefined} />
         )}
+        {activeSection === "map" && <MapSettings />}
         {activeSection === "permissions" && <PermissionsSettings />}
         {activeSection === "memory" && <MemorySettings projectId={projectId ?? undefined} />}
       </div>

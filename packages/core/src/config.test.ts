@@ -103,3 +103,43 @@ it("reports both layers if neither can be applied", () => {
   expect(errors[0]).toContain(join(agentDir, "rspi.json"));
   expect(errors[1]).toContain(join(workspace, ".pi/rspi.json"));
 });
+
+it("loads map settings with defaults and preserves other global settings when map is invalid", () => {
+  const defaults = loadConfig({ workspace, agentDir });
+  expect(defaults.errors).toEqual([]);
+  expect(defaults.config.map).toEqual({ tiandituStyle: "img" });
+
+  writeFileSync(join(agentDir, "rspi.json"), JSON.stringify({
+    map: { tiandituToken: "demo-key-123", tiandituStyle: "vec" },
+  }));
+  const loaded = loadConfig({ workspace, agentDir });
+  expect(loaded.errors).toEqual([]);
+  expect(loaded.config.map).toEqual({ tiandituToken: "demo-key-123", tiandituStyle: "vec" });
+
+  const rules = [{ tool: "write", action: "deny" }];
+  writeFileSync(join(agentDir, "rspi.json"), JSON.stringify({
+    map: { tiandituToken: "", tiandituStyle: "ter" },
+    permissions: { rules },
+  }));
+  const invalid = loadConfig({ workspace, agentDir });
+  expect(invalid.errors.join(" ")).toContain("/map/");
+  expect(invalid.config.map).toEqual({ tiandituStyle: "img" });
+  expect(invalid.config.permissions.rules).toEqual(rules);
+});
+
+it("keeps inherited map settings and applies other trusted project overrides when project map is invalid", () => {
+  const map = { tiandituToken: "global-key", tiandituStyle: "vec" };
+  const rules = [{ tool: "write", action: "deny" }];
+  writeFileSync(join(agentDir, "rspi.json"), JSON.stringify({ map }));
+  writeFileSync(join(workspace, ".pi/rspi.json"), JSON.stringify({
+    map: { tiandituStyle: "ter" },
+    permissions: { rules },
+    web: { dataRoots: ["imagery"] },
+  }));
+
+  const { config, errors } = loadConfig({ workspace, agentDir, trusted: true });
+  expect(errors.join(" ")).toContain("/map/tiandituStyle");
+  expect(config.map).toEqual(map);
+  expect(config.permissions.rules).toEqual(rules);
+  expect(config.web.dataRoots).toEqual([join(workspace, "imagery")]);
+});

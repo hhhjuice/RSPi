@@ -159,6 +159,20 @@ export interface TreeEntry {
 
 export type MemoryFile = "project.md" | "datasets.md" | "lessons.md";
 
+export type TiandituStyle = "img" | "vec";
+export type TiandituTokenSource = "config" | "env" | "none";
+
+export interface MapSettingsResponse {
+  tiandituToken: string | null;
+  tiandituTokenSource: TiandituTokenSource;
+  tiandituStyle: TiandituStyle;
+}
+
+export interface MapSettingsUpdatePayload {
+  tiandituToken?: string | null;
+  tiandituStyle?: TiandituStyle;
+}
+
 export function fileUrl(projectId: string, path: string, download = false): string {
   if (path.split("/").some(segment => segment === ".." || segment === ".")) return "#";
   return `/api/files/${encodeURIComponent(projectId)}/${path.split("/").map(encodeURIComponent).join("/")}${download ? "?download" : ""}`;
@@ -299,6 +313,12 @@ export function createRestApi(fetchImpl: FetchLike = globalThis.fetch.bind(globa
     },
     setPermissions(permissions: Record<string, unknown>): Promise<Record<string, unknown>> {
       return request("PUT", "/api/settings/permissions", permissions);
+    },
+    getMapSettings(): Promise<MapSettingsResponse> {
+      return request("GET", "/api/settings/map");
+    },
+    setMapSettings(payload: MapSettingsUpdatePayload): Promise<MapSettingsResponse> {
+      return request("PUT", "/api/settings/map", payload);
     },
     setDefaultModel(
       provider: string,

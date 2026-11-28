@@ -1,8 +1,16 @@
 import type { GeoAsset } from "@rspi/protocol";
 import { create } from "zustand";
+import type { MapSettingsResponse, TiandituStyle, TiandituTokenSource } from "@/protocol/rest";
 import { useAssetStore } from "./asset-store";
 
 export type BasemapKind = "none" | "osm" | "tianditu";
+export type OnlineMapStyle = "img" | "vec";
+export type { TiandituStyle, TiandituTokenSource };
+
+function envTiandituToken(): string | null {
+  const raw = import.meta.env.VITE_TIANDITU_TOKEN;
+  return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+}
 
 export interface MapLayerItem {
   id: string;
@@ -22,6 +30,12 @@ export interface MapStoreState {
   focusRevision: number;
   focusLayer(id: string): void;
   basemap: BasemapKind;
+  onlineStyle: OnlineMapStyle;
+  tiandituToken: string | null;
+  tiandituTokenSource: TiandituTokenSource;
+  tiandituStyle: TiandituStyle;
+  defaultTiandituStyle: TiandituStyle;
+  tiandituLoaded: boolean;
   focusBboxWgs84: [number, number, number, number] | null;
   upsertLayer(layer: MapLayerItem): void;
   removeLayer(id: string): void;
@@ -31,8 +45,12 @@ export interface MapStoreState {
   setOpacity(id: string, opacity: number): void;
   reorderLayers(orderedIds: readonly string[]): void;
   setBasemap(basemap: BasemapKind): void;
+  setOnlineStyle(style: OnlineMapStyle): void;
+  setTiandituStyle(style: TiandituStyle): void;
+  applyMapSettings(settings: MapSettingsResponse, options?: { syncDefaultStyle?: boolean }): void;
   focusBbox(bbox: [number, number, number, number] | null): void;
   reset(): void;
+  resetSettings(): void;
 }
 
 function clampOpacity(value: number): number {
@@ -40,9 +58,17 @@ function clampOpacity(value: number): number {
   return Math.max(0, Math.min(1, value));
 }
 
+const initialEnvToken = envTiandituToken();
+
 export const useMapStore = create<MapStoreState>((set) => ({
   layers: [],
   basemap: "none",
+  onlineStyle: "img",
+  tiandituToken: initialEnvToken,
+  tiandituTokenSource: initialEnvToken ? "env" : "none",
+  tiandituStyle: "img",
+  defaultTiandituStyle: "img",
+  tiandituLoaded: false,
   focusBboxWgs84: null,
 
   focusRevision: 0,
@@ -133,17 +159,66 @@ export const useMapStore = create<MapStoreState>((set) => ({
     set({ basemap });
   },
 
+  setOnlineStyle(style) {
+    set({ onlineStyle: style });
+  },
+
+  setTiandituStyle(style) {
+    set({ tiandituStyle: style });
+  },
+
+  applyMapSettings(settings, options) {
+    set((state) => {
+      const serverToken = settings.tiandituToken?.trim() || null;
+      const fallbackToken = envTiandituToken();
+      const effectiveToken = serverToken ?? fallbackToken;
+      const effectiveSource: TiandituTokenSource = serverToken
+        ? settings.tiandituTokenSource === "config"
+          ? "config"
+          : "env"
+        : fallbackToken
+          ? "env"
+          : "none";
+      const nextStyle =
+        options?.syncDefaultStyle || !state.tiandituLoaded
+          ? settings.tiandituStyle
+          : state.tiandituStyle;
+      const nextBasemap = !effectiveToken && state.basemap === "tianditu" ? "none" : state.basemap;
+      return {
+        tiandituToken: effectiveToken,
+        tiandituTokenSource: effectiveSource,
+        defaultTiandituStyle: settings.tiandituStyle,
+        tiandituStyle: nextStyle,
+        tiandituLoaded: true,
+        basemap: nextBasemap,
+      };
+    });
+  },
+
   focusBbox(bbox) {
     set({ focusBboxWgs84: bbox });
   },
 
   reset() {
-    set({
+    set((state) => ({
       layers: [],
       focusedLayerId: undefined,
       focusRevision: 0,
       basemap: "none",
+      onlineStyle: "img",
+      tiandituStyle: state.defaultTiandituStyle,
       focusBboxWgs84: null,
+    }));
+  },
+
+  resetSettings() {
+    const fallback = envTiandituToken();
+    set({
+      tiandituToken: fallback,
+      tiandituTokenSource: fallback ? "env" : "none",
+      tiandituStyle: "img",
+      defaultTiandituStyle: "img",
+      tiandituLoaded: false,
     });
   },
 }));

@@ -25,7 +25,7 @@ export function SettingsModal() {
       <DialogContent className="h-[min(720px,88vh)] max-h-[88vh] max-w-[880px] gap-0 overflow-hidden rounded-[40px] p-0">
         <DialogTitle className="sr-only">偏好设置</DialogTitle>
         <DialogDescription className="sr-only">
-          配置模型与提供商、MCP 连接、安全审批规则与项目记忆
+          配置模型与提供商、MCP 连接、地图底图、安全审批规则与项目记忆
         </DialogDescription>
         <SettingsPanel
           projectId={activeProjectId}

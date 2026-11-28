@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { lstat, realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { loadConfig, RspiConfigSchema } from "@rspi/core";
+import { isValidGlobalConfig, loadConfig, RspiConfigSchema, TiandituStyleSchema, type TiandituStyle } from "@rspi/core";
 import type { WorkspaceChange } from "@rspi/protocol";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -553,6 +553,89 @@ export function settingsRoutes(options: SettingsOptions): Hono {
     });
     options.notify?.({customType:"rspi-settings",data:{section:"permissions"}});
     return c.json(permissions);
+  });
+
+  function readEffectiveMapSettings() {
+    const { config } = loadConfig({ agentDir, workspace: cwd });
+    const savedToken = config.map.tiandituToken?.trim() || undefined;
+    const envToken = process.env.RSPI_TIANDITU_TOKEN?.trim() || undefined;
+    return {
+      tiandituToken: savedToken ?? envToken ?? null,
+      tiandituTokenSource: savedToken ? ("config" as const) : envToken ? ("env" as const) : ("none" as const),
+      tiandituStyle: config.map.tiandituStyle,
+    };
+  }
+
+  app.get("/api/settings/map", (c) => {
+    return c.json(readEffectiveMapSettings());
+  });
+  app.put("/api/settings/map", async (c) => {
+    const body = await jsonObject(c);
+    const allowedKeys = new Set(["tiandituToken", "tiandituStyle"]);
+    const keys = Object.keys(body);
+    if (keys.length === 0 || keys.some((k) => !allowedKeys.has(k))) {
+      throw new HTTPException(400, { message: "无效的地图设置参数" });
+    }
+    const hasToken = Object.hasOwn(body, "tiandituToken");
+    const hasStyle = Object.hasOwn(body, "tiandituStyle");
+
+    let nextToken: string | undefined;
+    if (hasToken) {
+      if (body.tiandituToken === null) {
+        nextToken = undefined;
+      } else if (typeof body.tiandituToken === "string") {
+        const trimmed = body.tiandituToken.trim();
+        if (trimmed.length === 0) {
+          nextToken = undefined;
+        } else if (trimmed.length > 256 || /[\s\u0000-\u001f\u007f]/.test(trimmed)) {
+          throw new HTTPException(400, { message: "天地图 API Key 格式无效" });
+        } else {
+          nextToken = trimmed;
+        }
+      } else {
+        throw new HTTPException(400, { message: "天地图 API Key 格式无效" });
+      }
+    }
+
+    let nextStyle: TiandituStyle | undefined;
+    if (hasStyle) {
+      if (!Value.Check(TiandituStyleSchema, body.tiandituStyle)) {
+        throw new HTTPException(400, { message: "无效的天地图样式" });
+      }
+      nextStyle = body.tiandituStyle;
+    }
+
+    await updateJson<Record<string, unknown>>(join(agentDir, "rspi.json"), {}, (current) => {
+      if (!object(current)) throw new HTTPException(409, { message: "全局配置必须是 JSON 对象" });
+      const existingMap = object(current.map) ? current.map : {};
+      const existingToken =
+        typeof existingMap.tiandituToken === "string" && existingMap.tiandituToken.trim()
+          ? existingMap.tiandituToken.trim()
+          : undefined;
+      const effectiveToken = hasToken ? nextToken : existingToken;
+      const effectiveStyle: TiandituStyle =
+        nextStyle ?? (Value.Check(TiandituStyleSchema, existingMap.tiandituStyle) ? existingMap.tiandituStyle : "img");
+      const nextMap: Record<string, unknown> = {
+        tiandituStyle: effectiveStyle,
+        ...(effectiveToken ? { tiandituToken: effectiveToken } : {}),
+      };
+      if (!Value.Check(RspiConfigSchema.properties.map, nextMap)) {
+        throw new HTTPException(400, { message: "地图配置无效" });
+      }
+      const next = { ...current, map: nextMap };
+      if (!isValidGlobalConfig(next)) {
+        throw new HTTPException(409, { message: "全局配置中还有无效设置，请修正后再保存地图设置" });
+      }
+      return next;
+    }).catch((error: unknown) => {
+      if (error instanceof SyntaxError) {
+        throw new HTTPException(409, { message: "全局配置不是有效的 JSON，请修正后再保存地图设置" });
+      }
+      throw error;
+    });
+
+    options.notify?.({ customType: "rspi-settings", data: { section: "map" } });
+    return c.json(readEffectiveMapSettings());
   });
   return app;
 }

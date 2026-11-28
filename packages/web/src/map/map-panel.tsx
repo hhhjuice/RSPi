@@ -24,15 +24,17 @@ import { Slider } from "@/components/ui/slider";
 import { cn } from "@/lib/utils";
 import { restApi } from "@/protocol/rest";
 import { useAssetStore } from "@/stores/asset-store";
+import { useLayoutStore } from "@/stores/layout-store";
 import {
   openMapAsset,
   openMapFile,
   useMapStore,
   type BasemapKind,
   type MapLayerItem,
+  type TiandituStyle,
 } from "@/stores/map-store";
 import { useUiRequestStore } from "@/stores/ui-request-store";
-import { useWorkspaceStore } from "@/stores/workspace-store";
+import { useWorkspaceStore, useWorkspaceVersion } from "@/stores/workspace-store";
 import { loadLayer, world, type DisplayLayer } from "./sources";
 
 interface Slot {
@@ -47,6 +49,24 @@ const LAYER_KIND_LABEL: Record<MapLayerItem["kind"], string> = {
   view: "视图",
 };
 
+function createTiandituSource(layer: "img_w" | "cia_w" | "vec_w" | "cva_w", token: string) {
+  return new XYZ({
+    url: `https://t{0-7}.tianditu.gov.cn/DataServer?T=${layer}&x={x}&y={y}&l={z}&tk=${encodeURIComponent(token)}`,
+    attributions: "天地图",
+    maxZoom: 18,
+    crossOrigin: "anonymous",
+  });
+}
+
+function createEsriSource(service: "World_Imagery" | "Reference/World_Boundaries_and_Places") {
+  return new XYZ({
+    url: `https://server.arcgisonline.com/ArcGIS/rest/services/${service}/MapServer/tile/{z}/{y}/{x}`,
+    attributions: service === "World_Imagery" ? "Esri, Maxar, Earthstar Geographics" : undefined,
+    maxZoom: 19,
+    crossOrigin: "anonymous",
+  });
+}
+
 function mountMap(
   target: HTMLElement,
   project: string,
@@ -56,14 +76,15 @@ function mountMap(
   const gl = document.createElement("canvas").getContext("webgl2");
   const webgl = !!gl;
   gl?.getExtension("WEBGL_lose_context")?.loseContext();
-  const base = new TileLayer({ zIndex: -1 });
-  const map = new OlMap({ target, layers: [base], view: new View({ center: [0, 0], zoom: 1 }) });
+  const base = new TileLayer({ zIndex: -2 });
+  const baseLabel = new TileLayer({ zIndex: -1 });
+  const map = new OlMap({ target, layers: [base, baseLabel], view: new View({ center: [0, 0], zoom: 1 }) });
   const slots = new Map<string, Slot>();
   let frame = world;
   let focused: Slot | undefined;
   let revision = -1;
   let focusBounds: number[] | null = null;
-  let basemap: string | undefined;
+  let basemapKey: string | undefined;
   const report = (id: string, error: unknown) =>
     notify(id, error instanceof Error ? error.message : String(error));
 
@@ -117,23 +138,27 @@ function mountMap(
       display.layer.setZIndex(item.order + 1);
     }
     base.setVisible(frame === world);
-    if (state.basemap !== basemap) {
-      basemap = state.basemap;
-      const key = import.meta.env.VITE_TIANDITU_TOKEN;
-      base.setSource(
-        basemap === "osm"
-          ? new OSM()
-          : basemap === "tianditu" && key
-            ? new XYZ({
-                url:
-                  "https://t{0-7}.tianditu.gov.cn/DataServer?T=vec_w&x={x}&y={y}&l={z}&tk=" +
-                  encodeURIComponent(key),
-                attributions: "天地图",
-                maxZoom: 18,
-                crossOrigin: "anonymous",
-              })
-            : null,
-      );
+    baseLabel.setVisible(frame === world);
+    const nextBasemapKey = `${state.basemap}:${state.onlineStyle}:${state.tiandituStyle}:${state.tiandituToken ?? ""}`;
+    if (nextBasemapKey !== basemapKey) {
+      basemapKey = nextBasemapKey;
+      if (state.basemap === "osm") {
+        if (state.onlineStyle === "img") {
+          base.setSource(createEsriSource("World_Imagery"));
+          baseLabel.setSource(createEsriSource("Reference/World_Boundaries_and_Places"));
+        } else {
+          base.setSource(new OSM());
+          baseLabel.setSource(null);
+        }
+      } else if (state.basemap === "tianditu" && state.tiandituToken) {
+        const baseLayer = state.tiandituStyle === "vec" ? "vec_w" : "img_w";
+        const labelLayer = state.tiandituStyle === "vec" ? "cva_w" : "cia_w";
+        base.setSource(createTiandituSource(baseLayer, state.tiandituToken));
+        baseLabel.setSource(createTiandituSource(labelLayer, state.tiandituToken));
+      } else {
+        base.setSource(null);
+        baseLabel.setSource(null);
+      }
     }
     if (frame === world && state.focusBboxWgs84 && state.focusBboxWgs84 !== focusBounds) {
       focusBounds = state.focusBboxWgs84;
@@ -235,11 +260,25 @@ export function MapPanel({ projectId }: { projectId: string }) {
   const uploadInput = useRef<HTMLInputElement>(null);
   const state = useMapStore();
   const assets = useAssetStore((s) => s.assets);
+  const mapSettingsVersion = useWorkspaceVersion("settings/map");
   const [frame, setFrame] = useState(world);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [layersOpen, setLayersOpen] = useState(true);
   const [addOpen, setAddOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void restApi
+      .getMapSettings()
+      .then((settings) => {
+        if (active) useMapStore.getState().applyMapSettings(settings);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [mapSettingsVersion]);
 
   const mappableAssets = assets.filter(
     (a) => a.localPath && ["raster", "vector", "image"].includes(a.kind),
@@ -309,11 +348,20 @@ export function MapPanel({ projectId }: { projectId: string }) {
     }
   };
 
-  const basemapOptions: ReadonlyArray<{ id: BasemapKind; label: string; disabled?: boolean }> = [
+  const basemapOptions: ReadonlyArray<{ id: BasemapKind; label: string }> = [
     { id: "none", label: "无底图" },
-    { id: "osm", label: "街道" },
-    { id: "tianditu", label: "天地图", disabled: !import.meta.env.VITE_TIANDITU_TOKEN },
+    { id: "osm", label: "在线地图" },
+    { id: "tianditu", label: "天地图" },
   ];
+
+  const mapStyleOptions: ReadonlyArray<{ id: TiandituStyle; label: string }> = [
+    { id: "img", label: "影像" },
+    { id: "vec", label: "矢量" },
+  ];
+
+  const showStyleToggle =
+    state.basemap === "osm" || (state.basemap === "tianditu" && Boolean(state.tiandituToken));
+  const activeMapStyle = state.basemap === "osm" ? state.onlineStyle : state.tiandituStyle;
 
   return (
     <section
@@ -337,8 +385,15 @@ export function MapPanel({ projectId }: { projectId: string }) {
             <button
               key={opt.id}
               type="button"
-              disabled={frame !== world || opt.disabled}
-              onClick={() => state.setBasemap(opt.id)}
+              disabled={frame !== world}
+              title={opt.id === "tianditu" && !state.tiandituToken ? "点击配置天地图 API Key" : undefined}
+              onClick={() => {
+                if (opt.id === "tianditu" && !state.tiandituToken) {
+                  useLayoutStore.getState().openSettings("map");
+                  return;
+                }
+                state.setBasemap(opt.id);
+              }}
               className={cn(
                 "h-8 rounded-lg px-3 text-sm font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40",
                 state.basemap === opt.id
@@ -350,6 +405,36 @@ export function MapPanel({ projectId }: { projectId: string }) {
             </button>
           ))}
         </div>
+
+        {showStyleToggle && (
+          <div
+            role="group"
+            aria-label={state.basemap === "osm" ? "在线地图样式" : "天地图样式"}
+            className="pointer-events-auto inline-flex items-center gap-1 rounded-xl bg-surface p-1 shadow-overlay"
+          >
+            {mapStyleOptions.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={frame !== world}
+                aria-pressed={activeMapStyle === opt.id}
+                onClick={() =>
+                  state.basemap === "osm"
+                    ? state.setOnlineStyle(opt.id)
+                    : state.setTiandituStyle(opt.id)
+                }
+                className={cn(
+                  "h-8 rounded-lg px-3 text-sm font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40",
+                  activeMapStyle === opt.id
+                    ? "bg-fill text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="pointer-events-auto ml-auto flex items-center gap-2">
           <Button

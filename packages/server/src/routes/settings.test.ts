@@ -576,3 +576,133 @@ it("supports creating, reading config, updating and deleting MCP servers across 
   });
   expect(denied.status).toBe(403);
 });
+
+it("reads, updates, clears and validates global map settings with env fallback", async () => {
+  const previousEnv = process.env.RSPI_TIANDITU_TOKEN;
+  delete process.env.RSPI_TIANDITU_TOKEN;
+  const changes: unknown[] = [];
+  const notifiedApp = settingsRoutes({
+    agentDir,
+    cwd,
+    cliPath,
+    notify: (change) => changes.push(change),
+  });
+  const putMap = (value: unknown) =>
+    notifiedApp.request("/api/settings/map", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(value),
+    });
+
+  try {
+    // 默认状态
+    expect(await (await notifiedApp.request("/api/settings/map")).json()).toEqual({
+      tiandituToken: null,
+      tiandituTokenSource: "none",
+      tiandituStyle: "img",
+    });
+
+    // 环境变量兜底
+    process.env.RSPI_TIANDITU_TOKEN = "env-tdt-token";
+    expect(await (await notifiedApp.request("/api/settings/map")).json()).toEqual({
+      tiandituToken: "env-tdt-token",
+      tiandituTokenSource: "env",
+      tiandituStyle: "img",
+    });
+
+    // 保存自定义 Key 与默认样式，保留已有全局配置字段
+    const rspiPath = join(agentDir, "rspi.json");
+    await writeFile(rspiPath, JSON.stringify({ language: "zh-CN" }));
+    const saved = await putMap({ tiandituToken: "  my-tdt-key-123  ", tiandituStyle: "vec" });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toEqual({
+      tiandituToken: "my-tdt-key-123",
+      tiandituTokenSource: "config",
+      tiandituStyle: "vec",
+    });
+    expect(JSON.parse(await readFile(rspiPath, "utf8"))).toEqual({
+      language: "zh-CN",
+      map: { tiandituStyle: "vec", tiandituToken: "my-tdt-key-123" },
+    });
+
+    // 局部更新样式时保留已保存 Key
+    const styleOnly = await putMap({ tiandituStyle: "img" });
+    expect(styleOnly.status).toBe(200);
+    expect(await styleOnly.json()).toEqual({
+      tiandituToken: "my-tdt-key-123",
+      tiandituTokenSource: "config",
+      tiandituStyle: "img",
+    });
+
+    // 清除已保存 Key 后回落到环境变量
+    const cleared = await putMap({ tiandituToken: null });
+    expect(cleared.status).toBe(200);
+    expect(await cleared.json()).toEqual({
+      tiandituToken: "env-tdt-token",
+      tiandituTokenSource: "env",
+      tiandituStyle: "img",
+    });
+    expect(JSON.parse(await readFile(rspiPath, "utf8"))).toEqual({
+      language: "zh-CN",
+      map: { tiandituStyle: "img" },
+    });
+
+    // 无环境变量时回落为 none
+    delete process.env.RSPI_TIANDITU_TOKEN;
+    expect(await (await notifiedApp.request("/api/settings/map")).json()).toEqual({
+      tiandituToken: null,
+      tiandituTokenSource: "none",
+      tiandituStyle: "img",
+    });
+
+    // 非法输入返回 400
+    expect((await putMap({})).status).toBe(400);
+    expect((await putMap({ extra: true })).status).toBe(400);
+    expect((await putMap({ tiandituToken: "has space" })).status).toBe(400);
+    expect((await putMap({ tiandituToken: 123 })).status).toBe(400);
+    expect((await putMap({ tiandituStyle: "ter" })).status).toBe(400);
+
+    // 校验广播事件
+    expect(changes).toEqual([
+      { customType: "rspi-settings", data: { section: "map" } },
+      { customType: "rspi-settings", data: { section: "map" } },
+      { customType: "rspi-settings", data: { section: "map" } },
+    ]);
+  } finally {
+    if (previousEnv === undefined) delete process.env.RSPI_TIANDITU_TOKEN;
+    else process.env.RSPI_TIANDITU_TOKEN = previousEnv;
+  }
+});
+
+it("applies map settings saved in a global config with a UTF-8 BOM", async () => {
+  const path = join(agentDir, "rspi.json");
+  await writeFile(path, '\uFEFF{"language":"en","map":{"tiandituToken":"old-key"}}');
+  const token = { tiandituToken: "new-key", tiandituTokenSource: "config" };
+
+  const before = await app.request("/api/settings/map");
+  expect(await before.json()).toEqual({ ...token, tiandituToken: "old-key", tiandituStyle: "img" });
+
+  const updated = await put("map", { tiandituToken: "new-key", tiandituStyle: "vec" });
+  expect(updated.status).toBe(200);
+  expect(await updated.json()).toEqual({ ...token, tiandituStyle: "vec" });
+  expect(await (await app.request("/api/settings/map")).json()).toEqual({
+    ...token,
+    tiandituStyle: "vec",
+  });
+  const written = await readFile(path, "utf8");
+  expect(written.startsWith("\uFEFF")).toBe(true);
+  expect(JSON.parse(written.slice(1))).toEqual({
+    language: "en",
+    map: { tiandituToken: "new-key", tiandituStyle: "vec" },
+  });
+});
+
+it.each(['{"language":false}', "{"])("rejects a map save that cannot take effect with global config %s", async (original) => {
+  const path = join(agentDir, "rspi.json");
+  await writeFile(path, original);
+
+  const response = await put("map", { tiandituToken: "new-key", tiandituStyle: "vec" });
+  expect(response.status).toBe(409);
+  expect(await response.text()).toContain("全局配置");
+  expect(await readFile(path, "utf8")).toBe(original);
+});

@@ -633,3 +633,61 @@ test("无活动会话时授予信任会刷新已打开的 MCP 面板", async () 
   expect(await screen.findByText("project-worker")).toBeVisible();
   expect(useSessionStore.getState().mcpSummary).toEqual({ online: 1, total: 1, errorCount: 0 });
 });
+
+test("地图设置支持配置、显隐切换、保存默认样式与清除天地图 API Key，且不泄露技术路径", async () => {
+  const user = userEvent.setup();
+  useMapStore.getState().resetSettings();
+  let current = {
+    tiandituToken: null as string | null,
+    tiandituTokenSource: "none" as "config" | "env" | "none",
+    tiandituStyle: "img" as "img" | "vec",
+  };
+  vi.spyOn(restApi, "getModelSettings").mockResolvedValue({ models: [], defaultModel: null });
+  vi.spyOn(restApi, "getMapSettings").mockImplementation(async () => ({ ...current }));
+  const setMap = vi.spyOn(restApi, "setMapSettings").mockImplementation(async (payload) => {
+    if ("tiandituToken" in payload) {
+      current = {
+        ...current,
+        tiandituToken: payload.tiandituToken ?? null,
+        tiandituTokenSource: payload.tiandituToken ? "config" : "none",
+      };
+    }
+    if (payload.tiandituStyle) {
+      current = { ...current, tiandituStyle: payload.tiandituStyle };
+    }
+    return { ...current };
+  });
+
+  render(<SettingsPanel projectId="p1" />);
+  await user.click(screen.getByRole("button", { name: "地图" }));
+
+  expect(await screen.findByText("未配置")).toBeVisible();
+  const applyLink = screen.getByRole("link", { name: /申请 API Key/ });
+  expect(applyLink).toHaveAttribute("href", "http://lbs.tianditu.gov.cn");
+  expect(screen.queryByText(/rspi\.json|\/api\/settings\/map|RSPI_TIANDITU_TOKEN/)).not.toBeInTheDocument();
+
+  const keyInput = screen.getByLabelText("天地图 API Key");
+  expect(keyInput).toHaveAttribute("type", "password");
+  await user.type(keyInput, "tdt-secret-001");
+  await user.click(screen.getByRole("button", { name: "显示 API Key" }));
+  expect(keyInput).toHaveAttribute("type", "text");
+
+  await user.click(screen.getByRole("radio", { name: /矢量/ }));
+  await user.click(screen.getByRole("button", { name: "保存" }));
+
+  expect(setMap).toHaveBeenCalledWith({ tiandituToken: "tdt-secret-001", tiandituStyle: "vec" });
+  expect(await screen.findByText("已配置")).toBeVisible();
+  expect(useMapStore.getState().tiandituToken).toBe("tdt-secret-001");
+  expect(useMapStore.getState().tiandituStyle).toBe("vec");
+
+  await user.click(screen.getByRole("button", { name: "清除" }));
+  expect(setMap).toHaveBeenLastCalledWith({ tiandituToken: null });
+  expect(await screen.findByText("未配置")).toBeVisible();
+  expect(useMapStore.getState().tiandituToken).toBeNull();
+
+  dispatchServerMessage("s1", {
+    type: "project_change",
+    change: { customType: "rspi-settings", data: { section: "map" } },
+  });
+  expect(useWorkspaceStore.getState().versions["settings/map"]).toBeGreaterThan(0);
+});
