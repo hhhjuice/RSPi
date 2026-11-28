@@ -24,30 +24,30 @@
 
 ## 2. 决策速览
 
-| 维度 | 决策 |
-|---|---|
-| 运行位置 | 本地 Mac 运行 Agent，远程连接 H100 上的算法 MCP 服务（Streamable HTTP） |
-| 交互形态 | **Web 界面**：`rspi web` 启动本地服务并自动打开浏览器（默认只监听 127.0.0.1，可配置为局域网访问 + token）；保留 `rspi` 命令行（rpc/json/print 模式作为底层，Pi 自带的 TUI 只留作调试） |
-| 前端 | React + Vite + TS + shadcn/ui（Tailwind）+ Zustand；地图用 OpenLayers（原生 GeoTIFF/COG WebGL 渲染、proj4 投影；底图可配置，默认不加载） |
-| Web 后端 | Hono + @hono/node-server；每个会话由 `RpcClient` 启动一个 `rspi --mode rpc` 子进程；前后端之间每会话一条 WebSocket，其余走 REST |
-| 断线策略 | 关闭标签页任务照常运行，待审批请求一直保留；重连后用游标恢复界面；只有空闲超时的会话才回收子进程 |
-| 用户范围 | 单用户 / 小团队，不做账号体系 |
-| LLM | 以 OpenAI 兼容接口为主（H100 上 vLLM 部署的 Qwen3 系列），可切换商用 API；按角色配置模型 |
-| 视觉 | 模型声明 `input: ["text","image"]` 时，视图以图像块送入模型；纯文本模型自动降级 |
-| MCP | Pi 原生 MCP，`exposure: "deferred"`，通过内置 `tool_search` 先搜后用；资源用原生 `read_mcp_resource`；v1 **不支持** MCP prompts |
+| 维度       | 决策                                                                                                                                                                                                                                       |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 运行位置   | 本地 Mac 运行 Agent，远程连接 H100 上的算法 MCP 服务（Streamable HTTP）                                                                                                                                                                    |
+| 交互形态   | **Web 界面**：`rspi web` 启动本地服务并自动打开浏览器（默认只监听 127.0.0.1，可配置为局域网访问 + token）；保留 `rspi` 命令行（rpc/json/print 模式作为底层，Pi 自带的 TUI 只留作调试）                                           |
+| 前端       | React + Vite + TS + Tailwind + Zustand（遵循 [DESIGN.md](../DESIGN.md)，Geist 字体 + Reicon 图标）；地图用 OpenLayers（原生 GeoTIFF/COG WebGL 渲染、proj4 投影；默认无底图，支持在线地图 Esri 影像/OSM 与天地图影像/矢量切换）              |
+| Web 后端   | Hono + @hono/node-server；每个会话由 `RpcClient` 启动一个 `rspi --mode rpc` 子进程；前后端之间每会话一条 WebSocket，其余走 REST                                                                                                        |
+| 断线策略   | 关闭标签页任务照常运行，待审批请求一直保留；重连后用游标恢复界面；只有空闲超时的会话才回收子进程                                                                                                                                           |
+| 用户范围   | 单用户 / 小团队，不做账号体系                                                                                                                                                                                                              |
+| LLM        | 以 OpenAI 兼容接口为主（H100 上 vLLM 部署的 Qwen3 系列），可切换商用 API；按角色配置模型                                                                                                                                                   |
+| 视觉       | 模型声明 `input: ["text","image"]` 时，视图以图像块送入模型；纯文本模型自动降级                                                                                                                                                          |
+| MCP        | Pi 原生 MCP，`exposure: "deferred"`，通过内置 `tool_search` 先搜后用；资源用原生 `read_mcp_resource`；v1 **不支持** MCP prompts                                                                                                |
 | 资产与传输 | **地理资产账本** + 可插拔 `TransferAdapter`；**句柄优先**：本地文件先登记、再暂存（`asset_stage` 或计划获批时自动预暂存）拿到远程句柄，句柄注入上下文；schema 允许时，`tool_call` 钩子仍会自动改写本地路径；产物自动下载 |
-| 本地工具 | 纯 TS 只读勘查、轻量统计、坐标转换、带 CRS 守卫的矢量工具、视图渲染；预留重型计算后端接口 `ComputeBackend`（v1 不实现） |
-| 视觉核验 | `geo_view`：整景概览 / 按窗口或 bbox 放大 / 叠加 GeoJSON 或掩膜；四种拉伸方式；图像上下文预算（只保留最近 N 张原图） |
-| 记忆 | 短期用 Pi 会话树；长期用 Markdown 记忆 + memory 工具；会话历史用 SQLite FTS5 全文检索 |
-| 上下文 | Pi 默认自动压缩 + 关键状态放在 system prompt sections 中 + 图像预算 |
-| 规划 | 先勘查后规划；任务、计划、`outputs/<task-id>/` 一一对应；复杂任务需用户确认；执行中允许修订计划 |
-| 子智能体 | 子进程模式（`rspi --mode json -p`）；在 `agents/*.md` 定义角色；计划步骤可指定执行者，无依赖的步骤并行派遣；最多 4 个并发，深度 1；父会话负责预暂存 |
-| 审批 | 先按配置规则判定，没有命中再参考 MCP 注解；bash 默认需确认，白名单会拦截 Shell 元字符；上传超过 500MB 需确认；`/yolo` 全部放行；子进程中的 ask 一律按 deny 处理 |
-| 提示词 | 保留 Pi 默认系统提示词，末尾追加遥感说明（`APPEND_SYSTEM.md` + 动态 sections）；项目上下文用 `AGENTS.md` |
-| Skills | 不内置任何 skill，使用 Pi 原生加载机制（将来用于承载行业 SOP） |
-| 目录 | 全局 `~/.rspi/`；项目 `.pi/`；产物放在工作区根目录 `outputs/<task-id>/` |
-| 可观测 | Pi 会话 JSONL；子智能体用量计入父会话；plan/manifest 中记录轻量指标字段 |
-| 工程 | TypeScript + Node 24 LTS + pnpm monorepo + vitest + tsup |
+| 本地工具   | 纯 TS 只读勘查、轻量统计、坐标转换、带 CRS 守卫的矢量工具、视图渲染；预留重型计算后端接口 `ComputeBackend`（v1 不实现）                                                                                                                  |
+| 视觉核验   | `geo_view`：整景概览 / 按窗口或 bbox 放大 / 叠加 GeoJSON 或掩膜；四种拉伸方式；图像上下文预算（只保留最近 N 张原图）                                                                                                                     |
+| 记忆       | 短期用 Pi 会话树；长期用 Markdown 记忆 + memory 工具；会话历史用 SQLite FTS5 全文检索                                                                                                                                                      |
+| 上下文     | Pi 默认自动压缩 + 关键状态放在 system prompt sections 中 + 图像预算                                                                                                                                                                        |
+| 规划       | 先勘查后规划；任务、计划、`outputs/<task-id>/` 一一对应；复杂任务需用户确认；执行中允许修订计划                                                                                                                                          |
+| 子智能体   | 子进程模式（`rspi --mode json -p`）；在 `agents/*.md` 定义角色；计划步骤可指定执行者，无依赖的步骤并行派遣；最多 4 个并发，深度 1；父会话负责预暂存                                                                                    |
+| 审批       | 先按配置规则判定，没有命中再参考 MCP 注解；bash 默认需确认，白名单会拦截 Shell 元字符；上传超过 500MB 需确认；`/yolo` 全部放行；子进程中的 ask 一律按 deny 处理                                                                          |
+| 提示词     | 保留 Pi 默认系统提示词，末尾追加遥感说明（`APPEND_SYSTEM.md` + 动态 sections）；项目上下文用 `AGENTS.md`                                                                                                                               |
+| Skills     | 不内置任何 skill，使用 Pi 原生加载机制（将来用于承载行业 SOP）                                                                                                                                                                             |
+| 目录       | 全局 `~/.rspi/`；项目 `.pi/`；产物放在工作区根目录 `outputs/<task-id>/`                                                                                                                                                              |
+| 可观测     | Pi 会话 JSONL；子智能体用量计入父会话；plan/manifest 中记录轻量指标字段                                                                                                                                                                    |
+| 工程       | TypeScript + Node 24 LTS + pnpm monorepo + vitest + tsup                                                                                                                                                                                   |
 
 ---
 
@@ -98,7 +98,7 @@ flowchart TB
 
   subgraph STORE["本地状态"]
     DB[("index.db（WAL）<br/>资产账本 / 暂存 / FTS / 任务")]
-    OUT[["outputs/&lt;task-id&gt;/"]]
+    OUT[["outputs/<task-id>/"]]
   end
 
   WEB <-- "REST / WebSocket" --> API & WS
@@ -119,15 +119,15 @@ flowchart TB
 
 **分层职责**
 
-| 层 | 职责 | v1 |
-|---|---|---|
-| Web 前端 | 人机交互、地图可视化 | 自研（React + OpenLayers） |
-| Web 后端 | 会话进程管理、协议桥接、文件/视图服务、设置读写 | 自研（Hono） |
-| Agent 进程入口 | rpc（Web 会话）、json/print（子智能体、脚本） | Pi 原生 `main()` |
-| Pi 运行时 | Agent 循环、会话、压缩、模型、MCP、Skills | 原生 |
-| RSPi 扩展层 | 资产治理、视觉核验、规划、子智能体、记忆、审批、交付 | 9 个 inline extension |
-| 重型计算层 | 推理、重投影、重采样、格式转换、大图波段运算 | 远程 MCP；本地 GDAL 只预留接口 |
-| 本地状态 | 账本、缓存、索引、产物 | SQLite（WAL）+ 文件系统 |
+| 层             | 职责                                                 | v1                             |
+| -------------- | ---------------------------------------------------- | ------------------------------ |
+| Web 前端       | 人机交互、地图可视化                                 | 自研（React + OpenLayers）     |
+| Web 后端       | 会话进程管理、协议桥接、文件/视图服务、设置读写      | 自研（Hono）                   |
+| Agent 进程入口 | rpc（Web 会话）、json/print（子智能体、脚本）        | Pi 原生 `main()`             |
+| Pi 运行时      | Agent 循环、会话、压缩、模型、MCP、Skills            | 原生                           |
+| RSPi 扩展层    | 资产治理、视觉核验、规划、子智能体、记忆、审批、交付 | 9 个 inline extension          |
+| 重型计算层     | 推理、重投影、重采样、格式转换、大图波段运算         | 远程 MCP；本地 GDAL 只预留接口 |
+| 本地状态       | 账本、缓存、索引、产物                               | SQLite（WAL）+ 文件系统        |
 
 ---
 
@@ -150,20 +150,21 @@ rspi/
 │   │   └── src/
 │   │       ├── app.ts           # 路由组装、CRS 接口、静态资源（web 构建产物）与优雅关闭
 │   │       ├── security.ts      # token/cookie 鉴权、本地 Host/同源校验与路径安全拦截
-│   │       ├── sessions/        # 会话管理器：RpcClient 进程池、事件缓冲、游标恢复、对话生命周期与 TTL 回收
-│   │       ├── ws/              # 每会话 WebSocket 网关：事件/历史下行、命令和 UI 响应上行
-│   │       ├── routes/          # projects / sessions / catalog / ledger（assets/tasks/views）/ settings
-│   │       ├── files/           # Range 文件服务、路径白名单、上传落盘与项目记忆文件
+│   │       ├── sessions/        # 会话管理器：RpcClient 进程池、事件缓冲、游标恢复、首句自动命名（auto-title）、对话生命周期与 TTL 回收
+│   │       ├── ws/              # 每会话 WebSocket 网关：事件/历史/工作区变更下行、命令和 UI 响应上行
+│   │       ├── routes/          # projects / sessions / catalog（含 session-meta.json 归档）/ ledger / settings（model-providers、pi-mcp、map、permissions）
+│   │       ├── files/           # Range 文件服务、路径白名单、上传落盘（支持自动重命名）、inputs/ 删除与项目记忆文件
 │   │       └── views/           # node:worker_threads 栅格视图渲染与缓存
-│   ├── web/                     # 前端（React + Vite + shadcn/ui + Zustand + OpenLayers）
+│   ├── web/                     # 前端（React + Vite + Tailwind + Zustand + OpenLayers + Geist + Reicon）
 │   │   └── src/
-│   │       ├── app/             # 布局、路由
-│   │       ├── stores/          # session / chat / plan / assets / map / ui-requests
-│   │       ├── protocol/        # WS 客户端、事件类型（共享 server 的类型定义）
-│   │       ├── chat/            # 消息流、工具卡片渲染器注册表、输入框
-│   │       ├── map/             # OpenLayers 图层管理、COG/静态图/矢量图层、投影注册
-│   │       ├── panels/          # plan / assets / files / report / settings
-│   │       └── dialogs/         # 审批、计划确认、输入
+│   │       ├── app/             # 可拖拽/折叠三栏布局、会话侧栏、对话主区、工作区面板、偏好设置弹窗与 Toast
+│   │       ├── stores/          # session / chat / plan / assets / map / ui-requests / layout / workspace
+│   │       ├── protocol/        # REST 客户端、自动重连 WS 客户端、事件路由
+│   │       ├── chat/            # 消息流、工具卡片注册表、输入框（+ 菜单、/ 斜杠命令面板、模型/思考强度与权限切换器）
+│   │       ├── components/      # Reicon 图标包装、Markdown 渲染、基础 UI 控件（含带安全三角区的多级级联菜单 menu-sub）
+│   │       ├── map/             # OpenLayers 全画幅图层管理、COG/静态图/矢量图层、在线/天地图底图与投影注册
+│   │       ├── panels/          # plan / assets / files / report / settings（model / mcp / map / permissions / memory）
+│   │       └── dialogs/         # 非阻塞内联审批卡片、计划确认卡片与回退弹窗
 │   ├── protocol/                # 前后端共享的 TS 类型：WS 消息、REST DTO、rspi-* 条目结构
 │   ├── core/                    # 不依赖 Pi UI 的共享基础设施
 │   │   └── src/
@@ -195,6 +196,7 @@ rspi/
 │   ├── APPEND_SYSTEM.md
 │   ├── agents/                  # data-inspector / rs-analyst / reporter
 │   └── settings.json / models.json / mcp.json / rspi.json
+├── DESIGN.md                    # 前端界面设计规范（Quiet Instrument）
 └── docs/
 ```
 
@@ -209,6 +211,7 @@ rspi/
 ├── auth.json / mcp-auth.json    # 凭据（由 Pi 管理）
 ├── APPEND_SYSTEM.md / AGENTS.md
 ├── rspi.json                    # RSPi 专有配置
+├── projects.json / session-meta.json  # Web 登记项目与非侵入式会话归档状态
 ├── agents/*.md  skills/  prompts/
 └── memory/{user,lessons}.md
 
@@ -263,13 +266,13 @@ else {
 
 `~/.rspi/models.json` 使用原生格式（`api: "openai-completions"`，视觉模型声明 `input: ["text","image"]`）。
 
-| 角色 | 生效方式 |
-|---|---|
-| 主智能体（规划/执行） | Pi `defaultModel` / `/model` |
-| 视觉核验 | `rspi.json → roles.vision`：主模型不支持图像时，`geo_view` 可调用该模型生成文字描述返回（v1 可选） |
-| 子智能体角色 | 由 `agents/*.md` 的 `model:` 指定，未指定则继承父会话；以 `--model` 传给子进程 |
-| 压缩摘要 | `roles.compaction`：在 `session_before_compact` 中改用该模型（参照官方 custom-compaction 示例）；未配置则走 Pi 默认 |
-| 会话标题 | `roles.title` → 调用 `pi.setSessionName()` |
+| 角色                  | 生效方式                                                                                                                                                                                               |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 主智能体（规划/执行） | Pi `defaultModel` / `/model`                                                                                                                                                                       |
+| 视觉核验              | `rspi.json → roles.vision`：主模型不支持图像时，`geo_view` 可调用该模型生成文字描述返回（v1 可选）                                                                                                |
+| 子智能体角色          | 由 `agents/*.md` 的 `model:` 指定，未指定则继承父会话；以 `--model` 传给子进程                                                                                                                   |
+| 压缩摘要              | `roles.compaction`：在 `session_before_compact` 中改用该模型（参照官方 custom-compaction 示例）；未配置则走 Pi 默认                                                                                |
+| 会话标题              | Web 后端 `sessions/auto-title.ts` 在未命名会话的首条真实用户消息后，使用当前活动模型（回退全局默认模型）异步生成简短标题并写入 `session_info`；`rspi.json → roles.title` 预留为专用小模型配置位 |
 
 ### M2 · 远程算法 MCP 接入（Pi 原生）
 
@@ -331,22 +334,22 @@ interface RemoteRef { server: string; handle: string; status: "staging" | "ready
 
 #### 3.2 资产的登记时机
 
-| 时机 | 来源 |
-|---|---|
-| 勘查 | 对本地文件调用 `geo_inspect`，自动登记并补全 spatial/spectral 字段 |
-| 暂存 | 调用 `asset_stage` 时，对尚未登记的路径先登记 |
-| 下载 | `tool_result` 钩子下载远程产物后登记，记录 `producedBy` |
+| 时机     | 来源                                                                  |
+| -------- | --------------------------------------------------------------------- |
+| 勘查     | 对本地文件调用 `geo_inspect`，自动登记并补全 spatial/spectral 字段  |
+| 暂存     | 调用 `asset_stage` 时，对尚未登记的路径先登记                       |
+| 下载     | `tool_result` 钩子下载远程产物后登记，记录 `producedBy`           |
 | 本地生成 | geo 工具的输出（窗口指数、视图 PNG 等）登记为 `display_only` 等角色 |
-| 手工 | `asset_annotate` 补充 `dataRole`、`bandSemantics`、`notes` |
+| 手工     | `asset_annotate` 补充 `dataRole`、`bandSemantics`、`notes`    |
 
 #### 3.3 资产工具
 
-| 工具 | 说明 |
-|---|---|
-| `asset_list` | 按任务、类型或关键词列出资产（精简格式） |
-| `asset_info` | 查看完整记录 |
-| `asset_stage` | `{ assets: (assetId \| path)[], server, force? }` → 返回每个资产的远程句柄 |
-| `asset_annotate` | 补充语义字段 |
+| 工具               | 说明                                                                         |
+| ------------------ | ---------------------------------------------------------------------------- |
+| `asset_list`     | 按任务、类型或关键词列出资产（精简格式）                                     |
+| `asset_info`     | 查看完整记录                                                                 |
+| `asset_stage`    | `{ assets: (assetId \| path)[], server, force? }` → 返回每个资产的远程句柄 |
+| `asset_annotate` | 补充语义字段                                                                 |
 
 **上下文注入**：`before_agent_start` 写入 `sections["rspi_assets"]`，只包含当前任务的资产和输入资产，一行一个，最多约 40 行，其余资产通过 `asset_list` 查询：
 
@@ -409,11 +412,11 @@ interface XferCtx { signal: AbortSignal; onProgress(bytes: number, total: number
 
 #### 3.6 伴随文件与复合哈希
 
-| 类别 | 随主文件一起上传 |
-|---|---|
-| 栅格 | `.aux.xml`、World File `.tfw/.tifw/.jgw/.pgw/.wld`、RPC `.rpc/.rpb/_rpc.txt`、外部掩膜 `.msk`、ENVI `.hdr`（同时支持无扩展名 ENVI 主文件自动发现 `.hdr`/`.aux.xml`/`.msk` 并归类为 `raster`） |
-| 矢量 | Shapefile `.shx/.dbf/.prj/.cpg/.qix` |
-| 不上传 | `.ovr` 金字塔（服务端可以自己重建） |
+| 类别   | 随主文件一起上传                                                                                                                                                                                                |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 栅格   | `.aux.xml`、World File `.tfw/.tifw/.jgw/.pgw/.wld`、RPC `.rpc/.rpb/_rpc.txt`、外部掩膜 `.msk`、ENVI `.hdr`（同时支持无扩展名 ENVI 主文件自动发现 `.hdr`/`.aux.xml`/`.msk` 并归类为 `raster`） |
+| 矢量   | Shapefile `.shx/.dbf/.prj/.cpg/.qix`                                                                                                                                                                          |
+| 不上传 | `.ovr` 金字塔（服务端可以自己重建）                                                                                                                                                                           |
 
 - `compositeHash` = sha256（主文件哈希 + 按名称排序的伴随文件哈希）。任何一个伴随文件变化，缓存都会失效。
 - 单个文件的哈希通过 `hash_cache(realpath, size, mtime) → sha256` 缓存。文件没变就不重新计算，GB 级影像只需计算一次。
@@ -432,24 +435,24 @@ interface XferCtx { signal: AbortSignal; onProgress(bytes: number, total: number
 
 **定位**：纯 TS、零原生依赖，**只负责轻量计算**。依赖 `geotiff`、`proj4`（附 EPSG 定义）、`@turf/turf`、`pngjs`。
 
-| 工具 | 功能 | 边界 |
-|---|---|---|
-| `geo_inspect` | 尺寸、波段、dtype、CRS/坐标框架、地理变换、bbox（原生坐标 + WGS84）、nodata、有效像元比例、概览层级；**自动登记资产** | 只读；只支持 GeoTIFF/COG |
-| `geo_band_stats` | 逐波段统计、分位数、直方图，考虑 nodata；支持窗口/AOI | 大图优先在概览层上采样 |
-| `geo_index` | NDVI/NDWI/MNDWI/NDBI/EVI/SAVI，统计结果 + 阈值面积 | **只处理窗口或下采样后不超过约 16MP 的数据**；超出时提示改用远程 MCP 或 ComputeBackend。输出小尺寸 GeoTIFF，标记为中间结果 |
-| `geo_coords` | 坐标系转换；像素 ↔ 地图坐标；**视图像素 ↔ 原图像素 ↔ 地图坐标**（通过 `viewId`） | — |
-| `geo_vector_measure` | 面积、长度、质心、外包框 | 必须声明坐标框架（见下） |
-| `geo_vector_relate` | 相交、包含、在内、距离、缓冲区 | 不同文件各自声明坐标框架。第二输入可从账本读取或用 `otherFrame` 与 `otherCrs` 指定 |
-| `geo_vector_io` | GeoJSON 读取、过滤、属性汇总、写出 | — |
+| 工具                   | 功能                                                                                                                        | 边界                                                                                                                             |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `geo_inspect`        | 尺寸、波段、dtype、CRS/坐标框架、地理变换、bbox（原生坐标 + WGS84）、nodata、有效像元比例、概览层级；**自动登记资产** | 只读；只支持 GeoTIFF/COG                                                                                                         |
+| `geo_band_stats`     | 逐波段统计、分位数、直方图，考虑 nodata；支持窗口/AOI                                                                       | 大图优先在概览层上采样                                                                                                           |
+| `geo_index`          | NDVI/NDWI/MNDWI/NDBI/EVI/SAVI，统计结果 + 阈值面积                                                                          | **只处理窗口或下采样后不超过约 16MP 的数据**；超出时提示改用远程 MCP 或 ComputeBackend。输出小尺寸 GeoTIFF，标记为中间结果 |
+| `geo_coords`         | 坐标系转换；像素 ↔ 地图坐标；**视图像素 ↔ 原图像素 ↔ 地图坐标**（通过 `viewId`）                                 | —                                                                                                                               |
+| `geo_vector_measure` | 面积、长度、质心、外包框                                                                                                    | 必须声明坐标框架（见下）                                                                                                         |
+| `geo_vector_relate`  | 相交、包含、在内、距离、缓冲区                                                                                              | 不同文件各自声明坐标框架。第二输入可从账本读取或用 `otherFrame` 与 `otherCrs` 指定                                           |
+| `geo_vector_io`      | GeoJSON 读取、过滤、属性汇总、写出                                                                                          | —                                                                                                                               |
 
 **CRS 守卫**（所有矢量工具）：
 
-| 坐标框架 | 计算方式 | 输出单位 |
-|---|---|---|
-| `geographic`（EPSG:4326） | turf 大地测量 | m / m² |
-| `projected(EPSG:x)` | 在投影平面上计算（同时给出单位）；需要大地测量值时先用 proj4 转到 4326 再计算 | 投影单位（通常为 m） |
-| `pixel` | 欧氏平面计算 | px / px²；**仅当提供 `pixelSize` 或地理变换时**才换算为米 |
-| 未声明 | 先从资产账本中读取坐标框架；读取不到就**拒绝输出米制结果**，返回需要补充的信息 | — |
+| 坐标框架                    | 计算方式                                                                             | 输出单位                                                           |
+| --------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| `geographic`（EPSG:4326） | turf 大地测量                                                                        | m / m²                                                            |
+| `projected(EPSG:x)`       | 在投影平面上计算（同时给出单位）；需要大地测量值时先用 proj4 转到 4326 再计算        | 投影单位（通常为 m）                                               |
+| `pixel`                   | 欧氏平面计算                                                                         | px / px²；**仅当提供 `pixelSize` 或地理变换时**才换算为米 |
+| 未声明                      | 先从资产账本中读取坐标框架；读取不到就**拒绝输出米制结果**，返回需要补充的信息 | —                                                                 |
 
 **ComputeBackend（演进位）**：
 
@@ -532,18 +535,18 @@ interface Plan {
 }
 ```
 
-| 工具/命令 | 说明 |
-|---|---|
-| `plan_create` | 校验 `inputs` 中的资产都已勘查过；没勘查过的会被拒绝，并提示先执行阶段 0。复杂任务通过 `ctx.ui.select` 请用户选择“执行 / 修改 / 取消”；无界面时按配置决定 |
-| `plan_update` | 更新步骤状态和结果，或在运行步骤结束后修订结构。修订会重置变更步骤及其下游进度，并写入 `revisions` |
-| `plan_ready` | 返回依赖已满足的步骤，供模型决定并行派遣 |
-| `/plan` | 只读规划模式允许勘查、预览、工具发现和明确声明只读的 MCP 查询。暂停自动传输和修改操作，bash 仅允许白名单内的只读命令 |
-| `/todos` | 查看进度 |
+| 工具/命令       | 说明                                                                                                                                                                                                                                               |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plan_create` | 校验 `inputs` 中的资产都已勘查过；没勘查过的会被拒绝，并提示先执行阶段 0。复杂任务通过 `ctx.ui.select` 请用户选择“执行 / 修改 / 取消”；无界面时按配置决定                                                                                    |
+| `plan_update` | 更新步骤状态和结果，或在运行步骤结束后修订结构。修订会重置变更步骤及其下游进度，并写入 `revisions`                                                                                                                                               |
+| `plan_ready`  | 返回依赖已满足的步骤，供模型决定并行派遣                                                                                                                                                                                                           |
+| `/plan`       | 支持 `/plan [on\|off\|<任务描述>]`：无参数或 `on`/`off` 切换只读规划模式；附带任务描述时自动进入只读规划并直接派发用户消息。只读模式下允许勘查、预览、工具发现和明确声明只读的 MCP 查询，暂停自动传输与修改操作，bash 仅允许白名单内的只读命令 |
+| `/todos`      | 查看进度                                                                                                                                                                                                                                           |
 
 - **预暂存**：计划获批后，对每个带 `server` 的步骤，把其 `inputs` 暂存到对应服务器。大文件确认在这一步、由父会话的界面一次性完成。
 - **上下文注入**：`sections["rspi_task"]` 写入计划摘要和任务目录（不受压缩影响）。
-- **推送到 Web**：每次计划创建或变更时，调用 `pi.appendEntry("rspi-plan", plan)`。这个条目不进入模型上下文，但会通过 RPC 的 `entry_appended` 事件实时推给前端计划面板。计划确认用 `ctx.ui.select`，标题中带上 `taskId`；前端把它渲染成“计划卡片 + 执行 / 修改 / 取消”的确认框。
-- **斜杠命令**：`/plan`、`/todos` 保留，Web 端以按钮形式发送。
+- **推送到 Web**：每次计划创建或变更时，调用 `pi.appendEntry("rspi-plan", plan)`。这个条目不进入模型上下文，但会通过 RPC 的 `entry_appended` 事件实时推给前端计划面板。计划确认用 `ctx.ui.select`，标题中带上 `taskId`；前端把它渲染成“计划卡片 + 执行 / 修改 / 取消”的内联确认卡片。
+- **斜杠命令**：`/plan`、`/todos` 等保留，Web 端通过输入框 `/` 向上展开的命令面板或 `+` 统一菜单触发，并与 RPC 动态发现的命令和 Skills 自动合并。
 
 ### M7 · 子智能体（`extensions/subagent`）
 
@@ -580,13 +583,13 @@ maxTurns: 30
 
 ### M8 · 记忆（`extensions/memory`）
 
-| 层 | 载体 |
-|---|---|
-| 工作记忆 | 当前会话分支（由压缩管理） |
-| 会话记忆 | `.pi/sessions/*.jsonl`（树状，支持 `/tree`、fork、resume） |
-| 长期（全局） | `~/.rspi/memory/{user,lessons}.md` |
+| 层           | 载体                                                                                                  |
+| ------------ | ----------------------------------------------------------------------------------------------------- |
+| 工作记忆     | 当前会话分支（由压缩管理）                                                                            |
+| 会话记忆     | `.pi/sessions/*.jsonl`（树状，支持 `/tree`、fork、resume）                                        |
+| 长期（全局） | `~/.rspi/memory/{user,lessons}.md`                                                                  |
 | 长期（项目） | `.pi/rspi/memory/{project,datasets,lessons}.md`（`datasets.md` 记录传感器、区域、数据特性等经验） |
-| 历史检索 | `index.db` 中的 `sessions_fts`（FTS5） |
+| 历史检索     | `index.db` 中的 `sessions_fts`（FTS5）                                                            |
 
 - **工具**：`memory_view`、`memory_write`（按标题追加或替换，并写明来源和日期）、`memory_search`（记忆文件 + 会话历史）。
 - **注入**：`sections["rspi_memory"]` 只包含标题索引和摘要，上限约 2k token。
@@ -595,12 +598,12 @@ maxTurns: 30
 
 ### M9 · 上下文管理
 
-| 维度 | 机制 |
-|---|---|
-| 文本 | Pi 默认自动压缩；可通过 `compaction.modelOverrides` 针对 vLLM 模型调整 |
-| 图像 | M5 图像预算（`context` 钩子批次淘汰） |
-| 状态 | 任务、资产、记忆、环境信息都放在 system prompt sections 中（`rspi_task` / `rspi_assets` / `rspi_memory` / `rspi_env`），不受压缩影响，Pi 以差异方式更新，对缓存友好 |
-| 工具输出 | MCP 结果在 20KB 处截断；geo 工具只返回摘要，全量结果落盘；子智能体回传上限 50KB |
+| 维度     | 机制                                                                                                                                                                        |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 文本     | Pi 默认自动压缩；可通过 `compaction.modelOverrides` 针对 vLLM 模型调整                                                                                                    |
+| 图像     | M5 图像预算（`context` 钩子批次淘汰）                                                                                                                                     |
+| 状态     | 任务、资产、记忆、环境信息都放在 system prompt sections 中（`rspi_task` / `rspi_assets` / `rspi_memory` / `rspi_env`），不受压缩影响，Pi 以差异方式更新，对缓存友好 |
+| 工具输出 | MCP 结果在 20KB 处截断；geo 工具只返回摘要，全量结果落盘；子智能体回传上限 50KB                                                                                             |
 
 ### M10 · 权限审批（`extensions/permission`，第一个加载）
 
@@ -620,7 +623,8 @@ maxTurns: 30
 ```
 
 **判定顺序**：
-1. 开启了 `/yolo` → 放行。
+
+1. 开启了 `/yolo` → 放行（支持 `/yolo [on|off|default|yolo]`，变更写入 `rspi-permission` 自定义条目并按会话持久化；Web 端亦可通过输入框权限按钮直接切换）。
 2. 匹配 `rules`：精确工具名优先，其次按顺序取第一个匹配的通配规则；规则可以带路径条件。
 3. 参考 MCP 注解：`readOnlyHint` 放行，`destructiveHint` 需确认。
 4. 默认规则：只读内置工具放行；工作区内的写入放行，工作区外需确认；bash 需确认；其余 MCP 工具放行（如果想区分 GPU 推理和写入类工具，通过 rules 通配配置）。
@@ -672,7 +676,9 @@ flowchart LR
 - **会话管理器**：
   - 每个活动会话对应一个 `rspi --mode rpc` 子进程（cwd 为项目目录，`--session` 指向会话文件以便恢复）；
   - 最大活动会话数可配置（默认 4）；
-  - 回收：会话**空闲**（没有任务在跑、也没有挂起的审批）超过 TTL（默认 30 分钟）才回收子进程，下次打开时从会话文件恢复；
+  - 回收：会话**空闲**（没有任务在跑、也没有挂起的审批）超过 TTL（默认 30 分钟）才回收子进程，下次打开时从会话文件恢复；修改模型提供方或 MCP 配置后亦自动回收空闲会话以使新配置生效；
+  - 归档只读：会话归档状态非侵入式存储于 `~/.rspi/session-meta.json`，归档时会立即关闭活动子进程并中止正在进行的打开请求；已归档会话禁止打开 RPC 进程或建立 WebSocket 连接（返回 HTTP 409），历史记录仅支持从磁盘只读读取；
+  - 首句自动命名：对尚未命名的会话，首条真实用户消息发出后在后端异步调用当前活动模型（回退全局默认模型）生成简短标题并持久化；
   - 后端退出时结束所有子进程。
 - **事件缓冲**：每个会话在内存中保留最近的事件环形缓冲（按序号），并记录最后一个会话条目 ID。多个标签页可以同时订阅同一会话。
 - **断线恢复**：前端重连时带上 `lastSeq`（及可选 `lastEntryId`）→ 先补发缓冲中的事件；序号已超出缓冲范围时，用 RPC `get_entries { since }` 从会话文件补齐并下发 `history` 帧，再衔接未落盘的尾部实时事件，最后重新下发所有挂起的 `extension_ui_request`。
@@ -680,48 +686,55 @@ flowchart LR
 
 **结构化状态的三条通道**（RPC 扩展 UI 的 `setWidget` 只支持字符串行，不适合传结构化数据）：
 
-| 通道 | 载体 | 内容 |
-|---|---|---|
-| 持久状态 | `pi.appendEntry("rspi-*")` → RPC `entry_appended` 事件（不进入模型上下文，写入会话，可重放） | `rspi-plan`（计划变更）、`rspi-asset`（资产登记/更新）、`rspi-task`（任务开始/结束）、`rspi-report` |
-| 高频进度 | 工具的 `onUpdate` → `tool_execution_update` | 子智能体流式进度、上传/下载进度、长 MCP 调用进度 |
-| 交互 | 扩展 UI 子协议 | 审批、计划确认、输入、通知、状态栏 |
+| 通道             | 载体                                                                                              | 内容                                                                                                                                                                                     |
+| ---------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 持久状态         | `pi.appendEntry("rspi-*")` → RPC `entry_appended` 事件（不进入模型上下文，写入会话，可重放） | `rspi-plan`（计划变更）、`rspi-asset`（资产登记/更新）、`rspi-task`（任务开始/结束）、`rspi-report`、`rspi-permission`（每会话默认/YOLO 模式）                                 |
+| 高频进度         | 工具的 `onUpdate` → `tool_execution_update`                                                  | 子智能体流式进度、上传/下载进度、长 MCP 调用进度                                                                                                                                         |
+| 交互与工作区变更 | 扩展 UI 子协议 + `project_change` 广播                                                          | 审批、计划确认、输入、通知、状态栏；文件（`rspi-files`）、项目记忆（`rspi-memory`）与设置（`rspi-settings`：`models`/`permissions`/`mcp`/`map`/`project-trust`）变更同步 |
 
 全量查询走 REST：后端以**只读方式**打开项目的 `index.db`（WAL 模式下读写互不阻塞），提供资产、计划、任务列表；写入始终由 Agent 进程负责。
 
 **WebSocket 消息**（`packages/protocol` 定义共享类型，连接路径 `/ws/sessions/:id?lastSeq=&lastEntryId=`）：
 
-| 方向 | 类型 | 说明 |
-|---|---|---|
-| 下行 | `event` | `{ seq, payload }`：透传 Pi 会话事件（message/tool/agent/compaction/entry_appended 等） |
-| 下行 | `history` | `{ seq, entries, leafId }`：缓冲未命中时按条目 ID 合并历史，再从 `seq` 衔接实时事件 |
-| 下行 | `ui_request` | 扩展对话框或通知 |
-| 下行 | `ui_resolved` | `{ id }`：对话框已被答复、超时或结束，通知其他订阅标签页关闭弹窗 |
-| 下行 | `command_error` | `{ command?, message }`：上行命令校验或 RPC 执行失败时的错误反馈 |
-| 下行 | `session_state` | 运行中 / 空闲 / 已回收、模型、上下文占用、累计用量 |
-| 上行 | `prompt` | `{ text, images?, attachments?: assetId[], mode?: "steer" \| "followUp" }` |
-| 上行 | `abort` / `ui_response` / `set_model` / `compact` | 对应 RPC 命令 |
+| 方向 | 类型                                                                                                         | 说明                                                                                                                                                                |
+| ---- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 下行 | `event`                                                                                                    | `{ seq, payload, replayed? }`：透传 Pi 会话事件（message/tool/agent/compaction/entry_appended 等）                                                                |
+| 下行 | `history`                                                                                                  | `{ seq, entries, leafId }`：缓冲未命中时按条目 ID 合并历史，再从 `seq` 衔接实时事件                                                                             |
+| 下行 | `project_change`                                                                                           | `{ change }`：工作区文件、记忆或设置变更通知，驱动前端局部刷新                                                                                                    |
+| 下行 | `ui_request`                                                                                               | 扩展对话框或通知                                                                                                                                                    |
+| 下行 | `ui_resolved`                                                                                              | `{ id }`：对话框已被答复、超时或结束，通知其他订阅标签页关闭弹窗                                                                                                  |
+| 下行 | `command_error`                                                                                            | `{ command?, message }`：上行命令校验或 RPC 执行失败时的错误反馈                                                                                                  |
+| 下行 | `session_state`                                                                                            | 运行中 / 空闲 / 已回收、`pendingUiCount`、模型、思考强度（`thinkingLevel` / `availableThinkingLevels`）、权限模式（`permissionMode`）、上下文占用、累计用量 |
+| 上行 | `prompt`                                                                                                   | `{ text, images?, attachments?: assetId[], files?: string[], mode?: "steer" \| "followUp" }`                                                                       |
+| 上行 | `abort` / `ui_response` / `set_model` / `set_thinking_level` / `set_permission_mode` / `compact` | 对应 RPC 命令（`set_model` 可一并携带 `thinkingLevel`；`set_permission_mode` 切换并持久化会话权限模式）                                                       |
 
 **REST API**
 
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| GET / POST / DELETE | `/api/projects`（及 `DELETE /api/projects/:pid`） | 项目（工作区目录）登记与列表（含 `trusted` 状态），存于 `~/.rspi/projects.json`；重复登记已存在路径时支持更新项目名称 |
-| PUT | `/api/projects/:pid/trust` | 切换项目显式信任状态（`{ trusted: boolean }`），同步广播 `rspi-settings` 并更新会话池中该项目的运行策略 |
-| GET / POST | `/api/projects/:pid/sessions` | 列出会话（读取 `.pi/sessions`）/ 新建会话 |
-| GET / POST / DELETE | `/api/sessions/:sid` | 查询状态 / 打开（恢复）/ 关闭会话 |
-| GET | `/api/sessions/:sid/entries?since=` | 会话条目（用于首次加载历史） |
-| GET | `/api/projects/:pid/assets` / `/assets/:aid` | 资产账本（含 `bboxWgs84`、CRS、远程句柄；支持 `taskId`/`kind`/`q` 过滤） |
-| GET | `/api/projects/:pid/tasks` / `/tasks/:tid` | 任务列表（支持 `status` 过滤）、`plan.json`、`manifest.json` |
-| GET | `/api/projects/:pid/tree?path=` | 工作区文件树 |
-| POST | `/api/projects/:pid/uploads` | 拖拽上传 → 写入 `inputs/`，响应中返回路径；在会话中引用时由 Agent 勘查并登记 |
-| GET | `/api/files/:pid/*` | 文件读取，**支持 HTTP Range**（供 OpenLayers 读取 COG）与 `?download` 下载 |
-| GET | `/api/projects/:pid/views/overview?asset=&size=&bands=` | 生成或读取缓存的概览 PNG URL + 元数据（bbox / pixelWindow / crs / frame） |
-| GET | `/api/projects/:pid/views/window?asset=&bbox=&bboxCrs=&size=&bands=` | 按需生成窗口视图 |
-| GET | `/api/crs/:code` | 按数字 EPSG 编号获取 `{ crs, definition }`，供前端用 proj4 注册。例如 `/api/crs/4547`。缺少离线转换条件时返回 422 |
-| GET / PUT | `/api/settings/{models,mcp,permissions}` | 模型列表与切换；MCP 服务器状态与启停（支持 `?projectId=` / body `projectId` 按项目信任范围查询与修改 `.pi/mcp.json` 或全局 `mcp.json`）；审批规则（写 `rspi.json`） |
-| GET / PUT | `/api/projects/:pid/memory/:file` | 查看和编辑项目记忆文件（`project.md` / `datasets.md` / `lessons.md`） |
+| 方法                        | 路径                                                                                    | 说明                                                                                                                                     |
+| --------------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| GET / POST / DELETE         | `/api/projects`（及 `DELETE /api/projects/:pid`）                                   | 项目（工作区目录）登记与列表（含 `trusted`/`needsTrust` 状态），存于 `~/.rspi/projects.json`；重复登记已存在路径时支持更新项目名称 |
+| PUT                         | `/api/projects/:pid/trust`                                                            | 切换项目显式信任状态（`{ trusted: boolean }`），同步广播 `rspi-settings` 并更新会话池中该项目的运行策略                              |
+| GET / POST                  | `/api/projects/:pid/sessions`                                                         | 列出会话（读取 `.pi/sessions` 并合并 `session-meta.json` 归档标记）/ 新建会话                                                        |
+| GET / POST / PATCH / DELETE | `/api/sessions/:sid`                                                                  | 查询状态 / 打开恢复（已归档返回 409）/ 重命名或切换归档（`PATCH`）/ 关闭进程或永久删除（`DELETE ?permanent=true`）                   |
+| GET                         | `/api/sessions/:sid/commands`                                                         | 动态查询当前活动会话可用的斜杠命令与 Skills 列表                                                                                         |
+| GET                         | `/api/sessions/:sid/entries?since=`                                                   | 会话条目（用于首次加载历史；已归档会话直接从磁盘只读返回，不拉起 RPC 进程）                                                              |
+| GET                         | `/api/projects/:pid/assets` / `/assets/:aid`                                        | 资产账本（含 `bboxWgs84`、CRS、远程句柄；支持 `taskId`/`kind`/`q` 过滤）                                                         |
+| GET                         | `/api/projects/:pid/tasks` / `/tasks/:tid`                                          | 任务列表（支持 `status` 过滤）、`plan.json`、`manifest.json`                                                                       |
+| GET                         | `/api/projects/:pid/tree?path=`                                                       | 工作区文件树                                                                                                                             |
+| POST                        | `/api/projects/:pid/uploads[?rename=true]`                                            | 上传文件写入 `inputs/`（支持 `?rename=true` 同名自动重命名），广播 `rspi-files` 并返回路径                                         |
+| DELETE                      | `/api/projects/:pid/files/*`                                                          | 删除 `inputs/` 下已上传的普通文件（强制 `lstat`/`realpath` 校验，禁止符号链接与越界）                                              |
+| GET                         | `/api/files/:pid/*`                                                                   | 文件读取，**支持 HTTP Range**（供 OpenLayers 读取 COG）与 `?download` 下载                                                       |
+| GET                         | `/api/projects/:pid/views/overview?asset=&size=&bands=`                               | 生成或读取缓存的概览 PNG URL + 元数据（bbox / pixelWindow / crs / frame）                                                                |
+| GET                         | `/api/projects/:pid/views/window?asset=&bbox=&bboxCrs=&size=&bands=`                  | 按需生成窗口视图                                                                                                                         |
+| GET                         | `/api/crs/:code`                                                                      | 按数字 EPSG 编号获取 `{ crs, definition }`，供前端用 proj4 注册。例如 `/api/crs/4547`。缺少离线转换条件时返回 422                    |
+| GET / PUT / POST / DELETE   | `/api/settings/models` 及 `/models/providers[/:id]`、`/models/providers/discover` | 已添加提供方/模型列表、默认模型与思考强度设置、提供方 CRUD 及远端模型自动发现                                                            |
+| GET / PUT / POST / DELETE   | `/api/settings/mcp`、`/mcp/config` 及 `/mcp/servers[/:name]`                      | MCP 运行态查询与启停、配置查询与 HTTP/Stdio 服务 CRUD（按项目信任范围隔离全局与 `.pi/mcp.json`）                                       |
+| GET / PUT                   | `/api/settings/map`                                                                   | 天地图 API Key（支持 `RSPI_TIANDITU_TOKEN` 环境变量回退）与默认底图样式（`img`/`vec`）读写                                         |
+| GET / PUT                   | `/api/settings/permissions`                                                           | 审批规则、bash 白名单与上传确认阈值读写（写 `rspi.json`）                                                                              |
+| GET / PUT                   | `/api/projects/:pid/memory/:file`                                                     | 查看和编辑项目记忆文件（`project.md` / `datasets.md` / `lessons.md`）                                                              |
 
 **安全**：
+
 - 默认只监听 `127.0.0.1`（并校验本地 Host 与同源 Origin / `Sec-Fetch-Site`）；绑定其他地址时必须通过 `--token` 或 `RSPI_WEB_TOKEN` 设置 token（Bearer 头，或首次通过 `/?token=` 换取 `HttpOnly` + `SameSite=Strict` cookie）。
 - 文件接口限定在项目目录和配置的数据根目录内（realpath 校验），拒绝 `..` 和符号链接越界。
 - Web 文件读取和栅格视图在启动时读取全局 `rspi.json` 的 `web.dataRoots`。相对路径以全局配置目录为基准，可重复传入的 `--data-root` 会替换该列表，其相对路径以启动目录为基准。
@@ -731,33 +744,36 @@ flowchart LR
 
 ### M15 · Web 前端（`packages/web`）
 
-**布局**
+**视觉与交互规范**：遵循 [DESIGN.md](../DESIGN.md)（Quiet Instrument 极简浅色风格：Geist / Geist Mono 字体、Reicon 图标、4px 间距栅格、90/10 中性色与单一强调色、按意图显隐次要控件、桌面端多级级联菜单安全三角区），由 `design-lint.test.ts` 进行自动化校验。
+
+**布局**（左右栏均支持自由拖拽调宽、双击复位与折叠收起；已移除传统终端风格底部状态栏，设置收拢至独立偏好设置弹窗）：
 
 ```
-┌──────────┬──────────────────────────┬──────────────────────────────┐
-│ 会话侧栏  │ 对话区                    │ 工作面板（标签页）              │
-│ 项目切换  │ 流式消息 / 工具卡片        │ 地图 | 计划 | 资产 | 文件       │
-│ 会话列表  │ 计划确认与审批内联卡片     │ 报告 | 设置                    │
-│ 新建/恢复 │ 输入框：附件、插话、中止   │                              │
-└──────────┴──────────────────────────┴──────────────────────────────┘
-状态栏：模型 · 上下文占用 · 累计 token（含子智能体） · MCP 连接 · 运行状态
+┌────────────┬───────────────────────────┬─────────────────────────────┐
+│ 会话侧栏    │ 对话主区                   │ 工作面板（5 个标签页）        │
+│ 项目切换    │ 流式 Markdown / 工具卡片   │ 地图 | 计划 | 资产 | 文件    │
+│ 草稿/会话   │ 内联审批与计划确认卡片     │ 报告                         │
+│ 归档/重命名 │ 输入框：+菜单 / 斜杠面板   │                              │
+│ 偏好设置入口│ 模型与思考强度 / 权限切换  │                              │
+└────────────┴───────────────────────────┴─────────────────────────────┘
+偏好设置弹窗（macOS 风格）：模型 | MCP | 地图 | 安全与审批 | 项目记忆
 ```
 
 **各模块**
 
-| 模块 | v1 功能 |
-|---|---|
-| 会话侧栏 | 项目/工作区切换、登记、重命名与显式信任开关；会话列表（名称、时间、运行状态、待处理标记）；新建、恢复、关闭会话 |
-| 对话区 | 由 `message_update` 增量拼接流式文本，`message_end` 校正，支持格式化 Markdown 渲染；工具卡片可折叠；运行中可以插话（steer）、排队（followUp）或中止；审批和计划确认以内联卡片加弹窗显示 |
-| 工具卡片渲染器 | 按工具名注册：`geo_view` 显示图片并可“在地图中打开”；`geo_inspect` 显示元数据表；`dispatch` 显示子任务并行进度（来自 `tool_execution_update`）；`plan_*` 显示计划摘要；`asset_stage` 显示上传进度；`mcp__*` 显示通用 JSON 和产物链接；其余显示默认卡片 |
-| 地图/影像 | OpenLayers：COG 和小于约 200MB 的 GeoTIFF 用 `ol/source/GeoTIFF`（WebGL）通过 Range 直读；大的非 COG 文件用概览 PNG 作为 `ImageStatic` 图层，放大后按需请求窗口视图；GeoJSON 矢量图层；`geo_view` 视图按 `parentTransform` 定位；图层列表支持开关、透明度和顺序；EPSG 定义由后端提供并用 proj4 注册；底图可配置（天地图 / OSM / 无） |
-| 计划面板 | 步骤列表加依赖关系图（DAG）；状态、执行者、耗时、token；子智能体实时进度；计划修订历史 |
-| 资产面板 | 账本表格（ID、类型、路径、CRS、波段、尺寸、远程句柄、来源）；点击后在地图上定位或加载；可插入对话（以 `@a12` 引用） |
-| 文件与上传 | 工作区文件树；拖拽上传到 `inputs/`；把文件引用插入输入框 |
-| 报告面板 | 渲染 `report.md`（图片走文件接口）；产物列表与下载 |
-| 设置 | 模型切换；MCP 服务器状态；审批规则编辑；记忆查看与编辑 |
+| 模块           | v1 功能                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 会话侧栏       | 项目/工作区切换、登记、重命名与显式信任开关；新建会话默认进入本地草稿态（首次发消息才落盘）；会话列表支持自动命名展示、手动重命名、非侵入式归档与取消归档、永久删除、运行状态与待处理标记；支持拖拽调宽与折叠                                                                                                                                                                                                                                                                   |
+| 对话区         | 由 `message_update` 增量拼接流式文本、`message_end` 校正并支持 Markdown 渲染；人性化工具卡片可折叠；运行中支持插话（`steer`）、排队（`followUp`）或中止；审批和计划确认默认以非阻塞内联卡片呈现；输入框提供统一 `+` 菜单（文件上传/命令）、向上展开的 `/` 斜杠命令面板（含 `/compact` 拦截与动态命令合并）、模型与思考强度弹出选择器、会话级默认/YOLO 权限切换器；已归档会话自动进入只读浏览态                                                                    |
+| 工具卡片渲染器 | 按工具名注册：`geo_view` 显示图片并可“在地图中打开”；`geo_inspect` 显示元数据表；`dispatch` 显示子任务并行进度（来自 `tool_execution_update`）；`plan_*` 显示计划摘要；`asset_stage` 显示上传进度；`mcp__*` 显示结构化结果和产物链接；其余显示默认卡片                                                                                                                                                                                                          |
+| 地图/影像      | 全画幅 OpenLayers 画布 + 浮层图层抽屉：COG 和小于约 200MB 的 GeoTIFF 用 `ol/source/GeoTIFF`（WebGL）通过 Range 直读；大的非 COG 文件用概览 PNG 作为 `ImageStatic` 图层，放大后按需请求窗口视图；支持 GeoJSON 矢量图层、`geo_view` 视图按 `parentTransform` 定位、直接添加本地/上传影像、图层显隐/透明度/排序/删除/清空与像素坐标系自动复位；EPSG 定义由后端提供并用 proj4 注册；底图默认无底图，支持在线地图（Esri 卫星影像 / OSM 矢量）与天地图（影像/矢量含注记）切换 |
+| 计划面板       | 步骤列表加依赖关系图（DAG）；状态、执行者、耗时、token；子智能体实时进度；计划修订历史                                                                                                                                                                                                                                                                                                                                                                                          |
+| 资产面板       | 账本表格（ID、类型、路径、CRS、波段、尺寸、远程句柄、来源）；点击后在地图上定位或加载；可插入对话（以 `@a12` 引用）                                                                                                                                                                                                                                                                                                                                                           |
+| 文件与上传     | 工作区文件树；拖拽上传到 `inputs/`（支持自动重命名）；删除 `inputs/` 已上传文件；将文件引用插入输入框或直接在地图打开                                                                                                                                                                                                                                                                                                                                                       |
+| 报告面板       | 渲染 `report.md`（图片走文件接口）；产物列表与下载                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| 偏好设置弹窗   | 模型（提供方 CRUD、远端模型自动发现、默认模型与思考强度）；MCP（HTTP/Stdio 服务 CRUD、运行态探测与启停）；地图（天地图 API Key 与默认样式设置）；安全与审批（可视化规则/白名单/上传阈值编辑器 + 高级 JSON 切换）；项目记忆（`project.md` / `datasets.md` / `lessons.md` 查看与编辑）                                                                                                                                                                                      |
 
-**状态管理**（Zustand）：`sessionStore`（连接、序号、运行状态）、`chatStore`（消息和工具卡片）、`planStore`、`assetStore`、`mapStore`（图层）、`uiRequestStore`（挂起的对话框）。所有 store 都由 WS 事件驱动，首次加载时用 REST 填充。
+**状态管理**（Zustand）：`sessionStore`（连接、序号、草稿态/归档态、运行状态）、`chatStore`（消息和工具卡片）、`planStore`、`assetStore`、`mapStore`（图层与底图设置）、`uiRequestStore`（挂起的对话框与通知）、`layoutStore`（面板宽度/折叠与设置弹窗状态，持久化到 localStorage）、`workspaceStore`（文件/记忆/设置变更版本号与地图打开请求）。所有业务 store 由 WS 事件驱动，首次加载时用 REST 填充。
 
 > v1 地图**只用于展示**：不做在地图上画 AOI 或点选位置再引用到对话（列为演进位）。
 
@@ -809,17 +825,17 @@ sequenceDiagram
 
 ## 8. 扩展加载顺序与钩子编排
 
-| 顺序 | 扩展 | `tool_call` | `tool_result` | `context` / 其他 |
-|---|---|---|---|---|
-| 1 | permission | 审批 / 拦截（被拦截的调用不会触发上传） | — | `/yolo` |
-| 2 | assets | 补充路径：暂存并改写参数 | 下载、登记、补丁结果 | 资产工具、`rspi_assets` |
-| 3 | geo | — | — | geo 工具（含 `geo_view`） |
-| 4 | plan | `/plan` 模式下的写入限制 | — | 计划工具、预暂存、`rspi-plan` 条目推送、`rspi_task` |
-| 5 | subagent | — | — | `dispatch`（子进程中不注册） |
-| 6 | memory | — | — | 记忆工具、`/memory`、`message_end` 索引、`rspi_memory` |
-| 7 | report | — | — | `report_write`、manifest 导出、任务目录 |
-| 8 | context | — | — | `context` 钩子：图像预算 |
-| 9 | prompt | — | — | `before_agent_start`：`rspi_env` 等 sections 汇总 |
+| 顺序 | 扩展       | `tool_call`                           | `tool_result`      | `context` / 其他                                           |
+| ---- | ---------- | --------------------------------------- | -------------------- | ------------------------------------------------------------ |
+| 1    | permission | 审批 / 拦截（被拦截的调用不会触发上传） | —                   | `/yolo`                                                    |
+| 2    | assets     | 补充路径：暂存并改写参数                | 下载、登记、补丁结果 | 资产工具、`rspi_assets`                                    |
+| 3    | geo        | —                                      | —                   | geo 工具（含 `geo_view`）                                  |
+| 4    | plan       | `/plan` 模式下的写入限制              | —                   | 计划工具、预暂存、`rspi-plan` 条目推送、`rspi_task`      |
+| 5    | subagent   | —                                      | —                   | `dispatch`（子进程中不注册）                               |
+| 6    | memory     | —                                      | —                   | 记忆工具、`/memory`、`message_end` 索引、`rspi_memory` |
+| 7    | report     | —                                      | —                   | `report_write`、manifest 导出、任务目录                    |
+| 8    | context    | —                                      | —                   | `context` 钩子：图像预算                                   |
+| 9    | prompt     | —                                      | —                   | `before_agent_start`：`rspi_env` 等 sections 汇总        |
 
 > 参数校验在所有 `tool_call` 处理器**之前**执行（已核实），这一点由 M3 的句柄优先设计应对。
 
@@ -827,13 +843,14 @@ sequenceDiagram
 
 ## 9. 配置汇总
 
-| 文件 | 归属 | 关键内容 |
-|---|---|---|
-| `~/.rspi/settings.json` | Pi | `sessionDir: ".pi/sessions"`、`defaultTools`、`defaultModel`、`compaction.*`、`defaultProjectTrust` |
-| `~/.rspi/models.json` | Pi | provider 和模型（视觉模型声明 `input`） |
-| `~/.rspi/mcp.json` | Pi | 服务器、`exposure`/`toolExposure`、`autoEnableCodemode: false` |
-| `~/.rspi/rspi.json` | RSPi | `roles`、`transfer`、`permissions`、`imageBudget`、`memory`、`subagent`、`limits`（例如 `geo_index` 像元上限）、`web.dataRoots`、`language` |
-| `.pi/*` | 项目覆盖 | 按 Pi 规则覆盖；`.pi/rspi.json` 与全局 `rspi.json` 深合并 |
+| 文件                                             | 归属     | 关键内容                                                                                                                                                                                                                                                         |
+| ------------------------------------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `~/.rspi/settings.json`                        | Pi       | `sessionDir: ".pi/sessions"`、`defaultTools`、`defaultModel`、`compaction.*`、`defaultProjectTrust`                                                                                                                                                    |
+| `~/.rspi/models.json`                          | Pi       | provider 和模型（视觉模型声明 `input`）                                                                                                                                                                                                                        |
+| `~/.rspi/mcp.json`                             | Pi       | 服务器、`exposure`/`toolExposure`、`autoEnableCodemode: false`                                                                                                                                                                                             |
+| `~/.rspi/rspi.json`                            | RSPi     | `roles`、`transfer`、`permissions`、`imageBudget`、`memory`、`subagent`、`limits`（例如 `geo_index` 像元上限）、`web.dataRoots`、`map`（`tiandituToken` / `tiandituStyle`，前者支持环境变量 `RSPI_TIANDITU_TOKEN` 回退）、`language` |
+| `~/.rspi/projects.json`、`session-meta.json` | RSPi Web | 已登记工作区列表及非侵入式会话归档元数据                                                                                                                                                                                                                         |
+| `.pi/*`                                        | 项目覆盖 | 按 Pi 规则覆盖；`.pi/rspi.json` 与全局 `rspi.json` 深合并                                                                                                                                                                                                    |
 
 `rspi.json` 使用 TypeBox schema 校验；出错时报告并回退到默认值，不阻塞启动。
 
@@ -841,23 +858,23 @@ sequenceDiagram
 
 ## 10. 风险与待验证项（开工第一步）
 
-| # | 风险 | 验证 / 缓解 |
-|---|---|---|
-| 1 | ERS 使用 MCP `2026-07-28` 协议，Pi 原生最高支持 `2025-11-25` | `rspi doctor` / `rspi mcp list` 实测；ERS 已有 2025 版兼容响应 |
-| 2 | 原生 MCP 把 resource_link 转成文本后，`tool_result` 中能否拿到完整的 URL | 写钩子打印 `content` 和 `structuredContent` 实测；拿不到时解析文本，或建议服务端在 structuredContent 中给出 URL |
-| 3 | ~~参数校验先于钩子执行~~ | **已核实属实**，已通过 M3 的句柄优先设计解决 |
-| 4 | Qwen3 使用 `tool_search` 是否稳定 | 实测；用英文术语检索，高频工具设为 `direct` |
-| 5 | Node 24 的 `node:sqlite` 是否带 FTS5，WAL 下多进程是否稳定 | 由 `doctor` 检测；并发写入压测；FTS 不可用时降级为 LIKE |
-| 6 | Pi 发版频繁 | 锁定 `1.6.1`；升级前通读 CHANGELOG 的 Breaking Changes |
-| 7 | 子进程跳过项目资源 | 父会话已信任项目时传 `--approve` |
-| 8 | 横幅和环境变量名仍然是 `pi` | 可以接受 |
-| 9 | geotiff.js 写出能力有限、可能 OOM | `geo_index` 设像元上限；整景运算交给远程服务 |
-| 10 | 图像淘汰导致缓存失效 | 按批次淘汰（keep + slack） |
-| 11 | 长调用在网络抖动或休眠时中断（服务端无状态，无法续传） | v1 由用户重新执行；演进位：异步任务协议 + 幂等键 |
-| 12 | `entry_appended` 推送的 `rspi-*` 条目让会话文件变大 | 只在状态变更时写入（不写高频进度）；计划条目只存差异或最新快照 |
-| 13 | 本地 Range 服务下，OpenLayers 读 COG 的性能和内存，尤其是 uint16 多波段 | 用真实数据实测；超过阈值时回退到概览 PNG |
-| 14 | 多个 RPC 子进程同时运行，再加上子智能体，内存占用较大 | 限制最大活动会话数；空闲回收 |
-| 15 | 审批无限期挂起，导致会话一直无法回收 | 挂起期间不回收；前端在侧栏显示“待处理”标记 |
+| #  | 风险                                                                       | 验证 / 缓解                                                                                                         |
+| -- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| 1  | ERS 使用 MCP `2026-07-28` 协议，Pi 原生最高支持 `2025-11-25`           | `rspi doctor` / `rspi mcp list` 实测；ERS 已有 2025 版兼容响应                                                  |
+| 2  | 原生 MCP 把 resource_link 转成文本后，`tool_result` 中能否拿到完整的 URL | 写钩子打印 `content` 和 `structuredContent` 实测；拿不到时解析文本，或建议服务端在 structuredContent 中给出 URL |
+| 3  | ~~参数校验先于钩子执行~~                                                  | **已核实属实**，已通过 M3 的句柄优先设计解决                                                                  |
+| 4  | Qwen3 使用 `tool_search` 是否稳定                                        | 实测；用英文术语检索，高频工具设为 `direct`                                                                       |
+| 5  | Node 24 的 `node:sqlite` 是否带 FTS5，WAL 下多进程是否稳定               | 由 `doctor` 检测；并发写入压测；FTS 不可用时降级为 LIKE                                                           |
+| 6  | Pi 发版频繁                                                                | 锁定 `1.6.1`；升级前通读 CHANGELOG 的 Breaking Changes                                                            |
+| 7  | 子进程跳过项目资源                                                         | 父会话已信任项目时传 `--approve`                                                                                  |
+| 8  | 横幅和环境变量名仍然是 `pi`                                              | 可以接受                                                                                                            |
+| 9  | geotiff.js 写出能力有限、可能 OOM                                          | `geo_index` 设像元上限；整景运算交给远程服务                                                                      |
+| 10 | 图像淘汰导致缓存失效                                                       | 按批次淘汰（keep + slack）                                                                                          |
+| 11 | 长调用在网络抖动或休眠时中断（服务端无状态，无法续传）                     | v1 由用户重新执行；演进位：异步任务协议 + 幂等键                                                                    |
+| 12 | `entry_appended` 推送的 `rspi-*` 条目让会话文件变大                    | 只在状态变更时写入（不写高频进度）；计划条目只存差异或最新快照                                                      |
+| 13 | 本地 Range 服务下，OpenLayers 读 COG 的性能和内存，尤其是 uint16 多波段    | 用真实数据实测；超过阈值时回退到概览 PNG                                                                            |
+| 14 | 多个 RPC 子进程同时运行，再加上子智能体，内存占用较大                      | 限制最大活动会话数；空闲回收                                                                                        |
+| 15 | 审批无限期挂起，导致会话一直无法回收                                       | 挂起期间不回收；前端在侧栏显示“待处理”标记                                                                        |
 
 **阶段 0 实测（2026-11-26，Pi 1.6.1）**
 
@@ -882,7 +899,7 @@ sequenceDiagram
 **阶段 3 实现（2026-11-27，遥感工具与工作面板）**
 
 - CLI 通过 Pi 的内联工厂按 §8 的顺序装配九个扩展。父会话维护计划和清单，派遣的角色共享 WAL 账本，在各自步骤目录写入产物。初次概览产生的隐式任务可直接转为获批计划。
-- Web 面板从 REST 读取项目账本，通过会话条目、工具进度和项目变更通知增量更新。地图支持 GeoTIFF Range 直读、按需概览和窗口 PNG、GeoJSON、图层控制及从聊天视图定位。两种运行方式和实测结果见[阶段 3 验证记录](./stage3/verification.md)。
+- Web 面板从 REST 读取项目账本，通过会话条目、工具进度和项目变更通知增量更新。地图支持 GeoTIFF Range 直读、按需概览和窗口 PNG、GeoJSON、图层控制及从聊天视图定位。两种运行方式和实测结果见[阶段 3 验证记录](./archive/stage3/verification.md)。
 
 **真模型端到端联调修复（2026-11-27）**
 
@@ -891,81 +908,93 @@ sequenceDiagram
 - **ENVI 暂存与计划体验**：`packages/core` 支持无扩展名 ENVI 主文件发现 `.hdr` 伴随文件并归类为 `raster`；`plan` / `subagent` 对自动完成计划发送通知，重复标记 `done` 保持幂等。
 - **Web UI 优化**：对话消息支持 Markdown 格式化渲染，修复报告摘要重复、报告状态列换行、新建会话瞬时休眠闪烁，并补充 SVG Favicon。
 
+**Web 工作台交互、设置管理与会话生命周期升级（2026-11-27）**
+
+- **会话与文件完整生命周期**：新增会话重命名、基于 `~/.rspi/session-meta.json` 的非侵入式归档/取消归档、永久删除（`DELETE /api/sessions/:sid?permanent=true`）、首句异步自动命名（`sessions/auto-title.ts`）、动态斜杠命令发现（`GET /api/sessions/:sid/commands`），以及带 `lstat`/`realpath` 校验的 `inputs/` 文件删除与上传自动重命名。
+- **偏好设置与模型/MCP 管理**：设置页从右侧标签栏迁入独立偏好设置弹窗；新增模型提供方 CRUD 与远端模型发现（`model-providers.ts`）、HTTP/Stdio MCP 服务 CRUD（支持全局与已信任项目级作用域）及可视化审批规则编辑器；修改模型/MCP 配置时自动回收空闲会话。
+- **布局与输入体验**：左右两栏支持自由拖拽调宽与折叠并持久化至 `layoutStore`，移除底部状态栏；输入框升级为统一 `+` 菜单、向上展开的 `/` 斜杠命令面板（含 `/compact` 拦截）、模型与思考强度选择器以及按会话持久化（`rspi-permission`）的默认/YOLO 权限切换按钮；审批交互转为非阻塞内联卡片，地图升级为全画幅画布与浮层图层抽屉。
+
+**Quiet Instrument 设计体系、天地图底图与稳定性修复（2026-11-28）**
+
+- **前端设计规范落地**：新增 [DESIGN.md](../DESIGN.md) 并将全站重构为 Quiet Instrument 规范（Geist / Geist Mono 字体、Reicon 图标、4px 栅格、按意图显隐控件与带安全三角区的多级级联菜单 `menu-sub.tsx`），新增 `design-lint.test.ts` 进行自动审计。
+- **天地图 API Key 与在线底图**：`rspi.json` 增加 `map` 配置段，新增 `GET/PUT /api/settings/map`（支持 `RSPI_TIANDITU_TOKEN` 回退）及偏好设置「地图」分页；地图面板支持无底图、在线地图（Esri 卫星影像 / OSM 矢量）与天地图（影像/矢量含注记）切换。
+- **归档只读、草稿态与 `/plan` 增强**：归档会话在后端强制只读（拒绝打开 RPC/WS 并返回 409，历史直接从磁盘只读读取），前端切换为只读浏览模式；新建会话进入本地草稿态，首次发送消息时才落盘；`/plan <任务描述>` 支持自动进入只读规划模式并直接派发用户消息。
+
 ## 11. 演进路线（v1 不做，但已预留接口）
 
-| 演进位 | 预留点 |
-|---|---|
+| 演进位                                               | 预留点                                                                                         |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | codemode 批处理（例如检测到 N 个目标后逐个裁剪分类） | Pi 原生 codemode，目前通过 `autoEnableCodemode: false` 关闭，将来改配置即可开启（v1.1 重点） |
-| 大幅面分块 / 批量执行 | v1 由远程服务自己做滑窗，或通过数组参数批量处理；将来在 M7 增加 `tile` 派遣模式 |
-| 异步长任务 + 幂等键 | 等 MCP 服务端提供“提交 / 查询 / 取消”能力后，在 M2 和 M3 中实现 |
-| 服务端传输契约自动发现 | `TransferAdapter` 新增 `resolveContract()` |
-| 分片 / 断点续传上传 | `TransferAdapter.uploadResumable()` |
-| 本地 GDAL 重型计算 | `ComputeBackend` 的 `gdal-local` 实现 |
-| MCP prompts | 用 `@earendil-works/pi-mcp` 建一条辅助连接，映射为斜杠命令 |
-| dataRole / bandSemantics 自动推断 | 账本字段已预留 |
-| 自动视觉自检流程 | 基于 `geo_view` 叠加结果 + 视觉角色 |
-| 行业 SOP Skills | 见 M12 的约定 |
-| 评测集 | 利用 plan metrics + manifest 数据 |
-| 向量记忆 | 在 M8 增加检索后端 |
-| 地图与对话双向联动 | 在地图上画 AOI 或点选位置，生成矢量资产后以 `@aid` 插入对话 |
-| 多用户部署 | 用户体系、工作区隔离、服务器端部署（当前只做本地优先 + token 共享） |
-| 后端瓦片服务 | 为大的非 COG 文件提供 XYZ 瓦片（目前用概览图 + 窗口视图代替） |
+| 大幅面分块 / 批量执行                                | v1 由远程服务自己做滑窗，或通过数组参数批量处理；将来在 M7 增加 `tile` 派遣模式              |
+| 异步长任务 + 幂等键                                  | 等 MCP 服务端提供“提交 / 查询 / 取消”能力后，在 M2 和 M3 中实现                              |
+| 服务端传输契约自动发现                               | `TransferAdapter` 新增 `resolveContract()`                                                 |
+| 分片 / 断点续传上传                                  | `TransferAdapter.uploadResumable()`                                                          |
+| 本地 GDAL 重型计算                                   | `ComputeBackend` 的 `gdal-local` 实现                                                      |
+| MCP prompts                                          | 用 `@earendil-works/pi-mcp` 建一条辅助连接，映射为斜杠命令                                   |
+| dataRole / bandSemantics 自动推断                    | 账本字段已预留                                                                                 |
+| 自动视觉自检流程                                     | 基于 `geo_view` 叠加结果 + 视觉角色                                                          |
+| 行业 SOP Skills                                      | 见 M12 的约定                                                                                  |
+| 评测集                                               | 利用 plan metrics + manifest 数据                                                              |
+| 向量记忆                                             | 在 M8 增加检索后端                                                                             |
+| 地图与对话双向联动                                   | 在地图上画 AOI 或点选位置，生成矢量资产后以 `@aid` 插入对话                                  |
+| 多用户部署                                           | 用户体系、工作区隔离、服务器端部署（当前只做本地优先 + token 共享）                            |
+| 后端瓦片服务                                         | 为大的非 COG 文件提供 XYZ 瓦片（目前用概览图 + 窗口视图代替）                                  |
 
 ---
 
 ## 附录 A · RSPi 与新版 ERS 的接口约定建议
 
-| 关注点 | RSPi 负责 | 对新版 ERS 的建议 |
-|---|---|---|
-| 定位 | 编排、资产治理、视觉核验、轻量勘查、交付 | 高性能算法推理、重型栅格预处理、模型管理 |
-| 资产引用 | 维护本地 ↔ 远程映射，通过 TransferAdapter 搬运数据 | 远程句柄使用独立的命名空间（例如 `ers://u/<id>`）；**路径字段不要加过严的 pattern**（或同时接受句柄格式），在 description 中说明格式即可 |
-| 工具契约 | 标准 MCP 发现、检索和审批 | 规范填写 `annotations`（readOnly / destructive / openWorld）；在 `structuredContent` 中返回产物清单（下载 URL、CRS、`bbox_wgs84`、`dataRole`） |
-| 长任务 | 进度展示、透传取消、状态恢复 | 高耗时 GPU 工具提供异步“提交 / 查询 / 取消”或幂等键 |
-| 传输 | 可插拔适配器 | 将来可以通过约定资源暴露上传/下载契约，供客户端自动发现 |
+| 关注点   | RSPi 负责                                           | 对新版 ERS 的建议                                                                                                                                      |
+| -------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 定位     | 编排、资产治理、视觉核验、轻量勘查、交付            | 高性能算法推理、重型栅格预处理、模型管理                                                                                                               |
+| 资产引用 | 维护本地 ↔ 远程映射，通过 TransferAdapter 搬运数据 | 远程句柄使用独立的命名空间（例如 `ers://u/<id>`）；**路径字段不要加过严的 pattern**（或同时接受句柄格式），在 description 中说明格式即可       |
+| 工具契约 | 标准 MCP 发现、检索和审批                           | 规范填写 `annotations`（readOnly / destructive / openWorld）；在 `structuredContent` 中返回产物清单（下载 URL、CRS、`bbox_wgs84`、`dataRole`） |
+| 长任务   | 进度展示、透传取消、状态恢复                        | 高耗时 GPU 工具提供异步“提交 / 查询 / 取消”或幂等键                                                                                                  |
+| 传输     | 可插拔适配器                                        | 将来可以通过约定资源暴露上传/下载契约，供客户端自动发现                                                                                                |
 
 ---
 
 ## 附录 B · 评审意见取舍记录
 
-| 评审意见 | 处理 |
-|---|---|
-| 路径正则碰撞 | ✅ 删除正则，改为账本映射判定（§3.4） |
-| 参数校验先于钩子执行 | ✅ **核实属实**，改为句柄优先（§3.4） |
-| 伴随文件不全 / 缓存失效 | ✅ 补全伴随文件、引入复合哈希和二级索引（§3.6） |
-| 传输协议写死 | ✅ TransferAdapter + 配置（§3.5） |
-| 大文件审批在子进程中死锁 | ✅ 父会话预暂存（M6/M7） |
-| 多进程并发竞态 | ✅ WAL、账本统一写入、plan 单点写入、跨进程单飞（§3.7、M7） |
-| 进程内子智能体 | ❌ 保留子进程（理由见 M7） |
-| Turf 坐标系陷阱 | ✅ CRS 守卫（M4） |
-| geotiff.js 能力越界 | ✅ 收缩边界 + ComputeBackend 演进位（M4） |
-| bashAllowlist 注入 | ✅ 元字符拦截 + 参数拆分匹配（M10） |
-| 未标注注解工具的默认策略 | ❌ 维持默认放行（用户决策），通过 rules 配置区分 |
-| 核实 `main()` 签名 | ❌ 无需处理：已从 `main.d.ts` 核实 |
-| 地理资产账本 | ✅ 采纳为核心（M3）；dataRole 和 bandSemantics v1 不自动推断 |
-| 视觉核验闭环 | ✅ 轻量版 `geo_view` + 图像预算（M5） |
-| 先勘查后规划 | ✅ 三阶段流程（M6） |
-| 单独的领域护栏层 | ❌ 不单独分层；检查放进工具内部（CRS 守卫、勘查时的有效率警告），再配合提示词约束 |
-| 分块 / codemode / 异步演进位 | ✅ 写入 §11 |
-| tool_search 中英文策略 | ✅ M2、M11 |
-| serve 上传、资产接口、会话回收 | ✅ M14（v3 并入 `rspi web`） |
-| 轻量指标字段 | ✅ M6、M13、M16 |
-| 记忆增加传感器/区域分类 | ❌ 由 `datasets.md` 覆盖 |
-| ERS 接口约定 | ✅ 附录 A |
-| 纠正：tool call 不会自动重试 | ✅ M2（修正 v1 文档中的错误描述） |
+| 评审意见                       | 处理                                                                              |
+| ------------------------------ | --------------------------------------------------------------------------------- |
+| 路径正则碰撞                   | ✅ 删除正则，改为账本映射判定（§3.4）                                            |
+| 参数校验先于钩子执行           | ✅ **核实属实**，改为句柄优先（§3.4）                                      |
+| 伴随文件不全 / 缓存失效        | ✅ 补全伴随文件、引入复合哈希和二级索引（§3.6）                                  |
+| 传输协议写死                   | ✅ TransferAdapter + 配置（§3.5）                                                |
+| 大文件审批在子进程中死锁       | ✅ 父会话预暂存（M6/M7）                                                          |
+| 多进程并发竞态                 | ✅ WAL、账本统一写入、plan 单点写入、跨进程单飞（§3.7、M7）                      |
+| 进程内子智能体                 | ❌ 保留子进程（理由见 M7）                                                        |
+| Turf 坐标系陷阱                | ✅ CRS 守卫（M4）                                                                 |
+| geotiff.js 能力越界            | ✅ 收缩边界 + ComputeBackend 演进位（M4）                                         |
+| bashAllowlist 注入             | ✅ 元字符拦截 + 参数拆分匹配（M10）                                               |
+| 未标注注解工具的默认策略       | ❌ 维持默认放行（用户决策），通过 rules 配置区分                                  |
+| 核实 `main()` 签名           | ❌ 无需处理：已从 `main.d.ts` 核实                                              |
+| 地理资产账本                   | ✅ 采纳为核心（M3）；dataRole 和 bandSemantics v1 不自动推断                      |
+| 视觉核验闭环                   | ✅ 轻量版 `geo_view` + 图像预算（M5）                                           |
+| 先勘查后规划                   | ✅ 三阶段流程（M6）                                                               |
+| 单独的领域护栏层               | ❌ 不单独分层；检查放进工具内部（CRS 守卫、勘查时的有效率警告），再配合提示词约束 |
+| 分块 / codemode / 异步演进位   | ✅ 写入 §11                                                                      |
+| tool_search 中英文策略         | ✅ M2、M11                                                                        |
+| serve 上传、资产接口、会话回收 | ✅ M14（v3 并入 `rspi web`）                                                    |
+| 轻量指标字段                   | ✅ M6、M13、M16                                                                   |
+| 记忆增加传感器/区域分类        | ❌ 由 `datasets.md` 覆盖                                                        |
+| ERS 接口约定                   | ✅ 附录 A                                                                         |
+| 纠正：tool call 不会自动重试   | ✅ M2（修正 v1 文档中的错误描述）                                                 |
 
 ---
 
 ## 附录 C · v3 变更清单（TUI → Web）
 
-| 项 | 变更 |
-|---|---|
-| 交互形态 | 取消 TUI 专属开发；新增 `rspi web`；Pi 自带的 TUI 只留作调试 |
-| 仓库 | 新增 `packages/server`、`packages/web`、`packages/protocol`；删除 `cli/serve` |
-| 接口层 | M14 改为 Web 后端，新增 M15 Web 前端，原 M15 可观测改为 M16 |
-| UI 状态推送 | 删除 widget 和 entry renderer；改为 `rspi-*` 条目（`entry_appended`）+ `tool_execution_update` + 扩展 UI 子协议 |
-| 审批 | 通过 Web 弹窗处理，不设超时，断线重连后再次弹出 |
-| 断线 | 事件环形缓冲 + `get_entries { since }` 恢复；空闲 TTL 回收 |
-| 影像显示 | OpenLayers 直读 COG/小 GeoTIFF；大的非 COG 文件用概览图 + 窗口视图 |
-| 风险 | 新增 §10 第 12–15 项 |
-| 演进位 | 新增：地图与对话联动、多用户部署、后端瓦片服务 |
+| 项               | 变更                                                                                                                                                                                                                                                                                                                                                 |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 交互形态         | 取消 TUI 专属开发；新增 `rspi web`；Pi 自带的 TUI 只留作调试                                                                                                                                                                                                                                                                                       |
+| 仓库             | 新增 `packages/server`、`packages/web`、`packages/protocol`；删除 `cli/serve`                                                                                                                                                                                                                                                                |
+| 接口层           | M14 改为 Web 后端，新增 M15 Web 前端，原 M15 可观测改为 M16                                                                                                                                                                                                                                                                                          |
+| UI 状态推送      | 删除 widget 和 entry renderer；改为 `rspi-*` 条目（`entry_appended`）+ `tool_execution_update` + 扩展 UI 子协议                                                                                                                                                                                                                                |
+| 审批             | 通过 Web 弹窗处理，不设超时，断线重连后再次弹出                                                                                                                                                                                                                                                                                                      |
+| 断线             | 事件环形缓冲 + `get_entries { since }` 恢复；空闲 TTL 回收                                                                                                                                                                                                                                                                                         |
+| 影像显示         | OpenLayers 直读 COG/小 GeoTIFF；大的非 COG 文件用概览图 + 窗口视图                                                                                                                                                                                                                                                                                   |
+| 风险             | 新增 §10 第 12–15 项                                                                                                                                                                                                                                                                                                                               |
+| 演进位           | 新增：地图与对话联动、多用户部署、后端瓦片服务                                                                                                                                                                                                                                                                                                       |
 | 已核实的 Pi 事实 | RPC 扩展 UI 支持 `select/confirm/input/editor`（对话框）和 `notify/setStatus/setWidget/setTitle/set_editor_text`（单向通知），其中 `setWidget` 只支持字符串行；`pi.appendEntry()` 会产生 RPC `entry_appended` 事件且不进入模型上下文；`get_entries` 支持 `since` 游标；`@earendil-works/pi-web-ui` 停在 0.75.3，没有跟进 1.x，不采用 |

@@ -1,6 +1,6 @@
 # 仓库指南
 
-本仓库为 **RSPi**（基于 `@earendil-works/pi-coding-agent@1.6.1` 的遥感 Agent），项目概览见 [README.md](./README.md)，架构设计以 [docs/architecture.md](./docs/architecture.md) 为准，联调与影像验证记录见 [docs/stage3/verification.md](./docs/stage3/verification.md)。
+本仓库为 **RSPi**（基于 `@earendil-works/pi-coding-agent@1.6.1` 的遥感 Agent），项目概览见 [README.md](./README.md)，架构设计以 [docs/architecture.md](./docs/architecture.md) 为准，前端界面设计规范见 [DESIGN.md](./DESIGN.md)，阶段 3 联调与影像验证归档见 [docs/archive/stage3/verification.md](./docs/archive/stage3/verification.md)。
 
 ## 项目结构 & 模块组织
 
@@ -11,7 +11,7 @@
 - `packages/core`：TypeBox 配置、`node:sqlite`（WAL）账本、`TransferAdapter` 与权限策略
 - `packages/extensions/*`：内联扩展（`permission/assets/plan/subagent/memory/report/context/prompt`）
 - `packages/geo`：纯 TS 勘查、CRS 守卫矢量与 `geo_view` 渲染
-- `resources/`：`rspi init` 模板；`docs/`：架构文档；测试置于各包 `src/**/*.test.ts`
+- `resources/`：`rspi init` 模板；`DESIGN.md`：前端界面设计规范；`docs/`：架构设计与归档文档；测试置于各包 `src/**/*.test.ts(x)`
 
 ## 构建、测试和开发命令
 
@@ -30,14 +30,14 @@
 
 ## 测试指南
 
-- 框架：Vitest，测试文件命名为 `*.test.ts`，通过 `pnpm test` 执行。
-- 关键模块需覆盖：扩展加载顺序与跨提供商工具 JSON Schema 审计、矢量 CRS 守卫、`bashAllowlist` 元字符拦截、SQLite WAL 单飞上传与伴随文件（含无扩展名 ENVI `.hdr`）路径改写，以及 Web 后端的会话池/断线恢复/审批挂起、显式项目信任与项目级 MCP 启停、Range 文件服务与 `realpath` 校验、栅格视图渲染与 CRS 查询。
+- 框架：Vitest，测试文件命名为 `*.test.ts` / `*.test.tsx`，通过 `pnpm test` 执行。
+- 关键模块需覆盖：扩展加载顺序与跨提供商工具 JSON Schema 审计、矢量 CRS 守卫、`bashAllowlist` 元字符拦截、SQLite WAL 单飞上传与伴随文件（含无扩展名 ENVI `.hdr`）路径改写，以及 Web 后端的会话池/断线恢复/审批挂起/归档只读/自动命名、显式项目信任与项目级 MCP/模型提供方/天地图底图设置读写、Range 文件服务与 `inputs/` 删除的 `realpath` 校验、栅格视图渲染与 CRS 查询，以及前端草稿会话、级联菜单安全三角区与 `design-lint.test.ts` 视觉规范校验。
 
 ## 架构与安全约束
 
 - 不 fork Pi、不做 TUI 专属开发；扩展严格按 `permission→assets→geo→plan→subagent→memory→report→context→prompt` 加载。
 - 核心代码禁止硬编码特定 MCP（如 ERS）路径正则；`geotiff.js` 仅限轻量窗口计算；`display_only` 资产禁入定量工具；文件接口强制 `realpath` 校验。
-- 后端的功能接口实现的技术细节不要以文字的形式在前端说明，前端只保留面向产品用户的简洁的功能使用。
+- 后端的功能接口实现的技术细节不要以文字的形式在前端说明，前端只保留面向产品用户的简洁的功能使用，并严格遵循 [DESIGN.md](./DESIGN.md)（Geist 字体、Reicon 图标、4px 栅格与 `design-lint.test.ts`）。
 
 ## 提交 & 提交请求指南
 
