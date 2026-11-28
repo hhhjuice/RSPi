@@ -1,4 +1,5 @@
 import { basename, join } from "node:path";
+import { loadConfig } from "@rspi/core";
 
 export interface AutoTitleRequest {
   agentDir: string;
@@ -126,14 +127,25 @@ export async function defaultGenerateSessionTitle(request: AutoTitleRequest): Pr
     });
 
     const candidates: Array<{ provider: string; modelId: string }> = [];
+    const pushCandidate = (provider: string, modelId: string) => {
+      if (!provider || !modelId) return;
+      if (!candidates.some((c) => c.provider === provider && c.modelId === modelId)) {
+        candidates.push({ provider, modelId });
+      }
+    };
+    const configuredTitleRole = loadConfig({ workspace: request.cwd, agentDir: request.agentDir }).config.roles.title?.trim();
+    if (configuredTitleRole) {
+      const split = configuredTitleRole.indexOf("/");
+      if (split > 0) {
+        pushCandidate(configuredTitleRole.slice(0, split), configuredTitleRole.slice(split + 1));
+      }
+    }
     if (request.model?.provider && request.model?.modelId) {
-      candidates.push(request.model);
+      pushCandidate(request.model.provider, request.model.modelId);
     }
     const globalSettings = SettingsManager.create(request.cwd, request.agentDir, { projectTrusted: false }).getGlobalSettings();
     if (globalSettings.defaultProvider && globalSettings.defaultModel) {
-      if (!candidates.some((c) => c.provider === globalSettings.defaultProvider && c.modelId === globalSettings.defaultModel)) {
-        candidates.push({ provider: globalSettings.defaultProvider, modelId: globalSettings.defaultModel });
-      }
+      pushCandidate(globalSettings.defaultProvider, globalSettings.defaultModel);
     }
 
     let targetModel: ReturnType<typeof runtime.getModel>;

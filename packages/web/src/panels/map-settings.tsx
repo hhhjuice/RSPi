@@ -94,8 +94,8 @@ export function MapSettings() {
   }
 
   return (
-    <div className="flex flex-col gap-12">
-      <div className="flex min-h-10 items-center justify-between gap-4 pr-12">
+    <div className="flex min-w-0 flex-col gap-12">
+      <div className="sticky top-0 z-10 -mx-10 -mb-4 flex min-h-10 items-center justify-between gap-4 bg-surface pb-4 pl-10 pr-24 pt-6">
         <h3 className="text-lg font-semibold text-foreground">地图</h3>
       </div>
 

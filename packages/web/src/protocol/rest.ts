@@ -173,6 +173,122 @@ export interface MapSettingsUpdatePayload {
   tiandituStyle?: TiandituStyle;
 }
 
+export type ToolCatalogGroup = "pattern" | "builtin" | "geo" | "workflow" | "mcp";
+
+export interface ToolCatalogEntry {
+  id: string;
+  label: string;
+  group: ToolCatalogGroup;
+  server?: string;
+}
+
+export interface ToolCatalogResponse {
+  tools: ToolCatalogEntry[];
+}
+
+export interface AgentRolesConfig {
+  vision: string | null;
+}
+
+export interface AgentSettingsResponse {
+  roles: AgentRolesConfig;
+  subagent: {
+    maxConcurrency: number;
+  };
+  language: string;
+  memory: {
+    reflectOnSessionEnd: boolean;
+  };
+  appendSystemPrompt: string;
+  appendSystemPromptCustomized: boolean;
+}
+
+export interface AgentSettingsUpdatePayload {
+  roles?: Partial<AgentRolesConfig>;
+  subagent?: {
+    maxConcurrency: number;
+  };
+  language?: string;
+  memory?: {
+    reflectOnSessionEnd: boolean;
+  };
+  appendSystemPrompt?: string;
+}
+
+export interface SubagentRoleItem {
+  name: string;
+  description: string;
+  tools: string[];
+  model?: string;
+  maxTurns: number;
+  prompt: string;
+  scope: "global" | "project";
+  builtin: boolean;
+  customized: boolean;
+  overriddenByProject: boolean;
+  editable: boolean;
+  deletable: boolean;
+}
+
+export interface SubagentsListResponse {
+  roles: SubagentRoleItem[];
+  canWriteProject: boolean;
+}
+
+export interface SubagentWritePayload {
+  name?: string;
+  scope: "global" | "project";
+  projectId?: string;
+  description: string;
+  tools: string[];
+  model?: string | null;
+  maxTurns: number;
+  prompt: string;
+}
+
+export type SkillScope = "global" | "project";
+export type SkillOrigin = "managed" | "agents" | "package";
+
+export interface SkillItem {
+  id: string;
+  name: string;
+  description: string;
+  scope: SkillScope;
+  origin: SkillOrigin;
+  enabled: boolean;
+  disableModelInvocation: boolean;
+  editable: boolean;
+  deletable: boolean;
+  toggleable: boolean;
+  fileCount: number;
+  shadowedByProject: boolean;
+}
+
+export interface SkillDetail extends SkillItem {
+  content: string;
+}
+
+export interface SkillsListResponse {
+  skills: SkillItem[];
+  canWriteProject: boolean;
+}
+
+export interface SkillCreatePayload {
+  name: string;
+  description: string;
+  content: string;
+  disableModelInvocation?: boolean;
+  scope: SkillScope;
+  projectId?: string;
+}
+
+export interface SkillUpdatePayload {
+  description: string;
+  content: string;
+  disableModelInvocation?: boolean;
+  projectId?: string;
+}
+
 export function fileUrl(projectId: string, path: string, download = false): string {
   if (path.split("/").some(segment => segment === ".." || segment === ".")) return "#";
   return `/api/files/${encodeURIComponent(projectId)}/${path.split("/").map(encodeURIComponent).join("/")}${download ? "?download" : ""}`;
@@ -375,6 +491,61 @@ export function createRestApi(fetchImpl: FetchLike = globalThis.fetch.bind(globa
     },
     getMcpSettings(projectId?: string): Promise<McpStatusResponse> {
       return request("GET", `/api/settings/mcp${buildQuery({ projectId })}`);
+    },
+    getToolCatalog(projectId?: string): Promise<ToolCatalogResponse> {
+      return request("GET", `/api/settings/tools${buildQuery({ projectId })}`);
+    },
+    getAgentSettings(): Promise<AgentSettingsResponse> {
+      return request("GET", "/api/settings/agent");
+    },
+    updateAgentSettings(payload: AgentSettingsUpdatePayload): Promise<AgentSettingsResponse> {
+      return request("PUT", "/api/settings/agent", payload);
+    },
+    resetAppendSystemPrompt(): Promise<AgentSettingsResponse> {
+      return request("POST", "/api/settings/agent/prompt/reset");
+    },
+    listSubagents(projectId?: string): Promise<SubagentsListResponse> {
+      return request("GET", `/api/settings/subagents${buildQuery({ projectId })}`);
+    },
+    createSubagent(payload: SubagentWritePayload): Promise<SubagentRoleItem> {
+      return request("POST", "/api/settings/subagents", payload);
+    },
+    updateSubagent(name: string, payload: Omit<SubagentWritePayload, "name">): Promise<SubagentRoleItem> {
+      return request("PUT", `/api/settings/subagents/${encodeURIComponent(name)}`, payload);
+    },
+    deleteSubagent(name: string, scope: "global" | "project", projectId?: string): Promise<void> {
+      return request(
+        "DELETE",
+        `/api/settings/subagents/${encodeURIComponent(name)}${buildQuery({ scope, projectId })}`,
+      );
+    },
+    resetSubagent(name: string): Promise<SubagentRoleItem> {
+      return request("POST", `/api/settings/subagents/${encodeURIComponent(name)}/reset`);
+    },
+    listSkills(projectId?: string): Promise<SkillsListResponse> {
+      return request("GET", `/api/settings/skills${buildQuery({ projectId })}`);
+    },
+    getSkill(id: string, projectId?: string): Promise<SkillDetail> {
+      return request("GET", `/api/settings/skills/${encodeURIComponent(id)}${buildQuery({ projectId })}`);
+    },
+    createSkill(payload: SkillCreatePayload): Promise<SkillItem> {
+      return request("POST", "/api/settings/skills", payload);
+    },
+    updateSkill(id: string, payload: SkillUpdatePayload): Promise<SkillDetail> {
+      return request("PUT", `/api/settings/skills/${encodeURIComponent(id)}`, payload);
+    },
+    setSkillEnabled(id: string, enabled: boolean, projectId?: string): Promise<{ id: string; enabled: boolean }> {
+      return request(
+        "PUT",
+        `/api/settings/skills/${encodeURIComponent(id)}/enabled`,
+        projectId ? { enabled, projectId } : { enabled },
+      );
+    },
+    deleteSkill(id: string, projectId?: string): Promise<void> {
+      return request("DELETE", `/api/settings/skills/${encodeURIComponent(id)}${buildQuery({ projectId })}`);
+    },
+    importSkill(body: FormData): Promise<SkillItem> {
+      return request("POST", "/api/settings/skills/import", body);
     },
   };
 }

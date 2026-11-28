@@ -31,7 +31,7 @@ export function DialogContent({
       <DialogOverlay />
       <DialogPrimitive.Content
         className={cn(
-          "fixed left-1/2 top-1/2 z-50 grid max-h-[88vh] w-[calc(100%-32px)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-6 overflow-y-auto rounded-4xl bg-surface p-8 shadow-overlay animate-popover-in focus:outline-none",
+          "fixed left-1/2 top-1/2 z-50 grid max-h-[88vh] w-[calc(100%-32px)] max-w-lg -translate-x-1/2 -translate-y-1/2 grid-cols-1 gap-6 overflow-y-auto rounded-4xl bg-surface p-8 shadow-overlay animate-popover-in focus:outline-none",
           className,
         )}
         {...props}
@@ -40,7 +40,7 @@ export function DialogContent({
         {!hideClose && (
           <DialogPrimitive.Close
             aria-label="关闭弹窗"
-            className="absolute right-6 top-6 flex size-10 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-fill hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 cursor-pointer"
+            className="absolute right-6 top-6 z-20 flex size-10 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-fill hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 cursor-pointer"
           >
             <X />
           </DialogPrimitive.Close>

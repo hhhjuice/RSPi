@@ -1,10 +1,12 @@
 import { useCallback, useState } from "react";
 import { AlertCircle, Plus, Trash2, X } from "@/components/icons";
+import { ToolPicker } from "@/components/tool-picker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { useToolCatalog } from "@/hooks/use-tool-catalog";
 import { cn } from "@/lib/utils";
 import { restApi, type MemoryFile } from "@/protocol/rest";
 import type { SettingsSectionId } from "@/stores/layout-store";
@@ -60,10 +62,10 @@ function normalizePermissions(raw: Record<string, unknown> | undefined): Permiss
   return { rules, bashAllowlist, uploadConfirmBytes };
 }
 
-/** 设置页标题行：右侧留出弹窗关闭按钮的位置。 */
+/** 设置页标题行：吸顶对齐弹窗关闭按钮，右侧预留关闭按钮空间。 */
 function SettingsHeading({ title, children }: { title: string; children?: React.ReactNode }) {
   return (
-    <div className="flex min-h-10 items-center justify-between gap-4 pr-12">
+    <div className="sticky top-0 z-10 -mx-10 -mb-4 flex min-h-10 items-center justify-between gap-4 bg-surface pb-4 pl-10 pr-24 pt-6">
       <h3 className="text-lg font-semibold text-foreground">{title}</h3>
       {children && <div className="flex shrink-0 items-center gap-2">{children}</div>}
     </div>
@@ -95,9 +97,10 @@ const ACTION_OPTIONS = [
   ["deny", "拒绝"],
 ] as const;
 
-function PermissionsSettings() {
+function PermissionsSettings({ projectId }: { projectId?: string }) {
   const version = useWorkspaceVersion("settings/permissions");
   const { data, error, reload } = useResource(restApi.getPermissions, version);
+  const { items: toolCatalog, mcpLoading } = useToolCatalog(projectId);
   const [advancedMode, setAdvancedMode] = useState(false);
   const [draft, setDraft] = useState<PermissionsDraft | null>(null);
   const [newCmd, setNewCmd] = useState("");
@@ -264,18 +267,20 @@ function PermissionsSettings() {
               <div className="flex flex-col gap-2">
                 {activeForm.rules.map((rule, index) => (
                   <div key={index} className="group flex items-center gap-4">
-                    <Input
-                      aria-label={`规则工具 ${index + 1}`}
+                    <ToolPicker
+                      ariaLabel={`规则工具 ${index + 1}`}
                       value={rule.tool}
-                      onChange={(e) =>
+                      items={toolCatalog}
+                      mcpLoading={mcpLoading}
+                      disabled={!data || busy}
+                      onChange={(tool) =>
                         updateForm((prev) => ({
                           ...prev,
                           rules: prev.rules.map((item, i) =>
-                            i === index ? { ...item, tool: e.target.value } : item,
+                            i === index ? { ...item, tool } : item,
                           ),
                         }))
                       }
-                      className="flex-1 font-mono"
                     />
                     <div className="flex shrink-0 items-center gap-4" role="group" aria-label={`规则动作 ${index + 1}`}>
                       {ACTION_OPTIONS.map(([action, label]) => (
@@ -428,8 +433,8 @@ function MemorySettings({ projectId }: { projectId?: string }) {
 }
 
 const navItems: ReadonlyArray<{ id: SettingsSectionId; label: string }> = [
-  { id: "model", label: "模型" },
-  { id: "mcp", label: "MCP" },
+  { id: "model", label: "模型&智能体" },
+  { id: "mcp", label: "连接器&技能" },
   { id: "map", label: "地图" },
   { id: "permissions", label: "安全与审批" },
   { id: "memory", label: "项目记忆" },
@@ -451,7 +456,7 @@ export function SettingsPanel({ projectId, section, onSectionChange }: SettingsP
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col sm:flex-row">
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-col sm:flex-row">
       <nav
         aria-label="设置类别"
         className="flex shrink-0 gap-1 p-6 sm:w-56 sm:flex-col"
@@ -477,13 +482,17 @@ export function SettingsPanel({ projectId, section, onSectionChange }: SettingsP
         })}
       </nav>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-10 pb-10 pt-6">
-        {activeSection === "model" && <ModelSettings />}
+      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-10 pb-10">
+        {activeSection === "model" && (
+          <ModelSettings key={`${projectId ?? "global"}:${trustVersion}`} projectId={projectId ?? undefined} />
+        )}
         {activeSection === "mcp" && (
           <McpSettings key={`${projectId ?? "global"}:${trustVersion}`} projectId={projectId ?? undefined} />
         )}
         {activeSection === "map" && <MapSettings />}
-        {activeSection === "permissions" && <PermissionsSettings />}
+        {activeSection === "permissions" && (
+          <PermissionsSettings key={`${projectId ?? "global"}:${trustVersion}`} projectId={projectId ?? undefined} />
+        )}
         {activeSection === "memory" && <MemorySettings projectId={projectId ?? undefined} />}
       </div>
     </div>

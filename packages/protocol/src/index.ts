@@ -32,7 +32,9 @@ export interface RspiEntryData {
   "rspi-report": { taskId: string; path: string; summary: string; artifacts?: string[] };
   "rspi-files": { paths: string[] };
   "rspi-memory": { path: string; scope?: "project" | "global" };
-  "rspi-settings": { section: "models" | "permissions" | "mcp" | "map" | "project-trust" };
+  "rspi-settings": {
+    section: "models" | "agents" | "permissions" | "mcp" | "skills" | "map" | "project-trust";
+  };
   "rspi-permission": { mode: PermissionMode };
 }
 

@@ -19,3 +19,21 @@ export { planningAllowsTool, sessionPlanningReadOnly, setSessionPlanningReadOnly
 export { stageAssets, type StageOptions } from "./transfer/stage.js";
 export { HttpTransferAdapter, type DownloadRef, type TransferAdapter, type XferCtx } from "./transfer/http.js";
 export { downloadArtifact } from "./transfer/artifacts.js";
+export {
+  STATIC_TOOL_CATALOG,
+  type ToolCatalogEntry,
+  type ToolCatalogGroup,
+} from "./tool-catalog.js";
+export {
+  BUILTIN_SUBAGENT_NAMES,
+  isBuiltinSubagentName,
+  normalizeSubagentTools,
+  parseSubagentMarkdown,
+  serializeSubagentMarkdown,
+  SUBAGENT_DEFAULT_MAX_TURNS,
+  SUBAGENT_MAX_TURNS_LIMIT,
+  SUBAGENT_NAME_RE,
+  SUBAGENT_TOOL_RE,
+  type BuiltinSubagentName,
+  type SubagentRoleDefinition,
+} from "./subagent-roles.js";

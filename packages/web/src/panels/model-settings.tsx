@@ -40,6 +40,7 @@ import {
 } from "@/protocol/rest";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceVersion } from "@/stores/workspace-store";
+import { AgentSettingsSection } from "./agent-settings-section";
 import { errorMessage, useResource } from "./use-resource";
 
 const API_OPTIONS = [
@@ -149,7 +150,7 @@ function groupModelsByProvider(
   return [...map.values()];
 }
 
-export function ModelSettings() {
+export function ModelSettings({ projectId }: { projectId?: string }) {
   const { data, error, reload } = useResource(
     restApi.getModelSettings,
     useWorkspaceVersion("settings/models"),
@@ -449,13 +450,9 @@ export function ModelSettings() {
     : "";
 
   return (
-    <div className="flex flex-col gap-12">
-      <div className="flex min-h-10 items-center justify-between gap-4 pr-12">
-        <h3 className="text-lg font-semibold text-foreground">模型</h3>
-        <Button size="sm" variant="secondary" onClick={openCreateProvider} disabled={!data}>
-          <Plus />
-          添加提供商
-        </Button>
+    <div className="flex min-w-0 flex-col gap-12">
+      <div className="sticky top-0 z-10 -mx-10 -mb-4 flex min-h-10 items-center justify-between gap-4 bg-surface pb-4 pl-10 pr-24 pt-6">
+        <h3 className="text-lg font-semibold text-foreground">模型&智能体</h3>
       </div>
 
       {error && (
@@ -568,12 +565,18 @@ export function ModelSettings() {
 
       {/* 提供商列表 */}
       <section className="flex flex-col gap-4">
-        <h4 className="text-base font-medium text-foreground">
-          提供商
-          {providers.length > 0 && (
-            <span className="ml-2 text-sm font-normal text-muted-foreground">{providers.length}</span>
-          )}
-        </h4>
+        <div className="flex min-h-9 items-center justify-between gap-4">
+          <h4 className="text-base font-medium text-foreground">
+            提供商
+            {providers.length > 0 && (
+              <span className="ml-2 text-sm font-normal text-muted-foreground">{providers.length}</span>
+            )}
+          </h4>
+          <Button size="sm" variant="secondary" onClick={openCreateProvider} disabled={!data}>
+            <Plus />
+            添加提供商
+          </Button>
+        </div>
 
         {!data && !error ? (
           <p className="text-sm text-muted-foreground">加载中…</p>
@@ -641,6 +644,8 @@ export function ModelSettings() {
           {notice}
         </p>
       )}
+
+      <AgentSettingsSection projectId={projectId} models={models} providers={providers} />
 
       {/* 添加 / 编辑提供商对话框 */}
       <Dialog

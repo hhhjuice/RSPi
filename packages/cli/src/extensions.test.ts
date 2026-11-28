@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { upsertAsset } from "@rspi/core";
+import { STATIC_TOOL_CATALOG, upsertAsset } from "@rspi/core";
 import { expect, test, vi } from "vitest";
 import { extensionHarness } from "./__fixtures__/extension-harness.js";
 import { buildExtensions } from "./extensions.js";
@@ -45,6 +45,9 @@ test("all registered extension tool schemas use cross-provider JSON Schema (obje
     }
     expect(h.toolSchemas.size).toBeGreaterThanOrEqual(19);
     expect(issues).toEqual([]);
+    const catalogIds = new Set(STATIC_TOOL_CATALOG.map((item) => item.id));
+    const missingFromCatalog = Array.from(h.toolSchemas.keys()).filter((name) => !catalogIds.has(name));
+    expect(missingFromCatalog).toEqual([]);
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }

@@ -107,4 +107,60 @@ describe("defaultGenerateSessionTitle", () => {
     const sentMax = Number(capturedBody?.max_completion_tokens ?? capturedBody?.max_tokens ?? 0);
     expect(sentMax).toBeGreaterThanOrEqual(1024);
   });
+
+  it("prefers roles.title over the session model and falls back when roles.title is unavailable", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rspi-autotitle-role-"));
+    dirs.push(dir);
+    await writeFile(
+      join(dir, "models.json"),
+      JSON.stringify({
+        providers: {
+          local: {
+            baseUrl: "http://127.0.0.1:9999/v1",
+            api: "openai-completions",
+            apiKey: "not-needed",
+            models: [
+              { id: "main-model", name: "Main", reasoning: false, input: ["text"] },
+              { id: "fast-title", name: "Fast Title", reasoning: false, input: ["text"] },
+            ],
+          },
+        },
+      }),
+    );
+    await writeFile(join(dir, "rspi.json"), JSON.stringify({ roles: { title: "local/fast-title" } }));
+
+    const requestedModels: string[] = [];
+    const sse = [
+      'data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"fast-title","choices":[{"index":0,"delta":{"content":"洪水淹没范围评估"},"finish_reason":null}]}\n\n',
+      'data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"fast-title","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+      "data: [DONE]\n\n",
+    ].join("");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      if (typeof init?.body === "string") {
+        const parsed = JSON.parse(init.body) as { model?: string };
+        if (parsed.model) requestedModels.push(parsed.model);
+      }
+      return new Response(sse, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+    });
+
+    const preferred = await defaultGenerateSessionTitle({
+      agentDir: dir,
+      cwd: dir,
+      model: { provider: "local", modelId: "main-model" },
+      userText: "帮我评估一下鄱阳湖区域洪水淹没面积",
+    });
+    expect(preferred).toBe("洪水淹没范围评估");
+    expect(requestedModels).toEqual(["fast-title"]);
+
+    // Unavailable roles.title falls back to active session model
+    await writeFile(join(dir, "rspi.json"), JSON.stringify({ roles: { title: "local/missing-model" } }));
+    const fallback = await defaultGenerateSessionTitle({
+      agentDir: dir,
+      cwd: dir,
+      model: { provider: "local", modelId: "main-model" },
+      userText: "帮我评估一下鄱阳湖区域洪水淹没面积",
+    });
+    expect(fallback).toBe("洪水淹没范围评估");
+    expect(requestedModels).toEqual(["fast-title", "main-model"]);
+  });
 });

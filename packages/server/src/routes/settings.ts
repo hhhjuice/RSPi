@@ -1,12 +1,21 @@
 import { execFile } from "node:child_process";
 import { lstat, realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { isValidGlobalConfig, loadConfig, RspiConfigSchema, TiandituStyleSchema, type TiandituStyle } from "@rspi/core";
+import {
+  isValidGlobalConfig,
+  loadConfig,
+  RspiConfigSchema,
+  STATIC_TOOL_CATALOG,
+  TiandituStyleSchema,
+  type TiandituStyle,
+  type ToolCatalogEntry,
+} from "@rspi/core";
 import type { WorkspaceChange } from "@rspi/protocol";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { Value } from "typebox/value";
 import { ensureProjectDirectory, fileError, resolveAllowedFile } from "../files/paths.js";
+import { agentRoutes } from "./agents.js";
 import { jsonObject, updateJson } from "./json-store.js";
 import {
   deleteModelProvider,
@@ -17,10 +26,11 @@ import {
   type ProviderWriteInput,
 } from "./model-providers.js";
 import { loadMcpConfig, mcpProbeTrust, validateMcpServerConfig } from "./pi-mcp.js";
+import { skillRoutes } from "./skills.js";
 
 interface SettingsOptions {
   notify?: (change: WorkspaceChange, projectId?: string) => void;
-  onConfigChanged?: (section: "models" | "mcp", projectId?: string) => void;
+  onConfigChanged?: (section: "models" | "agents" | "mcp" | "skills", projectId?: string) => void;
   agentDir: string;
   cliPath: string;
   cwd: string;
@@ -637,5 +647,35 @@ export function settingsRoutes(options: SettingsOptions): Hono {
     options.notify?.({ customType: "rspi-settings", data: { section: "map" } });
     return c.json(readEffectiveMapSettings());
   });
+  app.get("/api/settings/tools", async (c) => {
+    const projectId = c.req.query("projectId");
+    let rootPath = cwd;
+    let trusted = false;
+    if (projectId !== undefined && projectId !== "") {
+      const project = await mcpProject(projectId);
+      ensureCurrentTrust(project);
+      rootPath = project.rootPath;
+      trusted = project.trusted;
+    }
+    const tools: ToolCatalogEntry[] = [...STATIC_TOOL_CATALOG];
+    const seen = new Set(tools.map((item) => item.id));
+    const loaded = await loadMcpConfig({ agentDir, cwd: rootPath, projectTrusted: trusted });
+    for (const entry of loaded.servers) {
+      const id = `mcp__${mcpNamespace(entry.name)}__*`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      tools.push({
+        id,
+        label: `${entry.name} 全部工具`,
+        group: "mcp",
+        server: entry.name,
+      });
+    }
+    return c.json({ tools });
+  });
+
+  app.route("/", agentRoutes(options));
+  app.route("/", skillRoutes(options));
+
   return app;
 }

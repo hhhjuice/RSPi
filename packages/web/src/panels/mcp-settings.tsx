@@ -28,6 +28,7 @@ import {
 } from "@/protocol/rest";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceVersion } from "@/stores/workspace-store";
+import { SkillsSection } from "./skills-section";
 import { errorMessage, useResource } from "./use-resource";
 
 const EXPOSURE_OPTIONS = [
@@ -208,7 +209,7 @@ export function McpSettings({ projectId }: { projectId?: string }) {
     if (!form || submitting) return;
     const name = form.name.trim();
     if (!name) {
-      setFormError("请输入 MCP 服务名称");
+      setFormError("请输入连接器名称");
       return;
     }
     const timeoutNum = form.timeout.trim() ? Number(form.timeout.trim()) : undefined;
@@ -256,7 +257,7 @@ export function McpSettings({ projectId }: { projectId?: string }) {
           ...common,
           ...(projectId ? { projectId } : {}),
         });
-        setNotice(`已更新 MCP「${name}」`);
+        setNotice(`已更新连接器「${name}」`);
       } else {
         await restApi.createMcpServer({
           name,
@@ -264,7 +265,7 @@ export function McpSettings({ projectId }: { projectId?: string }) {
           ...(form.scope === "project" && projectId ? { projectId } : {}),
           ...common,
         });
-        setNotice(`已添加 MCP「${name}」`);
+        setNotice(`已添加连接器「${name}」`);
       }
       setEditorOpen(false);
       setForm(null);
@@ -282,7 +283,7 @@ export function McpSettings({ projectId }: { projectId?: string }) {
     setNotice("");
     try {
       await restApi.deleteMcpServer(deletingName, projectId);
-      setNotice(`已删除 MCP「${deletingName}」`);
+      setNotice(`已删除连接器「${deletingName}」`);
       setDeletingName(null);
       reloadAll();
     } catch (e) {
@@ -297,116 +298,131 @@ export function McpSettings({ projectId }: { projectId?: string }) {
   const loadingInitial = configData === undefined && statusData === undefined && !statusError;
 
   return (
-    <div className="flex flex-col gap-12">
-      <div className="flex min-h-10 items-center justify-between gap-4 pr-12">
-        <h3 className="text-lg font-semibold text-foreground">MCP</h3>
-        <div className="flex shrink-0 items-center gap-2">
-          <Button size="icon" variant="ghost" aria-label="刷新" title="刷新" onClick={reloadAll}>
-            <RefreshCw />
-          </Button>
-          <Button size="sm" variant="secondary" onClick={openCreate}>
-            <Plus />
-            添加 MCP
-          </Button>
-        </div>
+    <div className="flex min-w-0 flex-col gap-12">
+      <div className="sticky top-0 z-10 -mx-10 -mb-4 flex min-h-10 items-center justify-between gap-4 bg-surface pb-4 pl-10 pr-24 pt-6">
+        <h3 className="text-lg font-semibold text-foreground">连接器&技能</h3>
       </div>
 
-      {statusError && (
-        <div role="alert" className="flex items-center gap-2 text-sm text-foreground">
-          <AlertCircle className="text-destructive" />
-          <span className="min-w-0 break-words">{statusError}</span>
+      {/* 连接器列表 */}
+      <section className="flex min-w-0 flex-col gap-4">
+        <div className="flex min-h-9 items-center justify-between gap-4">
+          <h4 className="text-base font-medium text-foreground">
+            连接器
+            {mergedServers.length > 0 && (
+              <span className="ml-2 text-sm font-normal text-muted-foreground">{mergedServers.length}</span>
+            )}
+          </h4>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button size="icon" variant="ghost" aria-label="刷新" title="刷新" onClick={reloadAll}>
+              <RefreshCw />
+            </Button>
+            <Button size="sm" variant="secondary" onClick={openCreate}>
+              <Plus />
+              添加连接器
+            </Button>
+          </div>
         </div>
-      )}
 
-      {loadingInitial && <p className="text-sm text-muted-foreground">加载中…</p>}
+        {statusError && (
+          <div role="alert" className="flex items-center gap-2 text-sm text-foreground">
+            <AlertCircle className="text-destructive" />
+            <span className="min-w-0 break-words">{statusError}</span>
+          </div>
+        )}
 
-      {!loadingInitial && mergedServers.length === 0 && (
-        <p className="text-sm text-muted-foreground">暂无 MCP 服务</p>
-      )}
+        {loadingInitial && <p className="text-sm text-muted-foreground">加载中…</p>}
 
-      {mergedServers.length > 0 && (
-        <div className="flex flex-col gap-2">
-          {mergedServers.map((s) => {
-            const meta = serviceStatusMeta(s.state, s.enabled);
-            const cfg = s.config;
-            const endpointSummary = cfg
-              ? cfg.transport === "http"
-                ? cfg.url
-                : [cfg.command, ...(cfg.args ?? [])].filter(Boolean).join(" ")
-              : undefined;
-            const detailParts = [
-              cfg ? (cfg.transport === "http" ? "HTTP" : "本地命令") : null,
-              cfg ? (cfg.scope === "project" ? "当前项目" : cfg.scope === "extension" ? "内置" : "全局") : null,
-              `${s.tools.length} 项能力`,
-              endpointSummary ?? null,
-            ].filter(Boolean);
+        {!loadingInitial && mergedServers.length === 0 && (
+          <p className="text-sm text-muted-foreground">暂无连接器</p>
+        )}
 
-            return (
-              <div
-                key={s.name}
-                className="group -mx-3 flex min-h-14 items-center justify-between gap-4 rounded-xl px-3 py-2 transition-colors hover:bg-fill"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-3">
-                    <span className="truncate text-base font-medium text-foreground">
-                      {s.name}
-                    </span>
-                    <span
-                      className={cn(
-                        "shrink-0 text-sm",
-                        meta.online ? "font-medium text-primary" : "text-muted-foreground",
-                      )}
-                    >
-                      {meta.label}
-                    </span>
-                  </div>
-                  <p className="truncate text-sm text-muted-foreground" title={endpointSummary}>
-                    {detailParts.join(" · ")}
-                  </p>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  {cfg?.editable && (
-                    <div className="flex items-center gap-1">
-                      <Button
-                        size="icon-sm"
-                        variant="ghost"
-                        className="reveal hover:bg-fill-strong"
-                        aria-label={`编辑 MCP ${s.name}`}
-                        onClick={() => openEdit(cfg)}
+        {mergedServers.length > 0 && (
+          <div className="flex flex-col gap-2">
+            {mergedServers.map((s) => {
+              const meta = serviceStatusMeta(s.state, s.enabled);
+              const cfg = s.config;
+              const endpointSummary = cfg
+                ? cfg.transport === "http"
+                  ? cfg.url
+                  : [cfg.command, ...(cfg.args ?? [])].filter(Boolean).join(" ")
+                : undefined;
+              const detailParts = [
+                cfg ? (cfg.transport === "http" ? "HTTP" : "本地命令") : null,
+                cfg ? (cfg.scope === "project" ? "当前项目" : cfg.scope === "extension" ? "内置" : "全局") : null,
+                `${s.tools.length} 项能力`,
+                endpointSummary ?? null,
+              ].filter(Boolean);
+
+              return (
+                <div
+                  key={s.name}
+                  className="group -mx-3 flex min-h-14 items-center justify-between gap-4 rounded-xl px-3 py-2 transition-colors hover:bg-fill"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-3">
+                      <span className="truncate text-base font-medium text-foreground">
+                        {s.name}
+                      </span>
+                      <span
+                        className={cn(
+                          "shrink-0 text-sm",
+                          meta.online ? "font-medium text-primary" : "text-muted-foreground",
+                        )}
                       >
-                        <Pencil />
-                      </Button>
-                      <Button
-                        size="icon-sm"
-                        variant="ghost"
-                        className="reveal hover:bg-fill-strong"
-                        aria-label={`删除 MCP ${s.name}`}
-                        onClick={() => setDeletingName(s.name)}
-                      >
-                        <Trash2 />
-                      </Button>
+                        {meta.label}
+                      </span>
                     </div>
-                  )}
-                  <Switch
-                    aria-label={`${s.enabled ? "停用" : "启用"} ${s.name}`}
-                    checked={s.enabled}
-                    disabled={busyName !== null}
-                    onCheckedChange={(checked) => void toggle(s.name, checked)}
-                  />
+                    <p className="truncate text-sm text-muted-foreground" title={endpointSummary}>
+                      {detailParts.join(" · ")}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {cfg?.editable && (
+                      <div className="flex items-center gap-1">
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          className="reveal hover:bg-fill-strong"
+                          aria-label={`编辑连接器 ${s.name}`}
+                          onClick={() => openEdit(cfg)}
+                        >
+                          <Pencil />
+                        </Button>
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          className="reveal hover:bg-fill-strong"
+                          aria-label={`删除连接器 ${s.name}`}
+                          onClick={() => setDeletingName(s.name)}
+                        >
+                          <Trash2 />
+                        </Button>
+                      </div>
+                    )}
+                    <Switch
+                      aria-label={`${s.enabled ? "停用" : "启用"} ${s.name}`}
+                      checked={s.enabled}
+                      disabled={busyName !== null}
+                      onCheckedChange={(checked) => void toggle(s.name, checked)}
+                    />
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
+              );
+            })}
+          </div>
+        )}
 
-      {notice && (
-        <p role="status" className="text-sm text-muted-foreground">
-          {notice}
-        </p>
-      )}
+        {notice && (
+          <p role="status" className="text-sm text-muted-foreground">
+            {notice}
+          </p>
+        )}
+      </section>
 
-      {/* 添加 / 编辑 MCP 对话框 */}
+      {/* 技能列表 */}
+      <SkillsSection projectId={projectId} />
+
+      {/* 添加 / 编辑连接器对话框 */}
       <Dialog
         open={editorOpen}
         onOpenChange={(open) => {
@@ -418,9 +434,9 @@ export function McpSettings({ projectId }: { projectId?: string }) {
       >
         <DialogContent className="max-w-xl">
           <DialogHeader>
-            <DialogTitle>{form?.editing ? `编辑 MCP · ${form.name}` : "添加 MCP"}</DialogTitle>
+            <DialogTitle>{form?.editing ? `编辑连接器 · ${form.name}` : "添加连接器"}</DialogTitle>
             <DialogDescription>
-              {form?.editing ? "编辑 MCP 服务配置" : "添加 MCP 服务配置"}
+              {form?.editing ? "编辑连接器配置" : "添加连接器配置"}
             </DialogDescription>
           </DialogHeader>
 
@@ -435,9 +451,9 @@ export function McpSettings({ projectId }: { projectId?: string }) {
 
               <div className="flex flex-col gap-4">
                 <div className="flex flex-col gap-2">
-                  <label className="text-sm font-medium text-foreground">服务名称</label>
+                  <label className="text-sm font-medium text-foreground">连接器名称</label>
                   <Input
-                    aria-label="MCP 服务名称"
+                    aria-label="连接器名称"
                     disabled={form.editing}
                     value={form.name}
                     onChange={(e) => setForm({ ...form, name: e.target.value })}
@@ -507,7 +523,7 @@ export function McpSettings({ projectId }: { projectId?: string }) {
                     <div className="flex flex-col gap-2">
                       <label className="text-sm font-medium text-foreground">服务地址</label>
                       <Input
-                        aria-label="MCP 服务地址"
+                        aria-label="连接器地址"
                         value={form.url}
                         onChange={(e) => setForm({ ...form, url: e.target.value })}
                         placeholder="http://127.0.0.1:8080/mcp"
@@ -745,10 +761,10 @@ export function McpSettings({ projectId }: { projectId?: string }) {
       >
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>删除 MCP 服务</DialogTitle>
-            <DialogDescription>确认删除所选 MCP 服务</DialogDescription>
+            <DialogTitle>删除连接器</DialogTitle>
+            <DialogDescription>确认删除所选连接器</DialogDescription>
           </DialogHeader>
-          <DialogBody>删除 MCP 服务「{deletingName}」？</DialogBody>
+          <DialogBody>删除连接器「{deletingName}」？</DialogBody>
           <DialogFooter>
             <Button variant="secondary" disabled={deleting} onClick={() => setDeletingName(null)}>
               取消

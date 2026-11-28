@@ -1,8 +1,19 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { parseFrontmatter, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { getAgentDir, getAsset, getTransferUsage, loadConfig, resolveAssetFile } from "@rspi/core";
+import { fileURLToPath } from "node:url";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import {
+  BUILTIN_SUBAGENT_NAMES,
+  getAgentDir,
+  getAsset,
+  getTransferUsage,
+  isBuiltinSubagentName,
+  loadConfig,
+  parseSubagentMarkdown,
+  resolveAssetFile,
+  SUBAGENT_NAME_RE,
+} from "@rspi/core";
 import { getTaskDir, projectDirectory } from "@rspi/core/paths";
 import { currentPlan, ensureTask, savePlan } from "@rspi/core/tasks";
 import type { Plan } from "@rspi/protocol";
@@ -10,36 +21,65 @@ import { Type } from "typebox";
 import { addUsage, ChildRunError, emptyUsage, runChild } from "./child.js";
 export { runChild };
 
+function resolveBuiltInRolePath(name: string): string | undefined {
+  const candidates = [
+    process.argv[1] ? join(dirname(process.argv[1]), "agents", name + ".md") : "",
+    join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "resources", "agents", name + ".md"),
+  ].filter(Boolean);
+  return candidates.find((candidate) => existsSync(candidate));
+}
+
 function loadRole(cwd: string, name: string, trusted: boolean) {
-  if (!/^[a-zA-Z0-9_-]+$/.test(name)) throw new Error("无效的角色名称");
+  if (!SUBAGENT_NAME_RE.test(name)) throw new Error("无效的角色名称");
   const projectPath = join(".pi", "agents", name + ".md");
   const fromProject = trusted && existsSync(join(cwd, projectPath));
   const base = fromProject ? cwd : getAgentDir(),
     path = fromProject ? projectPath : join("agents", name + ".md");
   let source = existsSync(join(base, path)) ? readFileSync(resolveAssetFile(base, path), "utf8") : "";
   // Earlier init templates were empty. The CLI distribution includes the three default roles.
-  if (!fromProject && !source.trim() && ["data-inspector", "rs-analyst", "reporter"].includes(name)) {
-    const builtIn = join(dirname(process.argv[1]), "agents", name + ".md");
-    if (existsSync(builtIn)) source = readFileSync(builtIn, "utf8");
+  if (!fromProject && !source.trim() && isBuiltinSubagentName(name)) {
+    const builtIn = resolveBuiltInRolePath(name);
+    if (builtIn) source = readFileSync(builtIn, "utf8");
   }
   if (!source.trim()) throw new Error("找不到角色 " + name + "，请运行 rspi init");
-  const { frontmatter: f, body } = parseFrontmatter(source);
-  const tools = Array.isArray(f.tools) ? f.tools : typeof f.tools === "string" ? f.tools.split(",") : [];
-  if (
-    f.name !== name ||
-    !tools.length ||
-    !tools.every((t) => typeof t === "string" && /^[a-zA-Z0-9_* -]+$/.test(t)) ||
-    !body.trim()
-  )
-    throw new Error("角色文件无效 " + name);
-  const maxTurns = Number(f.maxTurns ?? 30);
-  if (!Number.isSafeInteger(maxTurns) || maxTurns < 1) throw new Error("角色最大轮数无效");
+  const parsed = parseSubagentMarkdown(source, name);
   return {
-    tools: tools.map((s) => s.trim()).join(","),
-    prompt: body.trim(),
-    model: typeof f.model === "string" ? f.model : undefined,
-    maxTurns,
+    name: parsed.name,
+    description: parsed.description,
+    tools: parsed.tools.join(","),
+    prompt: parsed.prompt,
+    model: parsed.model,
+    maxTurns: parsed.maxTurns,
   };
+}
+
+function scanRoleNames(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  try {
+    return readdirSync(dir)
+      .filter((entry) => entry.endsWith(".md"))
+      .map((entry) => entry.slice(0, -3))
+      .filter((name) => SUBAGENT_NAME_RE.test(name));
+  } catch {
+    return [];
+  }
+}
+
+export function listAvailableRoles(cwd: string, trusted: boolean) {
+  const names = new Set<string>(BUILTIN_SUBAGENT_NAMES);
+  for (const name of scanRoleNames(join(getAgentDir(), "agents"))) names.add(name);
+  if (trusted) {
+    for (const name of scanRoleNames(join(cwd, ".pi", "agents"))) names.add(name);
+  }
+  const roles: ReturnType<typeof loadRole>[] = [];
+  for (const name of Array.from(names).sort((a, b) => a.localeCompare(b))) {
+    try {
+      roles.push(loadRole(cwd, name, trusted));
+    } catch {
+      // Skip invalid or unreadable role files so prompt injection remains resilient.
+    }
+  }
+  return roles;
 }
 
 interface TaskProgress {
@@ -75,6 +115,17 @@ function finishStep(plan: Plan, item: TaskProgress, batchActive: boolean, model?
 
 export default function subagentExtension(pi: ExtensionAPI) {
   if (process.env.RSPI_SUBAGENT === "1") return;
+  pi.on("before_agent_start", (event, ctx) => {
+    const roles = listAvailableRoles(ctx.cwd, ctx.isProjectTrusted());
+    if (!roles.length) return;
+    event.systemPromptOptions.sections.rspi_subagents = [
+      "Available subagent roles for dispatch:",
+      ...roles.map(
+        (role) =>
+          `- ${role.name}: ${role.description || "Custom role"} (tools: ${role.tools}; maxTurns: ${role.maxTurns}${role.model ? `; model: ${role.model}` : ""})`,
+      ),
+    ].join("\n");
+  });
   pi.registerTool({
     name: "dispatch",
     label: "派遣子任务",
