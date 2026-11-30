@@ -78,7 +78,8 @@ export function PermissionModeButton({ mode, disabled, onChange }: PermissionMod
         <div
           role="menu"
           aria-label="权限模式选择"
-          className="animate-popover-in absolute bottom-full right-0 z-40 mb-2 w-48 rounded-2xl bg-surface p-2 shadow-overlay"
+          data-glass=""
+          className="glass-strong animate-popover-in absolute bottom-full right-0 z-40 mb-2 w-48 rounded-2xl p-2"
         >
           {OPTIONS.map((opt) => {
             const Icon = opt.icon;

@@ -1,6 +1,6 @@
 /**
- * 设计规范守护测试：把 DESIGN.md 中可机器校验的约束固化为回归测试。
- * 扫描 src 下所有非测试 .tsx/.ts 源文件，命中任一规则即失败并列出位置。
+ * 设计规范守护测试：把 DESIGN.md（眠海设计系统）中可机器校验的约束固化为回归测试。
+ * 扫描 src 下所有非测试 .tsx/.ts/.css 源文件，命中任一规则即失败并列出位置。
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -13,7 +13,9 @@ function collect(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
     const path = join(dir, name);
     if (statSync(path).isDirectory()) collect(path, out);
-    else if (/\.(tsx?|css)$/.test(name) && !/\.test\.tsx?$/.test(name) && name !== "test-setup.ts") out.push(path);
+    else if (/\.(tsx?|css)$/.test(name) && !/\.test\.tsx?$/.test(name) && name !== "test-setup.ts") {
+      out.push(path);
+    }
   }
   return out;
 }
@@ -23,7 +25,7 @@ interface Rule {
   description: string;
   pattern: RegExp;
   /** 返回 false 表示该命中豁免。 */
-  accept?: (match: RegExpExecArray) => boolean;
+  accept?: (match: RegExpExecArray, relPath: string) => boolean;
   css?: boolean;
 }
 
@@ -48,25 +50,39 @@ const rules: Rule[] = [
     pattern: /\b(?:bg|text|border|ring|fill|stroke)-\[#[0-9a-fA-F]{3,8}\]/g,
   },
   {
+    id: "theme-literal",
+    description: "禁止字面黑白类名（bg-white/bg-black/text-white/text-black），请使用主题 token",
+    pattern: /\b(?:bg|text|border)-(?:white|black)(?:\/\d+)?\b/g,
+  },
+  {
     id: "gradient",
-    description: "禁止渐变色",
+    description: "组件中禁止装饰性渐变（仅允许在 styles/ 与 backdrop/ 中用于材质或背景渲染）",
     pattern: /gradient/g,
     css: true,
+    accept: (_match, relPath) => {
+      const normalized = relPath.replaceAll("\\", "/");
+      return !normalized.startsWith("styles/") && !normalized.startsWith("backdrop/");
+    },
   },
   {
     id: "complex-shadow",
-    description: "仅允许单层 shadow-overlay，用于浮层",
+    description: "仅允许使用设计令牌阴影（shadow-glass / shadow-overlay / shadow-glow）",
     pattern: /\bshadow-(?:xs|2xs|sm|md|lg|xl|2xl|card|float|popover|inner|\[)/g,
   },
   {
-    id: "glass",
-    description: "禁止毛玻璃/模糊效果",
-    pattern: /glass-surface|backdrop-blur|backdrop-filter/g,
+    id: "raw-backdrop-blur",
+    description: "组件中禁止直接使用 backdrop-blur-*，请使用 .glass / .glass-strong 或 GlassPanel",
+    pattern: /\bbackdrop-blur(?:-[\w[\]]+)?\b/g,
+  },
+  {
+    id: "transition-all",
+    description: "禁止使用 transition-all 或 transition: all，必须显式声明过渡属性",
+    pattern: /\btransition-all\b|transition\s*:\s*all\b/g,
     css: true,
   },
   {
     id: "font-size",
-    description: "字号只允许 14 / 16 / 18px（text-sm / text-base / text-lg）",
+    description: "字号只允许 14 / 16 / 18px（text-sm / text-base / text-lg）及展示字号 text-display",
     pattern: /\btext-(?:xs|xl|[2-9]xl)\b|\btext-\[(\d+(?:\.\d+)?)px\]/g,
     accept: (m) => m[1] === undefined || !["14", "16", "18"].includes(m[1]),
   },
@@ -89,7 +105,8 @@ const rules: Rule[] = [
   {
     id: "radius",
     description: "圆角需在 8–40px（rounded-lg 起；圆形 rounded-full 豁免）",
-    pattern: /\brounded(?:-[trblse]{1,2})?(?:-(?:xs|sm|md|none))?(?=[\s"'`}]|$)|\brounded(?:-[trblse]{1,2})?-\[(\d+)px\]/g,
+    pattern:
+      /\brounded(?:-[trblse]{1,2})?(?:-(?:xs|sm|md|none))?(?=[\s"'`}]|$)|\brounded(?:-[trblse]{1,2})?-\[(\d+)px\]/g,
     accept: (m) => {
       if (m[1] === undefined) return true;
       const value = Number(m[1]);
@@ -109,6 +126,7 @@ function scan(): Violation[] {
   const violations: Violation[] = [];
   for (const file of collect(srcDir)) {
     const isCss = file.endsWith(".css");
+    const relPath = relative(srcDir, file);
     const lines = readFileSync(file, "utf8").split("\n");
     lines.forEach((text, index) => {
       for (const rule of rules) {
@@ -116,9 +134,9 @@ function scan(): Violation[] {
         rule.pattern.lastIndex = 0;
         let match: RegExpExecArray | null;
         while ((match = rule.pattern.exec(text))) {
-          if (rule.accept && !rule.accept(match)) continue;
+          if (rule.accept && !rule.accept(match, relPath)) continue;
           violations.push({
-            file: relative(srcDir, file),
+            file: relPath,
             line: index + 1,
             rule: rule.id,
             snippet: match[0],

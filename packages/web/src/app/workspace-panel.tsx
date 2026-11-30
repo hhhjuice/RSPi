@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect } from "react";
 import { Loader2, PanelRightClose } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { GlassPanel } from "@/components/ui/glass-panel";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AssetPanel } from "@/panels/asset-panel";
 import { FilePanel } from "@/panels/file-panel";
@@ -57,19 +58,20 @@ export function WorkspacePanel({
   if (collapsed) return null;
 
   return (
-    <aside
+    <GlassPanel
+      as="aside"
       style={{ width }}
-      className="isolate flex h-full shrink-0 flex-col overflow-hidden rounded-3xl bg-surface"
+      className="animate-panel-rise isolate flex h-full shrink-0 flex-col overflow-hidden rounded-3xl"
     >
       <Tabs
         value={activeTab}
         onValueChange={(value) => onTabChange(value as WorkspaceTabId)}
         className="flex min-h-0 flex-1 flex-col"
       >
-        <div className="group flex h-16 shrink-0 items-center justify-between gap-4 px-6">
+        <div className="group flex h-16 shrink-0 items-center justify-between gap-2 px-4">
           <TabsList className="min-w-0 flex-1 overflow-x-auto">
             {tabs.map(([id, label]) => (
-              <TabsTrigger key={id} value={id} className="whitespace-nowrap">
+              <TabsTrigger key={id} value={id} className="whitespace-nowrap px-2">
                 {label}
               </TabsTrigger>
             ))}
@@ -92,7 +94,13 @@ export function WorkspacePanel({
         <TabsContent
           key={projectId ?? "none"}
           value={activeTab}
-          className={activeTab === "map" ? "relative overflow-hidden" : undefined}
+          className={
+            activeTab === "map"
+              ? "relative overflow-hidden bg-surface-solid"
+              : activeTab === "report"
+                ? "bg-surface-solid"
+                : undefined
+          }
         >
           {!projectId ? (
             <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">
@@ -123,6 +131,6 @@ export function WorkspacePanel({
           )}
         </TabsContent>
       </Tabs>
-    </aside>
+    </GlassPanel>
   );
 }

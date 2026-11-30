@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Paperclip } from "@/components/icons";
+import { AtSign, Paperclip } from "@/components/icons";
 import { cn } from "@/lib/utils";
 import type { ResolvedSlashCommand } from "./slash-commands";
 
@@ -11,6 +11,7 @@ export interface SlashCommandMenuProps {
   showUploadAction?: boolean;
   uploadDisabled?: boolean;
   onUploadClick?: () => void;
+  onReferenceClick?: () => void;
   onClose?: () => void;
 }
 
@@ -22,6 +23,7 @@ export function SlashCommandMenu({
   showUploadAction = false,
   uploadDisabled = false,
   onUploadClick,
+  onReferenceClick,
   onClose,
 }: SlashCommandMenuProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -50,26 +52,29 @@ export function SlashCommandMenu({
     };
   }, [showUploadAction, onClose]);
 
+  const uploadAction = showUploadAction && onUploadClick && (
+    <button
+      type="button"
+      disabled={uploadDisabled}
+      title={uploadDisabled ? "请先选择项目" : undefined}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={onUploadClick}
+      className="flex h-10 w-full items-center gap-2 rounded-xl px-3 text-left text-sm text-foreground transition-colors hover:bg-fill disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+    >
+      <Paperclip className="text-muted-foreground" />
+      <span>上传文件</span>
+    </button>
+  );
+
   return (
     <div
       ref={containerRef}
       role="listbox"
       aria-label="快捷命令列表"
-      className="animate-popover-in absolute inset-x-0 bottom-full z-30 mb-2 rounded-2xl bg-surface p-2 shadow-overlay"
+      data-glass=""
+      className="glass-strong animate-popover-in absolute inset-x-0 bottom-full z-30 mb-2 rounded-2xl p-2"
     >
-      {showUploadAction && onUploadClick && (
-        <button
-          type="button"
-          disabled={uploadDisabled}
-          title={uploadDisabled ? "请先选择项目" : undefined}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => onUploadClick()}
-          className="flex h-10 w-full items-center gap-2 rounded-xl px-3 text-left text-sm text-foreground transition-colors hover:bg-fill disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-        >
-          <Paperclip className="text-muted-foreground" />
-          <span>上传文件</span>
-        </button>
-      )}
+      {!onReferenceClick && uploadAction}
 
       <div ref={listRef} className="max-h-[360px] overflow-y-auto">
         {commands.length === 0 ? (
@@ -103,6 +108,20 @@ export function SlashCommandMenu({
           })
         )}
       </div>
+
+      {showUploadAction && onReferenceClick && (
+        <>
+          {uploadAction}
+          <button
+            type="button"
+            onClick={onReferenceClick}
+            className="flex h-10 w-full items-center gap-2 rounded-xl px-3 text-left text-sm text-foreground transition-colors hover:bg-fill cursor-pointer"
+          >
+            <AtSign className="text-muted-foreground" />
+            <span>引用项目内容</span>
+          </button>
+        </>
+      )}
     </div>
   );
 }

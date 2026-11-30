@@ -14,7 +14,7 @@ export function DialogOverlay({
 }: ComponentPropsWithoutRef<typeof DialogPrimitive.Overlay>) {
   return (
     <DialogPrimitive.Overlay
-      className={cn("fixed inset-0 z-50 bg-black/20 animate-fade-in", className)}
+      className={cn("fixed inset-0 z-50 bg-scrim animate-fade-in", className)}
       {...props}
     />
   );
@@ -30,8 +30,9 @@ export function DialogContent({
     <DialogPortal>
       <DialogOverlay />
       <DialogPrimitive.Content
+        data-glass=""
         className={cn(
-          "fixed left-1/2 top-1/2 z-50 grid max-h-[88vh] w-[calc(100%-32px)] max-w-lg -translate-x-1/2 -translate-y-1/2 grid-cols-1 gap-6 overflow-y-auto rounded-4xl bg-surface p-8 shadow-overlay animate-popover-in focus:outline-none",
+          "glass-strong fixed left-1/2 top-1/2 z-50 grid max-h-[88vh] w-[calc(100%-32px)] max-w-lg -translate-x-1/2 -translate-y-1/2 grid-cols-1 gap-6 overflow-y-auto rounded-4xl p-8 text-foreground animate-popover-in focus:outline-none",
           className,
         )}
         {...props}
@@ -51,7 +52,9 @@ export function DialogContent({
 }
 
 export function DialogHeader({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("flex min-h-10 flex-col justify-center gap-2 pr-12", className)} {...props} />;
+  return (
+    <div className={cn("flex min-h-10 flex-col justify-center gap-2 pr-12", className)} {...props} />
+  );
 }
 
 export function DialogFooter({ className, ...props }: HTMLAttributes<HTMLDivElement>) {

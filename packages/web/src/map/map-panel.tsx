@@ -366,7 +366,7 @@ export function MapPanel({ projectId }: { projectId: string }) {
   return (
     <section
       aria-label="影像地图"
-      className="rspi-map-canvas group/map relative h-full w-full overflow-hidden bg-fill"
+      className="rspi-map-canvas group/map relative h-full w-full overflow-hidden bg-surface-solid"
     >
       <div
         ref={target}
@@ -379,7 +379,8 @@ export function MapPanel({ projectId }: { projectId: string }) {
         <div
           role="group"
           aria-label="底图切换"
-          className="pointer-events-auto inline-flex items-center gap-1 rounded-xl bg-surface p-1 shadow-overlay"
+          data-glass=""
+          className="glass-strong pointer-events-auto inline-flex items-center gap-1 rounded-xl p-1"
         >
           {basemapOptions.map((opt) => (
             <button
@@ -410,7 +411,8 @@ export function MapPanel({ projectId }: { projectId: string }) {
           <div
             role="group"
             aria-label={state.basemap === "osm" ? "在线地图样式" : "天地图样式"}
-            className="pointer-events-auto inline-flex items-center gap-1 rounded-xl bg-surface p-1 shadow-overlay"
+            data-glass=""
+            className="glass-strong pointer-events-auto inline-flex items-center gap-1 rounded-xl p-1"
           >
             {mapStyleOptions.map((opt) => (
               <button
@@ -450,7 +452,8 @@ export function MapPanel({ projectId }: { projectId: string }) {
           {addOpen && (
             <div
               role="menu"
-              className="animate-popover-in absolute right-0 top-full z-30 mt-2 w-72 max-w-full rounded-2xl bg-surface p-2 shadow-overlay"
+              data-glass=""
+              className="glass-strong animate-popover-in absolute right-0 top-full z-30 mt-2 w-72 max-w-full rounded-2xl p-2"
             >
               <button
                 type="button"
@@ -495,7 +498,7 @@ export function MapPanel({ projectId }: { projectId: string }) {
             aria-expanded={layersOpen}
             aria-label="切换图层管理"
             onClick={() => setLayersOpen((open) => !open)}
-            className="bg-surface shadow-overlay hover:bg-fill"
+            className="glass-strong hover:bg-fill"
           >
             <Layers className="text-muted-foreground" />
             <span className="tabular-nums">图层 {state.layers.length}</span>
@@ -525,13 +528,16 @@ export function MapPanel({ projectId }: { projectId: string }) {
       )}
 
       {frame !== world && (
-        <div className="pointer-events-none absolute bottom-4 right-20 z-10 rounded-lg bg-surface px-2 text-sm text-muted-foreground opacity-0 shadow-overlay transition-opacity group-hover/map:opacity-100">
+        <div className="glass-strong pointer-events-none absolute bottom-4 right-20 z-10 rounded-lg px-2 text-sm text-muted-foreground opacity-0 transition-opacity group-hover/map:opacity-100">
           图像坐标
         </div>
       )}
 
       {layersOpen && state.layers.length > 0 && (
-        <div className="animate-popover-in absolute bottom-4 left-4 z-10 flex max-h-[52%] w-72 max-w-[calc(100%-96px)] flex-col rounded-2xl bg-surface p-2 shadow-overlay">
+        <div
+          data-glass=""
+          className="glass-strong animate-popover-in absolute bottom-4 left-4 z-10 flex max-h-[52%] w-72 max-w-[calc(100%-96px)] flex-col rounded-2xl p-2"
+        >
           <div className="flex h-10 shrink-0 items-center justify-between gap-2 pl-3">
             <span className="text-sm font-semibold text-foreground">图层</span>
             <Button variant="ghost" size="xs" onClick={() => state.clearLayers()}>
@@ -567,7 +573,7 @@ export function MapPanel({ projectId }: { projectId: string }) {
                   </span>
                 </div>
 
-                <div className="flex max-h-0 items-center gap-1 overflow-hidden pl-10 opacity-0 transition-all duration-150 group-hover:max-h-10 group-hover:opacity-100 group-focus-within:max-h-10 group-focus-within:opacity-100">
+                <div className="flex max-h-0 items-center gap-1 overflow-hidden pl-10 opacity-0 transition-[max-height,opacity] duration-150 group-hover:max-h-10 group-hover:opacity-100 group-focus-within:max-h-10 group-focus-within:opacity-100">
                   <Slider
                     aria-label={`${item.name} 透明度`}
                     className="mr-2 min-w-0 flex-1"

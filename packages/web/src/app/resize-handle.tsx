@@ -11,7 +11,7 @@ export interface ResizeHandleProps {
   step?: number;
 }
 
-/** 两块表面之间 8px 的透明间隔即拖拽条；悬停、聚焦或拖动时中间显示 2px 强调色细线。 */
+/** 两块玻璃面板之间 12px 的透明水面缝隙即拖拽条；悬停、聚焦或拖动时中间显示 2px 强调色细线。 */
 export function ResizeHandle({
   direction,
   label,
@@ -73,7 +73,7 @@ export function ResizeHandle({
         endDrag();
       }}
       onPointerCancel={endDrag}
-      className="group relative z-20 flex w-2 shrink-0 cursor-col-resize select-none justify-center focus:outline-none"
+      className="group relative z-20 flex w-3 shrink-0 cursor-col-resize select-none justify-center focus:outline-none"
     >
       <div
         className={cn(

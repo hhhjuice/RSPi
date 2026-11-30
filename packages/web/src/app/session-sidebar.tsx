@@ -25,6 +25,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { GlassPanel } from "@/components/ui/glass-panel";
 import { Input } from "@/components/ui/input";
 import { PopoverMenu, type PopoverMenuItem } from "@/components/ui/popover-menu";
 import { cn } from "@/lib/utils";
@@ -48,10 +49,18 @@ function displaySessionTitle(session: SessionListItem): string {
 }
 
 export interface SessionSidebarProps {
-  width: number;
+  width?: number;
+  variant?: "rail" | "drawer";
+  onClose?: () => void;
+  onSessionPicked?: () => void;
 }
 
-export function SessionSidebar({ width }: SessionSidebarProps) {
+export function SessionSidebar({
+  width,
+  variant = "rail",
+  onClose,
+  onSessionPicked,
+}: SessionSidebarProps) {
   const projects = useSessionStore((s) => s.projects);
   const activeProjectId = useSessionStore((s) => s.activeProjectId);
   const sessions = useSessionStore((s) => s.sessions);
@@ -179,7 +188,7 @@ export function SessionSidebar({ width }: SessionSidebarProps) {
         data-active={menuOpen ? "true" : undefined}
         className={cn(
           "group relative rounded-xl transition-colors duration-150",
-          isActive ? "bg-fill" : "hover:bg-fill",
+          isActive ? "active-session-row" : "hover:bg-fill",
         )}
       >
         {isEditing ? (
@@ -198,15 +207,18 @@ export function SessionSidebar({ width }: SessionSidebarProps) {
                 }
               }}
               onBlur={() => void commitRename(session.id)}
-              className="h-8 rounded-lg bg-surface px-2"
+              className="h-8 rounded-lg bg-surface-solid px-2"
             />
           </div>
         ) : (
           <button
             type="button"
             title={formatFullTime(session.updatedAt)}
-            onClick={() => void selectSession(session.id)}
-            className="flex h-10 w-full items-center px-2 pr-10 text-left text-sm cursor-pointer"
+            onClick={() => {
+              void selectSession(session.id);
+              onSessionPicked?.();
+            }}
+            className="flex h-10 w-full items-center px-3 pr-10 text-left text-sm cursor-pointer"
           >
             <span
               className={cn(
@@ -291,12 +303,12 @@ export function SessionSidebar({ width }: SessionSidebarProps) {
     );
   };
 
-  return (
-    <aside style={{ width }} className="flex h-full shrink-0 flex-col select-none">
+  const sidebarContent = (
+    <>
       {/* 品牌与按意图显示的头部操作 */}
       <div className="group flex h-16 shrink-0 items-center justify-between gap-2 pl-4 pr-2">
         <div className="flex min-w-0 items-center gap-2 text-foreground">
-          <Earth />
+          <Earth className="text-primary" />
           <span className="text-lg font-semibold">RSPi</span>
         </div>
         <div className="flex shrink-0 items-center">
@@ -304,7 +316,7 @@ export function SessionSidebar({ width }: SessionSidebarProps) {
             <Button
               variant="ghost"
               size="icon-sm"
-              className="reveal"
+              className={variant === "drawer" ? undefined : "reveal"}
               onClick={() => setSearchOpen(true)}
               aria-label="搜索对话"
             >
@@ -314,8 +326,11 @@ export function SessionSidebar({ width }: SessionSidebarProps) {
           <Button
             variant="ghost"
             size="icon-sm"
-            className="reveal"
-            onClick={toggleSidebar}
+            className={variant === "drawer" ? undefined : "reveal"}
+            onClick={() => {
+              if (variant === "drawer") onClose?.();
+              else toggleSidebar();
+            }}
             aria-label="收起侧边栏"
           >
             <PanelLeftClose />
@@ -364,7 +379,10 @@ export function SessionSidebar({ width }: SessionSidebarProps) {
         <button
           type="button"
           disabled={!activeProjectId}
-          onClick={() => startNewSession()}
+          onClick={() => {
+            startNewSession();
+            if (variant === "drawer") onClose?.();
+          }}
           className={cn(
             "flex h-10 w-full items-center gap-2 rounded-xl px-2 text-sm font-medium text-foreground transition-colors hover:bg-fill disabled:pointer-events-none disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 cursor-pointer",
             activeProjectId && !activeSessionId && "bg-fill",
@@ -433,7 +451,10 @@ export function SessionSidebar({ width }: SessionSidebarProps) {
       <div className="shrink-0 p-2">
         <button
           type="button"
-          onClick={() => openSettings("model")}
+          onClick={() => {
+            if (variant === "drawer") onClose?.();
+            openSettings("model");
+          }}
           className="flex h-10 w-full items-center gap-2 rounded-xl px-2 text-sm text-foreground transition-colors hover:bg-fill cursor-pointer"
         >
           <Settings className="text-muted-foreground" />
@@ -546,6 +567,20 @@ export function SessionSidebar({ width }: SessionSidebarProps) {
           </form>
         </DialogContent>
       </Dialog>
-    </aside>
+    </>
+  );
+
+  if (variant === "drawer") {
+    return <aside className="flex h-full w-full flex-col select-none">{sidebarContent}</aside>;
+  }
+
+  return (
+    <GlassPanel
+      as="aside"
+      style={width !== undefined ? { width } : undefined}
+      className="animate-panel-rise flex h-full shrink-0 flex-col overflow-hidden rounded-3xl select-none"
+    >
+      {sidebarContent}
+    </GlassPanel>
   );
 }

@@ -929,6 +929,7 @@ describe("useSessionStore & event router", () => {
     // 发送首条消息时才延迟创建会话并下发权限与首条消息
     const sending = store.sendPrompt({ text: "统计水体面积" });
     await vi.waitFor(() => expect(MockWebSocket.instances.length).toBe(2));
+    expect(useSessionStore.getState().draftSessionId).toBe("s-new");
     const draftSocket = MockWebSocket.instances[1];
     draftSocket.emitOpen();
     expect(await sending).toBe(true);

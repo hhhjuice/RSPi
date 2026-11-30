@@ -199,7 +199,7 @@ function ToolOutput({ toolCall }: ToolCardProps) {
     <div className="space-y-4">
       <div className="space-y-2">
         <div className="text-sm font-medium text-muted-foreground">输入参数</div>
-        <pre className="max-h-56 overflow-auto rounded-2xl bg-fill p-4 font-mono text-sm leading-relaxed text-foreground">
+        <pre className="max-h-56 overflow-auto rounded-2xl border border-border bg-surface-solid p-4 font-mono text-sm leading-relaxed text-foreground">
           {formattedArgs}
         </pre>
       </div>
@@ -207,7 +207,7 @@ function ToolOutput({ toolCall }: ToolCardProps) {
       {(partialParts.texts.length > 0 || partialParts.rawJson) && toolCall.status === "running" && (
         <div className="space-y-2">
           <div className="text-sm font-medium text-primary">实时输出</div>
-          <pre className="max-h-48 overflow-auto rounded-2xl bg-fill p-4 font-mono text-sm leading-relaxed text-foreground whitespace-pre-wrap">
+          <pre className="max-h-48 overflow-auto rounded-2xl border border-border bg-surface-solid p-4 font-mono text-sm leading-relaxed text-foreground whitespace-pre-wrap">
             {partialParts.texts.join("\n") || partialParts.rawJson}
           </pre>
         </div>
@@ -220,7 +220,7 @@ function ToolOutput({ toolCall }: ToolCardProps) {
             <span>{toolCall.status === "error" ? "错误说明" : "返回结果"}</span>
           </div>
           {(finalParts.texts.length > 0 || finalParts.rawJson) && (
-            <pre className="max-h-64 overflow-auto rounded-2xl bg-fill p-4 font-mono text-sm leading-relaxed text-foreground whitespace-pre-wrap break-words">
+            <pre className="max-h-64 overflow-auto rounded-2xl border border-border bg-surface-solid p-4 font-mono text-sm leading-relaxed text-foreground whitespace-pre-wrap break-words">
               {finalParts.texts.join("\n") || finalParts.rawJson}
             </pre>
           )}

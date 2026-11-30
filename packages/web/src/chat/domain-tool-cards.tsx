@@ -210,7 +210,7 @@ export function StageCard({ toolCall }: ToolCardProps) {
             />
             <div className="h-1 w-full overflow-hidden rounded-full bg-fill-strong">
               <div
-                className="h-full rounded-full bg-primary transition-all duration-200"
+                className="h-full rounded-full bg-primary transition-[width] duration-200"
                 style={{ width: total > 0 ? `${percent}%` : "40%" }}
               />
             </div>

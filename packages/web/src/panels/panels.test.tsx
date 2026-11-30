@@ -7,6 +7,7 @@ import { ToolCardHost } from "@/chat/tool-registry";
 import { MapPanel } from "@/map/map-panel";
 import { dispatchServerMessage, replayCustomEntries } from "@/protocol/event-router";
 import { createRestApi, restApi, type SkillDetail } from "@/protocol/rest";
+import { useAppearanceStore } from "@/stores/appearance-store";
 import { useAssetStore } from "@/stores/asset-store";
 import { openMapAsset, useMapStore } from "@/stores/map-store";
 import { usePlanStore } from "@/stores/plan-store";
@@ -1061,4 +1062,29 @@ test("安全与审批工具选择器支持搜索过滤、点选、异步并入�
     bashAllowlist: ["ls"],
     uploadConfirmBytes: 524288000,
   });
+});
+
+test("外观设置页支持切换主题与动态背景并写入 appearanceStore", async () => {
+  const user = userEvent.setup();
+  useAppearanceStore.setState({
+    theme: "system",
+    motion: "full",
+    resolvedTheme: "light",
+    autoDegraded: false,
+  });
+
+  render(<SettingsPanel projectId="p1" section="appearance" />);
+
+  const themeGroup = screen.getByRole("radiogroup", { name: "主题" });
+  const motionGroup = screen.getByRole("radiogroup", { name: "动态背景" });
+
+  await user.click(within(themeGroup).getByRole("radio", { name: "深色" }));
+  expect(useAppearanceStore.getState().theme).toBe("dark");
+  expect(useAppearanceStore.getState().resolvedTheme).toBe("dark");
+
+  await user.click(within(motionGroup).getByRole("radio", { name: "静态" }));
+  expect(useAppearanceStore.getState().motion).toBe("static");
+
+  await user.click(within(motionGroup).getByRole("radio", { name: "关闭" }));
+  expect(useAppearanceStore.getState().motion).toBe("off");
 });

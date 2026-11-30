@@ -31,7 +31,7 @@ export function Slider({
         />
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute top-1/2 size-4 -translate-x-1/2 -translate-y-1/2 rounded-full border border-border-strong bg-white"
+          className="pointer-events-none absolute top-1/2 size-4 -translate-x-1/2 -translate-y-1/2 rounded-full border border-border-strong bg-surface-control"
           style={{ left: `${ratio * 100}%` }}
         />
       </div>

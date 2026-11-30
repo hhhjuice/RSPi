@@ -39,6 +39,8 @@ export interface SessionStoreState {
   activeProjectId: string | null;
   sessions: SessionListItem[];
   activeSessionId: string | null;
+  /** 最近一次由草稿创建并选中的会话，用于保留正在发送的输入。 */
+  draftSessionId: string | null;
   connectionStatus: WsConnectionStatus;
   lastSeq: number | null;
   lastEntryId: string | null;
@@ -421,6 +423,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   activeProjectId: null,
   sessions: [],
   activeSessionId: null,
+  draftSessionId: null,
   connectionStatus: "idle",
   lastSeq: null,
   lastEntryId: null,
@@ -702,6 +705,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
     set({
       activeSessionId: sessionId,
+      draftSessionId: autoResume && get().activeSessionId === null ? sessionId : null,
       sessionState: summary?.state ?? null,
       slashCommands: [],
       connectionStatus: autoResume ? "connecting" : "idle",
@@ -1242,6 +1246,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       activeProjectId: null,
       sessions: [],
       activeSessionId: null,
+      draftSessionId: null,
       connectionStatus: "idle",
       lastSeq: null,
       lastEntryId: null,

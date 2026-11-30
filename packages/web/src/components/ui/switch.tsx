@@ -32,7 +32,7 @@ export function Switch({
       <span
         aria-hidden="true"
         className={cn(
-          "pointer-events-none block size-4 rounded-full bg-white transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
+          "pointer-events-none block size-4 rounded-full bg-surface-control transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
           checked ? "translate-x-4" : "translate-x-0",
         )}
       />

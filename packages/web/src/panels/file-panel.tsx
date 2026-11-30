@@ -45,16 +45,18 @@ function FileGlyph({ name }: { name: string }) {
   return <FileIcon className="text-muted-foreground" />;
 }
 
-function Directory({
+export function ProjectDirectory({
   projectId,
   path,
   onOpenMap,
   onRequestDelete,
+  onReference,
 }: {
   projectId: string;
   path: string;
   onOpenMap?: () => void;
-  onRequestDelete: (target: { name: string; path: string }) => void;
+  onRequestDelete?: (target: { name: string; path: string }) => void;
+  onReference?: (path: string) => void;
 }) {
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const version = useWorkspaceVersion(path);
@@ -79,7 +81,7 @@ function Directory({
     <ul className="flex flex-col gap-1">
       {data.entries.map((entry) => {
         const canDelete = entry.type === "file" && entry.path.startsWith("inputs/");
-        const canMap = entry.type === "file" && MAPPABLE_EXT.test(entry.name);
+        const canMap = !onReference && entry.type === "file" && MAPPABLE_EXT.test(entry.name);
 
         return (
           <li key={entry.path}>
@@ -101,11 +103,12 @@ function Directory({
                 </button>
                 {open[entry.path] && (
                   <div className="pl-6">
-                    <Directory
+                    <ProjectDirectory
                       projectId={projectId}
                       path={entry.path}
                       onOpenMap={onOpenMap}
                       onRequestDelete={onRequestDelete}
+                      onReference={onReference}
                     />
                   </div>
                 )}
@@ -117,7 +120,7 @@ function Directory({
                   {entry.name}
                 </span>
 
-                <div className="reveal flex shrink-0 items-center gap-1">
+                <div className={cn("flex shrink-0 items-center gap-1", !onReference && "reveal")}>
                   {canMap && (
                     <Button
                       variant="ghost"
@@ -148,13 +151,13 @@ function Directory({
                   <Button
                     variant="ghost"
                     size="xs"
-                    onClick={() => useWorkspaceStore.getState().insertFile(entry.path)}
+                    onClick={() => (onReference ?? useWorkspaceStore.getState().insertFile)(entry.path)}
                   >
                     <AtSign />
                     引用
                   </Button>
 
-                  {canDelete && (
+                  {canDelete && onRequestDelete && (
                     <Button
                       variant="ghost"
                       size="icon-sm"
@@ -272,7 +275,7 @@ export function FilePanel({
       />
 
       <div className="-mx-3">
-        <Directory
+        <ProjectDirectory
           projectId={projectId}
           path="."
           onOpenMap={onOpenMap}

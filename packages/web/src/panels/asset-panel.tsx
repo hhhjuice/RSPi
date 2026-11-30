@@ -59,7 +59,7 @@ export function AssetPanel({
 }: {
   projectId: string;
   onReference?: (id: string) => void;
-  onMap: () => void;
+  onMap?: () => void;
 }) {
   const { assets, selectedAssetId, selectAsset, filter, setFilter } = useAssetStore();
   const refreshAssets = useSessionStore((s) => s.refreshAssets);
@@ -170,12 +170,12 @@ export function AssetPanel({
                     <div className="truncate text-sm font-medium text-foreground">{title}</div>
                     <div className="truncate text-sm text-muted-foreground">{assetSummary(asset)}</div>
                   </button>
-                  <div className="reveal flex shrink-0 items-center gap-1">
+                  <div className={cn("flex shrink-0 items-center gap-1", onMap && "reveal")}>
                     <Button size="xs" variant="ghost" onClick={() => onReference?.(asset.assetId)}>
                       <AtSign />
                       引用
                     </Button>
-                    {canMap && (
+                    {canMap && onMap && (
                       <Button
                         size="xs"
                         variant="ghost"

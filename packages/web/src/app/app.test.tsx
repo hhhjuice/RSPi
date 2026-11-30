@@ -1,6 +1,7 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { restApi } from "@/protocol/rest";
 import { useAssetStore } from "@/stores/asset-store";
 import { useChatStore } from "@/stores/chat-store";
 import { useLayoutStore } from "@/stores/layout-store";
@@ -90,12 +91,153 @@ describe("App Apple-style resizable workbench", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
+  test("草稿态渲染欢迎舞台与左上角项目历史胶囊，展开抽屉选择会话后浮起三栏工作台", async () => {
+    const user = userEvent.setup();
+    const selectSessionSpy = vi
+      .spyOn(useSessionStore.getState(), "selectSession")
+      .mockImplementation(async (sessionId: string) => {
+        useSessionStore.setState({ activeSessionId: sessionId });
+      });
+
+    useSessionStore.setState({
+      projects: [{ id: "p1", name: "湿地监测", rootPath: "/data/wetland" }],
+      activeProjectId: "p1",
+      sessions: [
+        {
+          id: "s1",
+          projectId: "p1",
+          name: "历史水体提取",
+          updatedAt: new Date().toISOString(),
+          state: { status: "idle" },
+        },
+      ],
+      activeSessionId: null,
+    });
+
+    render(<App autoBootstrap={false} />);
+
+    // 欢迎态展示问候主标题、漂浮输入框、3 个快捷提示与左上角项目/历史胶囊，工作面板隐藏
+    expect(screen.getByRole("heading", { name: "今天想分析哪片区域？" })).toBeVisible();
+    expect(screen.getByPlaceholderText(/输入遥感分析指令/i)).toBeEnabled();
+    expect(screen.getByRole("button", { name: "勘查项目影像" })).toBeVisible();
+    expect(screen.queryByRole("tab", { name: /地图/ })).not.toBeInTheDocument();
+
+    // 点击快捷提示预填指令
+    await user.click(screen.getByRole("button", { name: "勘查项目影像" }));
+    expect(screen.getByPlaceholderText(/输入遥感分析指令/i)).toHaveValue(
+      "请勘查当前工作区里的影像文件，汇总坐标系、波段与尺寸信息。",
+    );
+
+    // 打开左上角胶囊抽屉并选择历史会话 -> 浮起三栏
+    await user.click(screen.getByRole("button", { name: "项目与历史对话" }));
+    const drawer = screen.getByRole("dialog");
+    await user.click(within(drawer).getByRole("button", { name: "历史水体提取" }));
+    expect(selectSessionSpy).toHaveBeenCalledWith("s1");
+    expect(screen.getByRole("tab", { name: /地图/ })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("输入遥感分析指令")).toHaveValue("");
+
+    selectSessionSpy.mockRestore();
+  });
+
+  test("首次发送在会话创建后失败，切换到工作态仍可用原草稿和上传文件重试", async () => {
+    const user = userEvent.setup();
+    let finishSend!: (ok: boolean) => void;
+    const upload = vi.spyOn(restApi, "uploadFile").mockResolvedValue({ path: "inputs/scene.tif" });
+    const send = vi.spyOn(useSessionStore.getState(), "sendPrompt")
+      .mockImplementationOnce(() => {
+        useSessionStore.setState({ activeSessionId: "s1", draftSessionId: "s1", connectionStatus: "connecting" });
+        return new Promise<boolean>((resolve) => { finishSend = resolve; });
+      })
+      .mockResolvedValueOnce(true);
+
+    try {
+      useSessionStore.setState({ activeProjectId: "p1", activeSessionId: null });
+      render(<App autoBootstrap={false} />);
+
+      const input = screen.getByPlaceholderText("输入遥感分析指令");
+      await user.type(input, "分析这张影像");
+      await user.upload(screen.getByLabelText("上传文件到对话"), new File(["data"], "scene.tif"));
+      expect(await screen.findByRole("button", { name: "移除文件 scene.tif" })).toBeVisible();
+
+      await user.click(screen.getByRole("button", { name: "发送" }));
+      expect(screen.getByRole("tab", { name: "地图" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+      await act(async () => finishSend(false));
+
+      expect(screen.getByPlaceholderText("输入遥感分析指令")).toHaveValue("分析这张影像");
+      expect(screen.getByRole("button", { name: "移除文件 scene.tif" })).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "发送" }));
+      const payload = { text: "分析这张影像", attachments: [], files: ["inputs/scene.tif"] };
+      expect(send.mock.calls).toEqual([[payload], [payload]]);
+      expect(upload).toHaveBeenCalledTimes(1);
+      expect(input).toHaveValue("");
+      expect(screen.queryByRole("button", { name: "移除文件 scene.tif" })).not.toBeInTheDocument();
+    } finally {
+      send.mockRestore();
+      upload.mockRestore();
+    }
+  });
+
+  test("欢迎态可将已有资产与项目子目录文件引用到首条消息", async () => {
+    const user = userEvent.setup();
+    const send = vi.spyOn(useSessionStore.getState(), "sendPrompt").mockResolvedValue(true);
+    const refresh = vi.spyOn(useSessionStore.getState(), "refreshAssets").mockResolvedValue(undefined);
+    const read = vi.spyOn(restApi, "listDirectory").mockImplementation(async (_, path) => ({
+      path,
+      entries: path === "."
+        ? [{ name: "inputs", path: "inputs", type: "directory" }]
+        : [{ name: "场景 1.tif", path: "inputs/场景 1.tif", type: "file" }],
+    }));
+
+    try {
+      useSessionStore.setState({ activeProjectId: "p1", activeSessionId: null });
+      useAssetStore.getState().hydrateAssets([{ assetId: "a1", kind: "raster", localPath: "asset.tif" }]);
+      render(<App autoBootstrap={false} />);
+
+      const openReferences = async () => {
+        await user.click(screen.getByRole("button", { name: "添加附件与快捷命令" }));
+        await user.click(screen.getByRole("button", { name: "引用项目内容" }));
+        return within(screen.getByRole("dialog", { name: "引用项目内容" }));
+      };
+      const input = screen.getByPlaceholderText("输入遥感分析指令");
+      await user.type(input, "对比");
+      const assets = await openReferences();
+      await user.click(assets.getByRole("button", { name: "引用" }));
+      expect(screen.getByRole("button", { name: "移除引用 a1" })).toBeVisible();
+
+      const files = await openReferences();
+      await user.click(files.getByRole("tab", { name: "文件" }));
+      await user.click(await files.findByRole("button", { name: "inputs" }));
+      await user.click(await files.findByRole("button", { name: "引用" }));
+      expect(read).toHaveBeenCalledWith("p1", "inputs");
+      expect(input).toHaveValue('对比 "inputs/场景 1.tif"');
+      expect(useSessionStore.getState().activeSessionId).toBeNull();
+
+      await user.click(screen.getByRole("button", { name: "发送" }));
+      expect(send).toHaveBeenCalledWith({ text: '对比 "inputs/场景 1.tif"', attachments: ["a1"] });
+    } finally {
+      send.mockRestore();
+      refresh.mockRestore();
+      read.mockRestore();
+    }
+  });
+
   test("支持拖拽/键盘调节工作面板宽度与一键收起展开", async () => {
     const user = userEvent.setup();
     Object.defineProperty(window, "innerWidth", { value: 1440, configurable: true });
     useSessionStore.setState({
       projects: [{ id: "p1", name: "测试", rootPath: "/data/test" }],
       activeProjectId: "p1",
+      sessions: [
+        {
+          id: "s1",
+          projectId: "p1",
+          name: "分析会话",
+          updatedAt: new Date().toISOString(),
+          state: { status: "idle" },
+        },
+      ],
+      activeSessionId: "s1",
     });
 
     render(<App autoBootstrap={false} />);
@@ -217,8 +359,10 @@ describe("App Apple-style resizable workbench", () => {
 
     const newChatBtn = screen.getByRole("button", { name: /新建对话/ });
     await user.click(newChatBtn);
-    await user.click(newChatBtn);
-    await user.click(newChatBtn);
+    // 切入草稿态后进入欢迎舞台，通过左上角胶囊再次打开抽屉点击新建对话仍不重复创建会话
+    expect(screen.getByRole("heading", { name: "今天想分析哪片区域？" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "项目与历史对话" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: /新建对话/ }));
     expect(createSessionSpy).not.toHaveBeenCalled();
     expect(useSessionStore.getState().activeSessionId).toBeNull();
     expect(screen.getByPlaceholderText(/输入遥感分析指令/i)).toBeEnabled();

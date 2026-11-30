@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { restApi, type MemoryFile } from "@/protocol/rest";
 import type { SettingsSectionId } from "@/stores/layout-store";
 import { useWorkspaceStore, useWorkspaceVersion } from "@/stores/workspace-store";
+import { AppearanceSettings } from "./appearance-settings";
 import { MapSettings } from "./map-settings";
 import { McpSettings } from "./mcp-settings";
 import { ModelSettings } from "./model-settings";
@@ -65,7 +66,7 @@ function normalizePermissions(raw: Record<string, unknown> | undefined): Permiss
 /** 设置页标题行：吸顶对齐弹窗关闭按钮，右侧预留关闭按钮空间。 */
 function SettingsHeading({ title, children }: { title: string; children?: React.ReactNode }) {
   return (
-    <div className="sticky top-0 z-10 -mx-10 -mb-4 flex min-h-10 items-center justify-between gap-4 bg-surface pb-4 pl-10 pr-24 pt-6">
+    <div className="sticky-glass-bar sticky top-0 z-10 -mx-10 -mb-4 flex min-h-10 items-center justify-between gap-4 pb-4 pl-10 pr-24 pt-6">
       <h3 className="text-lg font-semibold text-foreground">{title}</h3>
       {children && <div className="flex shrink-0 items-center gap-2">{children}</div>}
     </div>
@@ -433,6 +434,7 @@ function MemorySettings({ projectId }: { projectId?: string }) {
 }
 
 const navItems: ReadonlyArray<{ id: SettingsSectionId; label: string }> = [
+  { id: "appearance", label: "外观" },
   { id: "model", label: "模型&智能体" },
   { id: "mcp", label: "连接器&技能" },
   { id: "map", label: "地图" },
@@ -483,6 +485,7 @@ export function SettingsPanel({ projectId, section, onSectionChange }: SettingsP
       </nav>
 
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-10 pb-10">
+        {activeSection === "appearance" && <AppearanceSettings />}
         {activeSection === "model" && (
           <ModelSettings key={`${projectId ?? "global"}:${trustVersion}`} projectId={projectId ?? undefined} />
         )}

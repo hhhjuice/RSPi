@@ -37,8 +37,9 @@ export function SelectContent({
     <SelectPrimitive.Portal>
       <SelectPrimitive.Content
         position={position}
+        data-glass=""
         className={cn(
-          "z-50 min-w-[160px] overflow-hidden rounded-2xl bg-surface p-2 text-foreground shadow-overlay animate-popover-in",
+          "glass-strong z-50 min-w-[160px] overflow-hidden rounded-2xl p-2 text-foreground animate-popover-in",
           position === "popper" && "w-[var(--radix-select-trigger-width)] translate-y-1",
           className,
         )}

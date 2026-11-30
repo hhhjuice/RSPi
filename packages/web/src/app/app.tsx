@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import { OceanBackdrop } from "@/backdrop/ocean-backdrop";
 import { KeyRound } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { GlassPanel } from "@/components/ui/glass-panel";
 import { UiRequestModal } from "@/dialogs/ui-request-modal";
+import { subscribeSystemTheme } from "@/stores/appearance-store";
 import { useAssetStore } from "@/stores/asset-store";
 import { fitWorkspaceWidth, useLayoutStore } from "@/stores/layout-store";
 import { useSessionStore } from "@/stores/session-store";
@@ -11,6 +14,7 @@ import { ResizeHandle } from "./resize-handle";
 import { SessionSidebar } from "./session-sidebar";
 import { SettingsModal } from "./settings-modal";
 import { ToastHost } from "./toast-host";
+import { useStage } from "./use-stage";
 import { WorkspacePanel, type WorkspaceTabId } from "./workspace-panel";
 
 export interface AppProps {
@@ -35,6 +39,7 @@ export function App({ autoBootstrap = true }: AppProps) {
   const authRequired = useSessionStore((s) => s.authRequired);
   const activeProjectId = useSessionStore((s) => s.activeProjectId);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
+  const draftSessionId = useSessionStore((s) => s.draftSessionId);
   const activeSessionArchived = useSessionStore(
     (s) => Boolean(s.sessions.find((item) => item.id === s.activeSessionId)?.archived),
   );
@@ -51,8 +56,12 @@ export function App({ autoBootstrap = true }: AppProps) {
   const resetWorkspaceWidth = useLayoutStore((s) => s.resetWorkspaceWidth);
   const setWorkspaceCollapsed = useLayoutStore((s) => s.setWorkspaceCollapsed);
 
+  const stage = useStage();
   const [activeTab, setActiveTab] = useState<WorkspaceTabId>("map");
   const [attachments, setAttachments] = useState<Array<{ assetId: string }>>([]);
+
+  // 订阅系统深浅色切换
+  useEffect(() => subscribeSystemTheme(), []);
 
   // 订阅窗口宽度：变化时重新计算工作区可用宽度，避免对话栏被挤压
   useViewportWidth();
@@ -62,12 +71,18 @@ export function App({ autoBootstrap = true }: AppProps) {
   useEffect(() => {
     const prev = prevSelectionRef.current;
     prevSelectionRef.current = { activeProjectId, activeSessionId };
+    if (prev.activeProjectId === activeProjectId && prev.activeSessionId === activeSessionId) return;
     // 草稿态 (null) 首次发送落盘为真实会话时保留引用，待发送成功后再清理
-    if (prev.activeProjectId === activeProjectId && prev.activeSessionId === null && activeSessionId !== null) {
+    if (
+      prev.activeProjectId === activeProjectId &&
+      prev.activeSessionId === null &&
+      activeSessionId !== null &&
+      activeSessionId === draftSessionId
+    ) {
       return;
     }
     setAttachments([]);
-  }, [activeProjectId, activeSessionId]);
+  }, [activeProjectId, activeSessionId, draftSessionId]);
 
   useEffect(() => {
     if (!autoBootstrap) return;
@@ -110,60 +125,76 @@ export function App({ autoBootstrap = true }: AppProps) {
 
   if (authRequired) {
     return (
-      <div className="flex h-full items-center justify-center bg-canvas p-6">
-        <div className="flex w-full max-w-sm flex-col items-center gap-8 rounded-4xl bg-surface p-10 text-center">
+      <div className="relative flex h-full w-full items-center justify-center overflow-hidden p-6 text-foreground">
+        <OceanBackdrop stage="welcome" />
+        <GlassPanel
+          strength="strong"
+          className="relative z-10 flex w-full max-w-sm flex-col items-center gap-8 rounded-4xl p-10 text-center"
+        >
           <div className="flex flex-col items-center gap-4">
-            <KeyRound className="text-foreground" />
+            <KeyRound className="text-primary" />
             <h1 className="text-lg font-semibold text-foreground">需要访问口令</h1>
           </div>
           <Button className="w-full" onClick={() => void bootstrap()}>
             重新验证
           </Button>
-        </div>
+        </GlassPanel>
       </div>
     );
   }
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-canvas p-2 text-foreground">
-      {!sidebarCollapsed && (
-        <>
-          <SessionSidebar width={sidebarWidth} />
-          <ResizeHandle
-            direction="right"
-            label="调节左侧对话栏宽度"
-            currentWidth={sidebarWidth}
-            onResize={setSidebarWidth}
-            onReset={resetSidebarWidth}
-          />
-        </>
-      )}
+    <div className="relative h-full w-full overflow-hidden text-foreground">
+      <OceanBackdrop stage={stage} />
 
-      <ChatPane
-        attachments={attachments.map((attachment) => attachment.assetId)}
-        onRemoveAttachment={handleRemoveAttachment}
-        onAttachmentsSent={handleAttachmentsSent}
-        onOpenAsset={handleOpenAsset}
-      />
+      <div
+        className={stage === "welcome"
+          ? "pointer-events-none relative z-10 flex h-full w-full"
+          : "relative z-10 flex h-full w-full overflow-hidden p-3"}
+      >
+        {stage === "workspace" && !sidebarCollapsed && (
+          <>
+            <SessionSidebar width={sidebarWidth} />
+            <ResizeHandle
+              direction="right"
+              label="调节左侧对话栏宽度"
+              currentWidth={sidebarWidth}
+              onResize={setSidebarWidth}
+              onReset={resetSidebarWidth}
+            />
+          </>
+        )}
 
-      {!workspaceCollapsed && (
-        <ResizeHandle
-          direction="left"
-          label="调节右侧工作面板宽度"
-          currentWidth={fittedWorkspaceWidth}
-          onResize={setWorkspaceWidth}
-          onReset={resetWorkspaceWidth}
+        <ChatPane
+          stage={stage}
+          attachments={attachments.map((attachment) => attachment.assetId)}
+          onRemoveAttachment={handleRemoveAttachment}
+          onAttachmentsSent={handleAttachmentsSent}
+          onOpenAsset={handleOpenAsset}
+          onReferenceAsset={handleInsertAssetRef}
         />
-      )}
 
-      <WorkspacePanel
-        width={fittedWorkspaceWidth}
-        collapsed={workspaceCollapsed}
-        onCollapsedChange={setWorkspaceCollapsed}
-        activeTab={activeTab}
-        onTabChange={setActiveTab}
-        onInsertAssetRef={handleInsertAssetRef}
-      />
+        {stage === "workspace" && !workspaceCollapsed && (
+          <ResizeHandle
+            direction="left"
+            label="调节右侧工作面板宽度"
+            currentWidth={fittedWorkspaceWidth}
+            onResize={setWorkspaceWidth}
+            onReset={resetWorkspaceWidth}
+          />
+        )}
+
+        {stage === "workspace" && (
+          <WorkspacePanel
+            width={fittedWorkspaceWidth}
+            collapsed={workspaceCollapsed}
+            onCollapsedChange={setWorkspaceCollapsed}
+            activeTab={activeTab}
+            onTabChange={setActiveTab}
+            onInsertAssetRef={handleInsertAssetRef}
+          />
+        )}
+      </div>
 
       <SettingsModal />
       <UiRequestModal onRespond={respondUi} />

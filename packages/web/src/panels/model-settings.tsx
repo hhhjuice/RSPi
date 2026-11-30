@@ -451,7 +451,7 @@ export function ModelSettings({ projectId }: { projectId?: string }) {
 
   return (
     <div className="flex min-w-0 flex-col gap-12">
-      <div className="sticky top-0 z-10 -mx-10 -mb-4 flex min-h-10 items-center justify-between gap-4 bg-surface pb-4 pl-10 pr-24 pt-6">
+      <div className="sticky-glass-bar sticky top-0 z-10 -mx-10 -mb-4 flex min-h-10 items-center justify-between gap-4 pb-4 pl-10 pr-24 pt-6">
         <h3 className="text-lg font-semibold text-foreground">模型&智能体</h3>
       </div>
 

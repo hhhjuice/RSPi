@@ -295,7 +295,8 @@ export function CascadeMenu({
         ref={rootRef}
         role="menu"
         aria-label={ariaLabel}
-        className="relative flex min-h-0 w-full flex-col overflow-y-auto overscroll-contain rounded-2xl bg-surface p-2 shadow-overlay"
+        data-glass=""
+        className="glass-strong relative flex min-h-0 w-full flex-col overflow-y-auto overscroll-contain rounded-2xl p-2"
       >
         {items.map((item) => {
           const expanded = item.id === openId && Boolean(item.children);
@@ -352,11 +353,12 @@ export function CascadeMenu({
           ref={subRef}
           role="menu"
           aria-label={openItem.submenuLabel ?? (typeof openItem.label === "string" ? openItem.label : undefined)}
+          data-glass=""
           onPointerEnter={() => intent.enterSubmenu()}
           onPointerMove={() => intent.enterSubmenu()}
           style={submenuAlign === "start" ? { top: submenuTop } : undefined}
           className={cn(
-            "animate-popover-in z-10 flex min-h-0 max-h-[60dvh] w-full flex-col overflow-y-auto overscroll-contain rounded-2xl bg-surface p-2 shadow-overlay @min-[552px]/model-menu:absolute @min-[552px]/model-menu:left-full @min-[552px]/model-menu:ml-2 @min-[552px]/model-menu:w-64",
+            "glass-strong animate-popover-in z-10 flex min-h-0 max-h-[60dvh] w-full flex-col overflow-y-auto overscroll-contain rounded-2xl p-2 @min-[552px]/model-menu:absolute @min-[552px]/model-menu:left-full @min-[552px]/model-menu:ml-2 @min-[552px]/model-menu:w-64",
             submenuAlign === "end" && "bottom-0",
           )}
         >

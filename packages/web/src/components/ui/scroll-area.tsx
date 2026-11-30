@@ -25,7 +25,7 @@ export function ScrollArea({
         orientation="vertical"
         className="flex w-2 touch-none select-none transition-colors"
       >
-        <ScrollAreaPrimitive.ScrollAreaThumb className="relative flex-1 rounded-full bg-black/10 hover:bg-black/20" />
+        <ScrollAreaPrimitive.ScrollAreaThumb className="relative flex-1 rounded-full bg-fill-strong hover:bg-border-strong" />
       </ScrollAreaPrimitive.ScrollAreaScrollbar>
       <ScrollAreaPrimitive.Corner />
     </ScrollAreaPrimitive.Root>

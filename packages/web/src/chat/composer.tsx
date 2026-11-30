@@ -1,5 +1,15 @@
 import type { ContextUsage, PermissionMode, SlashCommandItem, ThinkingLevel } from "@rspi/protocol";
-import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  ViewTransition,
+} from "react";
+import { BACKDROP_CONFIG } from "@/backdrop/config";
+import { emitBackdropRipple } from "@/backdrop/use-backdrop-bridge";
 import {
   ArrowUp,
   File as FileIcon,
@@ -13,6 +23,7 @@ import {
 } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { GlassPanel } from "@/components/ui/glass-panel";
 import { cn } from "@/lib/utils";
 import { restApi } from "@/protocol/rest";
 import { useChatStore } from "@/stores/chat-store";
@@ -22,6 +33,7 @@ import { useUiRequestStore } from "@/stores/ui-request-store";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { ModelPickerPopover } from "./model-picker-popover";
 import { PermissionModeButton } from "./permission-mode-button";
+import { ProjectReferenceDialog } from "./project-reference-dialog";
 import { SlashCommandMenu } from "./slash-command-menu";
 import {
   extractSlashQuery,
@@ -69,11 +81,13 @@ function readImageBase64(file: File): Promise<{ type: "image"; data: string; mim
 }
 
 export interface ComposerProps {
+  variant?: "docked" | "floating";
   isRunning: boolean;
   isDormant?: boolean;
   disabled: boolean;
   projectId?: string | null;
   sessionId?: string | null;
+  draftSessionId?: string | null;
   focusTrigger?: number;
   currentModel?: { provider: string; modelId: string } | null;
   thinkingLevel?: ThinkingLevel;
@@ -83,6 +97,7 @@ export interface ComposerProps {
   slashCommands?: readonly SlashCommandItem[];
   attachments?: string[];
   onRemoveAttachment?: (assetId: string) => void;
+  onReferenceAsset?: (assetId: string) => void;
   onSelectModel?: (provider: string, modelId: string) => Promise<boolean> | boolean;
   onSelectThinkingLevel?: (level: ThinkingLevel) => Promise<boolean> | boolean;
   onSelectPermissionMode?: (mode: PermissionMode) => Promise<boolean> | boolean;
@@ -117,10 +132,12 @@ function ContextRing({ percent }: { percent: number }) {
 let uploadedSeq = 1;
 
 export function Composer({
+  variant = "docked",
   isRunning,
   disabled,
   projectId,
   sessionId,
+  draftSessionId,
   focusTrigger,
   currentModel,
   thinkingLevel,
@@ -130,6 +147,7 @@ export function Composer({
   slashCommands = [],
   attachments = [],
   onRemoveAttachment,
+  onReferenceAsset,
   onSelectModel,
   onSelectThinkingLevel,
   onSelectPermissionMode,
@@ -142,6 +160,7 @@ export function Composer({
   const [sending, setSending] = useState(false);
   const [menuDismissed, setMenuDismissed] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [referenceOpen, setReferenceOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [draggingFile, setDraggingFile] = useState(false);
   const [uploadingCount, setUploadingCount] = useState(0);
@@ -149,6 +168,7 @@ export function Composer({
   const [modelSupportsVision, setModelSupportsVision] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const boxRef = useRef<HTMLElement | null>(null);
 
   const queue = useChatStore((s) => s.queue);
   const editorPrefill = useUiRequestStore((s) => s.editorPrefill);
@@ -158,17 +178,25 @@ export function Composer({
   const openSettings = useLayoutStore((s) => s.openSettings);
 
   const prevTargetRef = useRef({ projectId, sessionId });
+  const targetRevision = useRef(0);
   useEffect(() => {
     const prev = prevTargetRef.current;
     prevTargetRef.current = { projectId, sessionId };
+    if (prev.projectId === projectId && prev.sessionId === sessionId) return;
+    setPlusMenuOpen(false);
+    setReferenceOpen(false);
     // 从草稿态 (null) 首次落盘为真实会话时，保留上传文件，交由发送成功回调清理
-    if (prev.projectId === projectId && prev.sessionId === null && sessionId !== null) {
-      setPlusMenuOpen(false);
+    if (prev.projectId === projectId && prev.sessionId === null && sessionId === draftSessionId) {
       return;
     }
+    targetRevision.current++;
+    if (prev.projectId !== projectId || prev.sessionId === null || sessionId === null) {
+      setDraft({ text: "" });
+    }
+    setSending(false);
+    setUploadingCount(0);
     setUploadedFiles([]);
-    setPlusMenuOpen(false);
-  }, [projectId, sessionId]);
+  }, [projectId, sessionId, draftSessionId]);
 
   useEffect(() => {
     if (!focusTrigger || disabled) return;
@@ -232,8 +260,9 @@ export function Composer({
     const trimmed = submittedDraft.text.trim();
     const hasFiles = submittedFiles.length > 0;
     const hasAttachments = attachments.length > 0;
-    if ((!trimmed && !hasFiles && !hasAttachments) || disabled || sending) return;
+    if ((!trimmed && !hasFiles && !hasAttachments) || disabled || sending || uploadingCount > 0) return;
 
+    const revision = targetRevision.current;
     const compact = trimmed ? parseCompactCommand(trimmed) : { matched: false as const };
     const payloadFiles = submittedFiles.map((item) => item.path);
     const payloadImages = modelSupportsVision
@@ -241,6 +270,18 @@ export function Composer({
           .map((item) => item.image)
           .filter((img): img is NonNullable<UploadedComposerFile["image"]> => Boolean(img))
       : [];
+
+    // 欢迎态发送首条消息时，从输入框中心向粒子海荡开一圈涟漪
+    if (!sessionId && boxRef.current) {
+      const rect = boxRef.current.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        emitBackdropRipple(
+          rect.left + rect.width * 0.5,
+          rect.top + rect.height * 0.5,
+          BACKDROP_CONFIG.rippleClickAmp,
+        );
+      }
+    }
 
     setSending(true);
     try {
@@ -253,7 +294,7 @@ export function Composer({
             ...(payloadImages.length > 0 ? { images: payloadImages } : {}),
             ...(mode ? { mode } : {}),
           });
-      if (ok) {
+      if (ok && revision === targetRevision.current) {
         setDraft((current) => (current === submittedDraft ? { text: "" } : current));
         if (submittedFiles.length > 0) {
           const sentIds = new Set(submittedFiles.map((f) => f.id));
@@ -261,7 +302,7 @@ export function Composer({
         }
       }
     } finally {
-      setSending(false);
+      if (revision === targetRevision.current) setSending(false);
     }
   };
 
@@ -334,6 +375,7 @@ export function Composer({
 
   const handleUploadFiles = async (files: File[]) => {
     if (!projectId || files.length === 0) return;
+    const revision = targetRevision.current;
     setUploadingCount((n) => n + files.length);
     for (const file of files) {
       try {
@@ -343,16 +385,18 @@ export function Composer({
         ]);
         const name = path.split("/").at(-1) || file.name;
         useWorkspaceStore.getState().invalidate([path]);
-        setUploadedFiles((prev) => [...prev, { id: `up-${uploadedSeq++}`, path, name, image }]);
+        if (revision === targetRevision.current) {
+          setUploadedFiles((prev) => [...prev, { id: `up-${uploadedSeq++}`, path, name, image }]);
+        }
         useUiRequestStore.getState().pushNotification(`已添加文件 ${name}`, "info");
       } catch (err) {
         const message = err instanceof Error ? err.message : "文件上传失败";
         useUiRequestStore.getState().pushNotification(`${file.name}：${message}`, "error");
       } finally {
-        setUploadingCount((n) => Math.max(0, n - 1));
+        if (revision === targetRevision.current) setUploadingCount((n) => Math.max(0, n - 1));
       }
     }
-    textareaRef.current?.focus();
+    if (revision === targetRevision.current) textareaRef.current?.focus();
   };
 
   const canSubmit =
@@ -364,8 +408,8 @@ export function Composer({
   const hasQueue = queue.steering.length > 0 || queue.followUp.length > 0;
 
   return (
-    <div className="shrink-0 bg-surface px-8 pb-6 pt-2">
-      <div className="relative mx-auto flex max-w-[720px] flex-col gap-2">
+    <div className={cn("shrink-0", variant === "docked" ? "px-8 pb-6 pt-2" : "pointer-events-auto w-full")}>
+      <div className={cn("relative mx-auto flex flex-col gap-2", variant === "docked" && "max-w-[720px]")}>
         {aboveWidgets.length > 0 && (
           <div className="flex flex-col gap-1 px-5">
             {aboveWidgets.map(([key, widget]) => (
@@ -391,19 +435,17 @@ export function Composer({
           </div>
         )}
 
-        {menuOpen && (
-          <SlashCommandMenu
-            commands={filteredCommands}
-            activeIndex={activeIndex}
-            onHighlight={setActiveIndex}
-            onSelect={(cmd) => selectCommand(cmd, false)}
-            showUploadAction={plusMenuOpen}
-            uploadDisabled={!projectId || uploadingCount > 0}
-            onUploadClick={() => {
-              setPlusMenuOpen(false);
-              fileInputRef.current?.click();
+        {projectId && onReferenceAsset && (
+          <ProjectReferenceDialog
+            key={projectId}
+            projectId={projectId}
+            open={referenceOpen}
+            onOpenChange={setReferenceOpen}
+            onReferenceAsset={onReferenceAsset}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              textareaRef.current?.focus();
             }}
-            onClose={() => setPlusMenuOpen(false)}
           />
         )}
 
@@ -420,26 +462,28 @@ export function Composer({
           }}
         />
 
-        <div
-          onDragOver={(e) => {
-            if (disabled || !projectId) return;
-            e.preventDefault();
-            setDraggingFile(true);
-          }}
-          onDragLeave={() => setDraggingFile(false)}
-          onDrop={(e) => {
-            if (disabled || !projectId) return;
-            e.preventDefault();
-            setDraggingFile(false);
-            const dropped = Array.from(e.dataTransfer.files);
-            if (dropped.length > 0) void handleUploadFiles(dropped);
-          }}
-          className={cn(
-            "rounded-3xl border bg-surface transition-colors duration-150",
-            draggingFile ? "border-primary" : "border-border focus-within:border-border-strong",
-            disabled && "opacity-60",
-          )}
-        >
+        <ViewTransition name="composer">
+          <GlassPanel
+            ref={boxRef}
+            strength="strong"
+            onDragOver={(e) => {
+              if (disabled || !projectId) return;
+              e.preventDefault();
+              setDraggingFile(true);
+            }}
+            onDragLeave={() => setDraggingFile(false)}
+            onDrop={(e) => {
+              if (disabled || !projectId) return;
+              e.preventDefault();
+              setDraggingFile(false);
+              const dropped = Array.from(e.dataTransfer.files);
+              if (dropped.length > 0) void handleUploadFiles(dropped);
+            }}
+            className={cn(
+              "rounded-3xl transition-[box-shadow] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] focus-within:ring-1 focus-within:ring-primary/50 focus-within:shadow-glow",
+              draggingFile && "ring-2 ring-primary/60",
+            )}
+          >
           {(attachments.length > 0 || uploadedFiles.length > 0 || uploadingCount > 0) && (
             <div className="flex flex-wrap items-center gap-2 px-5 pt-4">
               {attachments.map((assetId) => (
@@ -509,7 +553,7 @@ export function Composer({
                 variant="ghost"
                 size="icon-sm"
                 disabled={disabled}
-                aria-label="上传文件与快捷命令"
+                aria-label={onReferenceAsset ? "添加附件与快捷命令" : "上传文件与快捷命令"}
                 aria-expanded={plusMenuOpen}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
@@ -585,7 +629,7 @@ export function Composer({
                     type="button"
                     aria-label="中止"
                     onClick={onAbort}
-                    className="flex size-10 items-center justify-center rounded-full bg-foreground text-surface transition-opacity hover:opacity-90 active:scale-95 cursor-pointer"
+                    className="flex size-10 items-center justify-center rounded-full bg-foreground text-surface-solid transition-opacity hover:opacity-90 active:scale-95 cursor-pointer"
                   >
                     <Square />
                   </button>
@@ -597,9 +641,9 @@ export function Composer({
                   disabled={!canSubmit}
                   onClick={() => void submit()}
                   className={cn(
-                    "flex size-10 items-center justify-center rounded-full transition-colors duration-150",
+                    "flex size-10 items-center justify-center rounded-full transition-[background-color,color,box-shadow,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
                     canSubmit
-                      ? "bg-primary text-primary-foreground hover:bg-primary-hover active:scale-95 cursor-pointer"
+                      ? "bg-primary text-primary-foreground hover:bg-primary-hover hover:shadow-glow active:scale-95 cursor-pointer"
                       : "bg-fill text-muted-foreground cursor-not-allowed",
                   )}
                 >
@@ -608,7 +652,28 @@ export function Composer({
               )}
             </div>
           </div>
-        </div>
+          </GlassPanel>
+        </ViewTransition>
+
+        {menuOpen && (
+          <SlashCommandMenu
+            commands={filteredCommands}
+            activeIndex={activeIndex}
+            onHighlight={setActiveIndex}
+            onSelect={(cmd) => selectCommand(cmd, false)}
+            showUploadAction={plusMenuOpen}
+            uploadDisabled={!projectId || uploadingCount > 0}
+            onUploadClick={() => {
+              setPlusMenuOpen(false);
+              fileInputRef.current?.click();
+            }}
+            onReferenceClick={onReferenceAsset ? () => {
+              setPlusMenuOpen(false);
+              setReferenceOpen(true);
+            } : undefined}
+            onClose={() => setPlusMenuOpen(false)}
+          />
+        )}
       </div>
     </div>
   );
