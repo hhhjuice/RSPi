@@ -1088,3 +1088,38 @@ test("外观设置页支持切换主题与动态背景并写入 appearanceStore"
   await user.click(within(motionGroup).getByRole("radio", { name: "关闭" }));
   expect(useAppearanceStore.getState().motion).toBe("off");
 });
+
+test("设置面板各分页标题栏与面板共享透明底色，且独立于下方滚动容器", async () => {
+  const user = userEvent.setup();
+  mockAgentAndSkillDefaults();
+  vi.spyOn(restApi, "getModelSettings").mockResolvedValue({
+    models: [],
+    defaultModel: null,
+    providers: [],
+    presets: [],
+  });
+  vi.spyOn(restApi, "getMcpConfig").mockResolvedValue({ canWriteProject: false, servers: [] });
+  vi.spyOn(restApi, "getMcpSettings").mockResolvedValue({ errorCount: 0, servers: [] });
+  vi.spyOn(restApi, "getMapSettings").mockResolvedValue({
+    tiandituToken: null,
+    tiandituTokenSource: "none",
+    tiandituStyle: "img",
+  });
+  vi.spyOn(restApi, "getPermissions").mockResolvedValue({
+    rules: [],
+    bashAllowlist: [],
+    uploadConfirmBytes: 524288000,
+  });
+  vi.spyOn(restApi, "getMemory").mockResolvedValue({ file: "project.md", content: "" });
+
+  render(<SettingsPanel projectId="p1" />);
+
+  for (const label of ["模型&智能体", "连接器&技能", "地图", "安全与审批", "项目记忆"]) {
+    await user.click(screen.getByRole("button", { name: label }));
+    const heading = screen.getByRole("heading", { level: 3, name: label });
+    const headerBar = heading.parentElement!;
+    expect(headerBar.className).not.toMatch(/\bbg-|\bsticky-glass-bar\b|\bsticky\b/);
+    expect(heading.closest(".overflow-y-auto")).toBeNull();
+    expect(headerBar.nextElementSibling).toHaveClass("overflow-y-auto");
+  }
+});

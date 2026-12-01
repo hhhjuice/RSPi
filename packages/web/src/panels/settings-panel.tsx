@@ -15,6 +15,7 @@ import { AppearanceSettings } from "./appearance-settings";
 import { MapSettings } from "./map-settings";
 import { McpSettings } from "./mcp-settings";
 import { ModelSettings } from "./model-settings";
+import { SettingsPage } from "./settings-page";
 import { errorMessage, useResource } from "./use-resource";
 
 interface PermissionRule {
@@ -61,16 +62,6 @@ function normalizePermissions(raw: Record<string, unknown> | undefined): Permiss
       ? raw.uploadConfirmBytes
       : 524_288_000;
   return { rules, bashAllowlist, uploadConfirmBytes };
-}
-
-/** 设置页标题行：吸顶对齐弹窗关闭按钮，右侧预留关闭按钮空间。 */
-function SettingsHeading({ title, children }: { title: string; children?: React.ReactNode }) {
-  return (
-    <div className="sticky-glass-bar sticky top-0 z-10 -mx-10 -mb-4 flex min-h-10 items-center justify-between gap-4 pb-4 pl-10 pr-24 pt-6">
-      <h3 className="text-lg font-semibold text-foreground">{title}</h3>
-      {children && <div className="flex shrink-0 items-center gap-2">{children}</div>}
-    </div>
-  );
 }
 
 /** 错误提示：一行文字，只有图标用危险色。 */
@@ -155,12 +146,14 @@ function PermissionsSettings({ projectId }: { projectId?: string }) {
   }
 
   return (
-    <div className="flex flex-col gap-12">
-      <SettingsHeading title="安全与审批">
+    <SettingsPage
+      title="安全与审批"
+      actions={
         <Button size="sm" variant="ghost" disabled={busy} onClick={switchView}>
           {advancedMode ? "可视化视图" : "高级 JSON"}
         </Button>
-      </SettingsHeading>
+      }
+    >
 
       {error && <SettingsAlert message={error} onRetry={reload} />}
 
@@ -338,7 +331,7 @@ function PermissionsSettings({ projectId }: { projectId?: string }) {
           保存
         </Button>
       </div>
-    </div>
+    </SettingsPage>
   );
 }
 
@@ -405,8 +398,7 @@ function MemorySettings({ projectId }: { projectId?: string }) {
   const [file, setFile] = useState<MemoryFile>("project.md");
 
   return (
-    <div className="flex flex-col gap-12">
-      <SettingsHeading title="项目记忆" />
+    <SettingsPage title="项目记忆">
       {!projectId ? (
         <p className="text-sm text-muted-foreground">选择一个项目</p>
       ) : (
@@ -429,7 +421,7 @@ function MemorySettings({ projectId }: { projectId?: string }) {
           ))}
         </Tabs>
       )}
-    </div>
+    </SettingsPage>
   );
 }
 
@@ -484,8 +476,12 @@ export function SettingsPanel({ projectId, section, onSectionChange }: SettingsP
         })}
       </nav>
 
-      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-10 pb-10">
-        {activeSection === "appearance" && <AppearanceSettings />}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {activeSection === "appearance" && (
+          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-10 pb-10">
+            <AppearanceSettings />
+          </div>
+        )}
         {activeSection === "model" && (
           <ModelSettings key={`${projectId ?? "global"}:${trustVersion}`} projectId={projectId ?? undefined} />
         )}

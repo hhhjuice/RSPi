@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { restApi, type MapSettingsUpdatePayload, type TiandituStyle } from "@/protocol/rest";
 import { useMapStore } from "@/stores/map-store";
 import { useWorkspaceStore, useWorkspaceVersion } from "@/stores/workspace-store";
+import { SettingsPage } from "./settings-page";
 import { errorMessage, useResource } from "./use-resource";
 
 const TIANDITU_CONSOLE_URL = "http://lbs.tianditu.gov.cn";
@@ -94,10 +95,7 @@ export function MapSettings() {
   }
 
   return (
-    <div className="flex min-w-0 flex-col gap-12">
-      <div className="sticky-glass-bar sticky top-0 z-10 -mx-10 -mb-4 flex min-h-10 items-center justify-between gap-4 pb-4 pl-10 pr-24 pt-6">
-        <h3 className="text-lg font-semibold text-foreground">地图</h3>
-      </div>
+    <SettingsPage title="地图">
 
       {error && (
         <div role="alert" className="flex items-center gap-2 text-sm text-foreground">
@@ -218,6 +216,6 @@ export function MapSettings() {
           保存
         </Button>
       </div>
-    </div>
+    </SettingsPage>
   );
 }

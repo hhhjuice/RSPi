@@ -41,6 +41,7 @@ import {
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceVersion } from "@/stores/workspace-store";
 import { AgentSettingsSection } from "./agent-settings-section";
+import { SettingsPage } from "./settings-page";
 import { errorMessage, useResource } from "./use-resource";
 
 const API_OPTIONS = [
@@ -450,10 +451,7 @@ export function ModelSettings({ projectId }: { projectId?: string }) {
     : "";
 
   return (
-    <div className="flex min-w-0 flex-col gap-12">
-      <div className="sticky-glass-bar sticky top-0 z-10 -mx-10 -mb-4 flex min-h-10 items-center justify-between gap-4 pb-4 pl-10 pr-24 pt-6">
-        <h3 className="text-lg font-semibold text-foreground">模型&智能体</h3>
-      </div>
+    <SettingsPage title="模型&智能体">
 
       {error && (
         <div role="alert" className="flex items-center gap-2 text-sm text-foreground">
@@ -1141,6 +1139,6 @@ export function ModelSettings({ projectId }: { projectId?: string }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </SettingsPage>
   );
 }

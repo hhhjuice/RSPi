@@ -28,6 +28,7 @@ import {
 } from "@/protocol/rest";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceVersion } from "@/stores/workspace-store";
+import { SettingsPage } from "./settings-page";
 import { SkillsSection } from "./skills-section";
 import { errorMessage, useResource } from "./use-resource";
 
@@ -298,10 +299,7 @@ export function McpSettings({ projectId }: { projectId?: string }) {
   const loadingInitial = configData === undefined && statusData === undefined && !statusError;
 
   return (
-    <div className="flex min-w-0 flex-col gap-12">
-      <div className="sticky-glass-bar sticky top-0 z-10 -mx-10 -mb-4 flex min-h-10 items-center justify-between gap-4 pb-4 pl-10 pr-24 pt-6">
-        <h3 className="text-lg font-semibold text-foreground">连接器&技能</h3>
-      </div>
+    <SettingsPage title="连接器&技能">
 
       {/* 连接器列表 */}
       <section className="flex min-w-0 flex-col gap-4">
@@ -775,6 +773,6 @@ export function McpSettings({ projectId }: { projectId?: string }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </SettingsPage>
   );
 }

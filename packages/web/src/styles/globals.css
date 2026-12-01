@@ -270,13 +270,6 @@ body,
     border-radius: 9999px;
     background-color: var(--primary);
   }
-
-  /* 弹窗内吸顶标题栏：半透明磨砂贴合，防止滚动内容透出干扰 */
-  .sticky-glass-bar {
-    background-color: var(--surface-strong);
-    backdrop-filter: blur(24px) saturate(160%);
-    -webkit-backdrop-filter: blur(24px) saturate(160%);
-  }
 }
 
 /* 按意图显示：平时隐藏，悬停/键盘聚焦/展开时出现（保持可访问，不使用 display:none） */
