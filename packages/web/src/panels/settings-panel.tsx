@@ -16,7 +16,7 @@ import { MapSettings } from "./map-settings";
 import { McpSettings } from "./mcp-settings";
 import { ModelSettings } from "./model-settings";
 import { SettingsPage } from "./settings-page";
-import { errorMessage, useResource } from "./use-resource";
+import { errorMessage, useResource, useStableRowKeys } from "./use-resource";
 
 interface PermissionRule {
   tool: string;
@@ -98,6 +98,7 @@ function PermissionsSettings({ projectId }: { projectId?: string }) {
   const [newCmd, setNewCmd] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const { getKey: getRuleKey, replaceRow: replaceRule } = useStableRowKeys<PermissionRule>("rule");
 
   const activeForm = draft?.form ?? normalizePermissions(data);
   const rawJson = draft?.json ?? JSON.stringify(draft?.form ?? data, null, 2) ?? "";
@@ -260,7 +261,7 @@ function PermissionsSettings({ projectId }: { projectId?: string }) {
             {activeForm.rules.length > 0 && (
               <div className="flex flex-col gap-2">
                 {activeForm.rules.map((rule, index) => (
-                  <div key={index} className="group flex items-center gap-4">
+                  <div key={getRuleKey(rule)} className="group flex items-center gap-4">
                     <ToolPicker
                       ariaLabel={`规则工具 ${index + 1}`}
                       value={rule.tool}
@@ -271,7 +272,7 @@ function PermissionsSettings({ projectId }: { projectId?: string }) {
                         updateForm((prev) => ({
                           ...prev,
                           rules: prev.rules.map((item, i) =>
-                            i === index ? { ...item, tool } : item,
+                            i === index ? replaceRule(item, { ...item, tool }) : item,
                           ),
                         }))
                       }
@@ -286,7 +287,7 @@ function PermissionsSettings({ projectId }: { projectId?: string }) {
                             updateForm((prev) => ({
                               ...prev,
                               rules: prev.rules.map((item, i) =>
-                                i === index ? { ...item, action } : item,
+                                i === index ? replaceRule(item, { ...item, action }) : item,
                               ),
                             }))
                           }

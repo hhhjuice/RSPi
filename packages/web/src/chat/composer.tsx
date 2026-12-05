@@ -190,9 +190,8 @@ export function Composer({
       return;
     }
     targetRevision.current++;
-    if (prev.projectId !== projectId || prev.sessionId === null || sessionId === null) {
-      setDraft({ text: "" });
-    }
+    setDraft({ text: "" });
+    setMenuDismissed(false);
     setSending(false);
     setUploadingCount(0);
     setUploadedFiles([]);
@@ -360,6 +359,11 @@ export function Composer({
       }
     }
 
+    if (menuOpen && filteredCommands.length === 0 && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      return;
+    }
+
     if (event.key === "Escape" && menuOpen) {
       event.preventDefault();
       setMenuDismissed(true);
@@ -378,18 +382,19 @@ export function Composer({
     const revision = targetRevision.current;
     setUploadingCount((n) => n + files.length);
     for (const file of files) {
+      if (revision !== targetRevision.current) break;
       try {
         const [{ path }, image] = await Promise.all([
           restApi.uploadFile(projectId, file, { autoRename: true }),
           readImageBase64(file),
         ]);
+        if (revision !== targetRevision.current) break;
         const name = path.split("/").at(-1) || file.name;
         useWorkspaceStore.getState().invalidate([path]);
-        if (revision === targetRevision.current) {
-          setUploadedFiles((prev) => [...prev, { id: `up-${uploadedSeq++}`, path, name, image }]);
-        }
+        setUploadedFiles((prev) => [...prev, { id: `up-${uploadedSeq++}`, path, name, image }]);
         useUiRequestStore.getState().pushNotification(`已添加文件 ${name}`, "info");
       } catch (err) {
+        if (revision !== targetRevision.current) break;
         const message = err instanceof Error ? err.message : "文件上传失败";
         useUiRequestStore.getState().pushNotification(`${file.name}：${message}`, "error");
       } finally {

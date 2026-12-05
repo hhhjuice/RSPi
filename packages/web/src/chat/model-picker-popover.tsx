@@ -73,6 +73,7 @@ export function ModelPickerPopover({
       }
     };
     const handleKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       if (event.key === "Escape") setOpen(false);
     };
     document.addEventListener("mousedown", handlePointer);

@@ -68,6 +68,10 @@ export function ToolPicker({
   const trimmedValue = value.trim();
   const exactExists = items.some((item) => item.id === trimmedValue);
   const showCustomAction = Boolean(trimmedValue && !exactExists);
+  const options = useMemo(
+    () => (showCustomAction ? [trimmedValue, ...flat.map((item) => item.id)] : flat.map((item) => item.id)),
+    [showCustomAction, trimmedValue, flat],
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -95,14 +99,15 @@ export function ToolPicker({
         setActiveIndex(0);
         return;
       }
-      if (flat.length > 0) setActiveIndex((i) => (i + 1) % flat.length);
+      if (options.length > 0) setActiveIndex((i) => (i + 1) % options.length);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      if (open && flat.length > 0) setActiveIndex((i) => (i - 1 + flat.length) % flat.length);
+      if (open && options.length > 0) setActiveIndex((i) => (i - 1 + options.length) % options.length);
     } else if (event.key === "Enter" && open) {
-      if (flat[activeIndex]) {
+      const candidate = options[activeIndex] ?? options[0];
+      if (candidate) {
         event.preventDefault();
-        selectValue(flat[activeIndex].id);
+        selectValue(candidate);
       } else if (trimmedValue) {
         event.preventDefault();
         selectValue(trimmedValue);
@@ -114,7 +119,7 @@ export function ToolPicker({
     }
   }
 
-  let optionCursor = 0;
+  let optionCursor = showCustomAction ? 1 : 0;
 
   return (
     <div ref={containerRef} className={cn("relative min-w-0 flex-1", className)}>
@@ -172,8 +177,12 @@ export function ToolPicker({
               role="option"
               aria-selected={false}
               onMouseDown={(e) => e.preventDefault()}
+              onMouseEnter={() => setActiveIndex(0)}
               onClick={() => selectValue(trimmedValue)}
-              className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm text-foreground transition-colors hover:bg-fill cursor-pointer"
+              className={cn(
+                "flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm transition-colors cursor-pointer",
+                activeIndex === 0 ? "bg-fill text-foreground" : "text-foreground hover:bg-fill",
+              )}
             >
               <span className="truncate font-mono">{trimmedValue}</span>
               <span className="shrink-0 text-sm text-muted-foreground">自定义模式</span>

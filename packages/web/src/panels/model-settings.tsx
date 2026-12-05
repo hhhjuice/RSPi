@@ -42,7 +42,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceVersion } from "@/stores/workspace-store";
 import { AgentSettingsSection } from "./agent-settings-section";
 import { SettingsPage } from "./settings-page";
-import { errorMessage, useResource } from "./use-resource";
+import { errorMessage, useResource, useStableRowKeys } from "./use-resource";
 
 const API_OPTIONS = [
   { value: "openai-completions", label: "OpenAI Chat Completions" },
@@ -176,6 +176,7 @@ export function ModelSettings({ projectId }: { projectId?: string }) {
 
   const [deletingProvider, setDeletingProvider] = useState<AddedProviderSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const { getKey: getRowKey, replaceRow } = useStableRowKeys("row");
 
   const models = data?.models ?? [];
   const providers = data?.providers ?? [];
@@ -930,14 +931,16 @@ export function ModelSettings({ projectId }: { projectId?: string }) {
                       const hasVision = Boolean(model.input?.includes("image"));
                       const hasReasoning = Boolean(model.reasoning);
                       return (
-                        <div key={idx} className="group flex flex-wrap items-center gap-2 sm:flex-nowrap">
+                        <div key={getRowKey(model)} className="group flex flex-wrap items-center gap-2 sm:flex-nowrap">
                           <Input
                             aria-label={`模型 ID ${idx + 1}`}
                             value={model.id}
                             onChange={(e) =>
                               setForm({
                                 ...form,
-                                models: form.models.map((m, i) => (i === idx ? { ...m, id: e.target.value } : m)),
+                                models: form.models.map((m, i) =>
+                                  i === idx ? replaceRow(m, { ...m, id: e.target.value }) : m,
+                                ),
                               })
                             }
                             placeholder="qwen3-32b"
@@ -955,7 +958,7 @@ export function ModelSettings({ projectId }: { projectId?: string }) {
                                 ...form,
                                 models: form.models.map((m, i) =>
                                   i === idx
-                                    ? { ...m, input: hasVision ? ["text"] : ["text", "image"] }
+                                    ? replaceRow(m, { ...m, input: hasVision ? ["text"] : ["text", "image"] })
                                     : m,
                                 ),
                               })
@@ -978,7 +981,7 @@ export function ModelSettings({ projectId }: { projectId?: string }) {
                               setForm({
                                 ...form,
                                 models: form.models.map((m, i) =>
-                                  i === idx ? { ...m, reasoning: !hasReasoning } : m,
+                                  i === idx ? replaceRow(m, { ...m, reasoning: !hasReasoning }) : m,
                                 ),
                               })
                             }
@@ -1015,7 +1018,7 @@ export function ModelSettings({ projectId }: { projectId?: string }) {
                                 setForm({
                                   ...form,
                                   models: form.models.map((m, i) =>
-                                    i === idx ? { ...m, contextWindowInput: e.target.value } : m,
+                                    i === idx ? replaceRow(m, { ...m, contextWindowInput: e.target.value }) : m,
                                   ),
                                 })
                               }
@@ -1047,7 +1050,7 @@ export function ModelSettings({ projectId }: { projectId?: string }) {
                   </Button>
                 </div>
                 {form.headers.map((row, idx) => (
-                  <div key={idx} className="group flex items-center gap-2">
+                  <div key={getRowKey(row)} className="group flex items-center gap-2">
                     <Input
                       aria-label={`请求头名称 ${idx + 1}`}
                       value={row.key}
@@ -1055,7 +1058,7 @@ export function ModelSettings({ projectId }: { projectId?: string }) {
                         setForm({
                           ...form,
                           headers: form.headers.map((item, i) =>
-                            i === idx ? { ...item, key: e.target.value } : item,
+                            i === idx ? replaceRow(item, { ...item, key: e.target.value }) : item,
                           ),
                         })
                       }
@@ -1069,7 +1072,7 @@ export function ModelSettings({ projectId }: { projectId?: string }) {
                         setForm({
                           ...form,
                           headers: form.headers.map((item, i) =>
-                            i === idx ? { ...item, value: e.target.value } : item,
+                            i === idx ? replaceRow(item, { ...item, value: e.target.value }) : item,
                           ),
                         })
                       }

@@ -74,6 +74,7 @@ export interface OceanRenderer {
   setField(field: ParticleField): void;
   resize(width: number, height: number, dpr: number): void;
   render(frame: RenderFrameState): void;
+  restore?(): boolean;
   dispose(): void;
 }
 
@@ -115,29 +116,8 @@ function createProgram(gl: WebGL2RenderingContext): WebGLProgram | null {
   return program;
 }
 
-function createWebGLRenderer(canvas: HTMLCanvasElement, gl: WebGL2RenderingContext): OceanRenderer | null {
-  const program = createProgram(gl);
-  if (!program) return null;
-
-  const vao = gl.createVertexArray();
-  const vbo = gl.createBuffer();
-  if (!vao || !vbo) {
-    gl.deleteProgram(program);
-    return null;
-  }
-
-  gl.bindVertexArray(vao);
-  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-  const stride = 4 * Float32Array.BYTES_PER_ELEMENT;
-  gl.enableVertexAttribArray(0);
-  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, stride, 0);
-  gl.enableVertexAttribArray(1);
-  gl.vertexAttribPointer(1, 1, gl.FLOAT, false, stride, 2 * Float32Array.BYTES_PER_ELEMENT);
-  gl.enableVertexAttribArray(2);
-  gl.vertexAttribPointer(2, 1, gl.FLOAT, false, stride, 3 * Float32Array.BYTES_PER_ELEMENT);
-  gl.bindVertexArray(null);
-
-  const u = {
+function resolveUniforms(gl: WebGL2RenderingContext, program: WebGLProgram) {
+  return {
     viewport: gl.getUniformLocation(program, "uViewport"),
     dpr: gl.getUniformLocation(program, "uDpr"),
     scale: gl.getUniformLocation(program, "uScale"),
@@ -155,29 +135,113 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, gl: WebGL2RenderingConte
     rippleColor: gl.getUniformLocation(program, "uRippleColor"),
     isDark: gl.getUniformLocation(program, "uIsDark"),
   };
+}
 
+function createWebGLRenderer(canvas: HTMLCanvasElement, gl: WebGL2RenderingContext): OceanRenderer | null {
+  let program: WebGLProgram | null = null;
+  let vao: WebGLVertexArrayObject | null = null;
+  let vbo: WebGLBuffer | null = null;
+  let u: ReturnType<typeof resolveUniforms> | null = null;
   let particleCount = 0;
+  let lastField: ParticleField | null = null;
+  let lastSize: { width: number; height: number; dpr: number } | null = null;
+  let contextLost = gl.isContextLost();
+  let disposed = false;
+
+  const initResources = (): boolean => {
+    if (disposed || gl.isContextLost()) return false;
+    const nextProgram = createProgram(gl);
+    if (!nextProgram) return false;
+    const nextVao = gl.createVertexArray();
+    const nextVbo = gl.createBuffer();
+    if (!nextVao || !nextVbo) {
+      if (nextVao) gl.deleteVertexArray(nextVao);
+      if (nextVbo) gl.deleteBuffer(nextVbo);
+      gl.deleteProgram(nextProgram);
+      return false;
+    }
+
+    gl.bindVertexArray(nextVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, nextVbo);
+    const stride = 4 * Float32Array.BYTES_PER_ELEMENT;
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, stride, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 1, gl.FLOAT, false, stride, 2 * Float32Array.BYTES_PER_ELEMENT);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, stride, 3 * Float32Array.BYTES_PER_ELEMENT);
+    gl.bindVertexArray(null);
+
+    program = nextProgram;
+    vao = nextVao;
+    vbo = nextVbo;
+    u = resolveUniforms(gl, nextProgram);
+    if (lastField) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, nextVbo);
+      gl.bufferData(gl.ARRAY_BUFFER, lastField.buffer, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    }
+    if (lastSize) {
+      const targetW = Math.max(1, Math.round(lastSize.width * lastSize.dpr));
+      const targetH = Math.max(1, Math.round(lastSize.height * lastSize.dpr));
+      gl.viewport(0, 0, targetW, targetH);
+    }
+    return true;
+  };
+
+  if (!initResources()) return null;
+
+  const restore = (): boolean => {
+    if (disposed || gl.isContextLost()) return false;
+    if (!contextLost && program && vao && vbo) return true;
+    contextLost = false;
+    if (!initResources()) {
+      contextLost = true;
+      return false;
+    }
+    return true;
+  };
+
+  const onContextLost = (event: Event) => {
+    event.preventDefault();
+    contextLost = true;
+    program = null;
+    vao = null;
+    vbo = null;
+    u = null;
+  };
+
+  const onContextRestored = () => {
+    restore();
+  };
+
+  canvas.addEventListener("webglcontextlost", onContextLost);
+  canvas.addEventListener("webglcontextrestored", onContextRestored);
 
   return {
     isWebGL: true,
 
     setField(field) {
+      lastField = field;
       particleCount = field.count;
+      if (disposed || contextLost || gl.isContextLost() || !vbo) return;
       gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
       gl.bufferData(gl.ARRAY_BUFFER, field.buffer, gl.STATIC_DRAW);
       gl.bindBuffer(gl.ARRAY_BUFFER, null);
     },
 
     resize(width, height, dpr) {
+      lastSize = { width, height, dpr };
       const targetW = Math.max(1, Math.round(width * dpr));
       const targetH = Math.max(1, Math.round(height * dpr));
       if (canvas.width !== targetW) canvas.width = targetW;
       if (canvas.height !== targetH) canvas.height = targetH;
+      if (disposed || contextLost || gl.isContextLost()) return;
       gl.viewport(0, 0, targetW, targetH);
     },
 
     render(frame) {
-      if (particleCount <= 0) return;
+      if (disposed || contextLost || gl.isContextLost() || particleCount <= 0 || !program || !vao || !u) return;
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
 
@@ -209,10 +273,22 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, gl: WebGL2RenderingConte
       gl.bindVertexArray(null);
     },
 
+    restore,
+
     dispose() {
-      gl.deleteBuffer(vbo);
-      gl.deleteVertexArray(vao);
-      gl.deleteProgram(program);
+      if (disposed) return;
+      disposed = true;
+      canvas.removeEventListener("webglcontextlost", onContextLost);
+      canvas.removeEventListener("webglcontextrestored", onContextRestored);
+      if (!gl.isContextLost()) {
+        if (vbo) gl.deleteBuffer(vbo);
+        if (vao) gl.deleteVertexArray(vao);
+        if (program) gl.deleteProgram(program);
+      }
+      vbo = null;
+      vao = null;
+      program = null;
+      u = null;
     },
   };
 }
@@ -292,22 +368,27 @@ function createCanvas2DFallback(canvas: HTMLCanvasElement): OceanRenderer | null
 }
 
 /** 创建背景渲染器：优先 WebGL2，不可用时自动降级到 Canvas2D 静态渲染。 */
-export function createOceanRenderer(canvas: HTMLCanvasElement): OceanRenderer | null {
-  try {
-    const gl = canvas.getContext("webgl2", {
-      alpha: true,
-      antialias: false,
-      depth: false,
-      stencil: false,
-      powerPreference: "low-power",
-      premultipliedAlpha: false,
-    });
-    if (gl) {
-      const renderer = createWebGLRenderer(canvas, gl);
-      if (renderer) return renderer;
+export function createOceanRenderer(
+  canvas: HTMLCanvasElement,
+  options?: { preferCanvas2D?: boolean },
+): OceanRenderer | null {
+  if (!options?.preferCanvas2D) {
+    try {
+      const gl = canvas.getContext("webgl2", {
+        alpha: true,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        powerPreference: "low-power",
+        premultipliedAlpha: false,
+      });
+      if (gl) {
+        const renderer = createWebGLRenderer(canvas, gl);
+        if (renderer) return renderer;
+      }
+    } catch {
+      // 忽略 WebGL 初始化异常，回退 Canvas2D
     }
-  } catch {
-    // 忽略 WebGL 初始化异常，回退 Canvas2D
   }
   return createCanvas2DFallback(canvas);
 }

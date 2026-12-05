@@ -18,7 +18,7 @@ import { createNoticeHistorySync } from "@/stores/notice-history";
 import { currentRevision } from "@/stores/project-revision";
 import { loadTaskDetail, usePlanStore } from "@/stores/plan-store";
 import { useWorkspaceStore } from "@/stores/workspace-store";
-import { useUiRequestStore } from "@/stores/ui-request-store";
+import { isInteractiveUiRequest, useUiRequestStore } from "@/stores/ui-request-store";
 
 export interface McpSummary {
   online: number;
@@ -106,6 +106,12 @@ let noticeHistory: ReturnType<typeof createNoticeHistorySync> | null = null;
 let sessionLoad: { ready: Promise<void>; finish: () => void } | null = null;
 let connectionWaiters: Array<(connected: boolean) => void> = [];
 let pendingCreateSession: { projectId: string; promise: Promise<SessionListItem | null> } | null = null;
+let pendingResumeSession: {
+  project: number;
+  selection: number;
+  sessionId: string;
+  promise: Promise<boolean>;
+} | null = null;
 
 function isSessionArchived(sessionId: string | null | undefined): boolean {
   if (!sessionId) return false;
@@ -126,10 +132,14 @@ function readStoredSelection(): { projectId?: string; sessionId?: string } {
     const hash = window.location.hash;
     const match = /^#\/projects\/([^/]+)(?:\/sessions\/([^/?#]+))?/.exec(hash);
     if (match) {
-      return {
-        projectId: decodeURIComponent(match[1]),
-        sessionId: match[2] ? decodeURIComponent(match[2]) : undefined,
-      };
+      try {
+        return {
+          projectId: decodeURIComponent(match[1]),
+          sessionId: match[2] ? decodeURIComponent(match[2]) : undefined,
+        };
+      } catch {
+        // 忽略畸形 URL hash
+      }
     }
     try {
       const raw = window.localStorage.getItem(SELECTION_STORAGE_KEY);
@@ -240,6 +250,9 @@ function connectSessionWebSocket(sessionId: string): void {
   let hasConnected = false;
   let refreshAfterReplay = false;
   const replayedTasks = new Set<string>();
+  let syncedPendingDialogs = false;
+  let expectedPendingUiCount: number | null = null;
+  const replayedDialogIds = new Set<string>();
   const client = new SessionWsClient({
     sessionId,
     baseUrl: transport.wsBaseUrl,
@@ -259,12 +272,11 @@ function connectSessionWebSocket(sessionId: string): void {
       }
       const isReclaimed = useSessionStore.getState().sessionState?.status === "reclaimed";
       const effectiveStatus = status === "closed" && isReclaimed ? "dormant" : status;
-      if (effectiveStatus === "connected") {
-        // 服务端会重发这条连接上仍挂起的全部请求。
-        useUiRequestStore.getState().clearPendingDialogs();
-      }
       useSessionStore.setState({ connectionStatus: effectiveStatus });
       if (effectiveStatus === "connected") {
+        syncedPendingDialogs = false;
+        expectedPendingUiCount = null;
+        replayedDialogIds.clear();
         refreshAfterReplay = hasConnected;
         hasConnected = true;
         replayedTasks.clear();
@@ -347,6 +359,27 @@ function connectSessionWebSocket(sessionId: string): void {
         },
         onCustomMessageEnd: () => noticeHistory?.request(),
       });
+      if (!syncedPendingDialogs) {
+        if (frame.type === "ui_request" && isInteractiveUiRequest(frame.request)) {
+          replayedDialogIds.add(frame.request.id);
+          if (expectedPendingUiCount !== null && replayedDialogIds.size >= expectedPendingUiCount) {
+            syncedPendingDialogs = true;
+            useUiRequestStore.getState().reconcilePendingDialogs(replayedDialogIds);
+          }
+        } else if (frame.type === "ui_resolved") {
+          replayedDialogIds.delete(frame.id);
+        } else if (frame.type === "session_state") {
+          if (frame.state.status === "reclaimed" || frame.state.pendingUiCount === 0) {
+            syncedPendingDialogs = true;
+          } else if (typeof frame.state.pendingUiCount === "number") {
+            expectedPendingUiCount = frame.state.pendingUiCount;
+            if (replayedDialogIds.size >= expectedPendingUiCount) {
+              syncedPendingDialogs = true;
+              useUiRequestStore.getState().reconcilePendingDialogs(replayedDialogIds);
+            }
+          }
+        }
+      }
     },
     onSync: async () => {
       if (activeClient !== client) return;
@@ -490,6 +523,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       if (wasActive) {
         projectGeneration += 1;
         sessionGeneration += 1;
+        pendingCreateSession = null;
+        pendingResumeSession = null;
         cancelSessionLoad();
         noticeHistory = null;
         disconnectClient();
@@ -508,7 +543,9 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
             activeProjectId: null,
             sessions: [],
             activeSessionId: null,
+            draftSessionId: null,
             sessionState: null,
+            slashCommands: [],
             connectionStatus: "idle",
             mcpSummary: null,
             lastSeq: null,
@@ -566,6 +603,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   async selectProject(projectId, preferredSessionId = null) {
     const token = ++projectGeneration;
     const selection = ++sessionGeneration;
+    pendingCreateSession = null;
+    pendingResumeSession = null;
     cancelSessionLoad();
     noticeHistory = null;
     disconnectClient();
@@ -580,7 +619,9 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       activeProjectId: projectId,
       sessions: [],
       activeSessionId: null,
+      draftSessionId: null,
       sessionState: null,
+      slashCommands: [],
       connectionStatus: "idle",
       mcpSummary: null,
       lastSeq: null,
@@ -623,11 +664,17 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   startNewSession() {
     const projectId = get().activeProjectId;
     if (!projectId) return;
+    sessionGeneration += 1;
+    pendingCreateSession = null;
+    pendingResumeSession = null;
     if (get().activeSessionId === null) {
-      set((state) => ({ lastError: null, draftFocusRevision: state.draftFocusRevision + 1 }));
+      set((state) => ({
+        draftSessionId: null,
+        lastError: null,
+        draftFocusRevision: state.draftFocusRevision + 1,
+      }));
       return;
     }
-    sessionGeneration += 1;
     cancelSessionLoad();
     noticeHistory = null;
     disconnectClient();
@@ -635,6 +682,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     useUiRequestStore.getState().resetSessionState();
     set((state) => ({
       activeSessionId: null,
+      draftSessionId: null,
       sessionState: null,
       slashCommands: [],
       connectionStatus: "idle",
@@ -689,6 +737,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   async selectSession(sessionId, options) {
     const autoResume = options?.autoResume === true;
     const token = ++sessionGeneration;
+    pendingResumeSession = null;
     cancelSessionLoad();
     let finish!: () => void;
     const ready = new Promise<void>((resolve) => { finish = resolve; });
@@ -770,34 +819,52 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     if (!targetId || isSessionArchived(targetId)) return false;
     const project = projectGeneration;
     const selection = sessionGeneration;
-    const wasActive = get().activeSessionId === targetId;
-    if (wasActive && sessionLoad) {
-      await sessionLoad.ready;
-      if (selection !== sessionGeneration) return false;
+    if (
+      pendingResumeSession &&
+      pendingResumeSession.project === project &&
+      pendingResumeSession.selection === selection &&
+      pendingResumeSession.sessionId === targetId
+    ) {
+      return pendingResumeSession.promise;
     }
+    const wasActive = get().activeSessionId === targetId;
+    const task = (async (): Promise<boolean> => {
+      if (wasActive && sessionLoad) {
+        await sessionLoad.ready;
+        if (selection !== sessionGeneration) return false;
+      }
+      try {
+        const opened = await transport.api.openSession(targetId);
+        if (project !== projectGeneration) return false;
+        const isCurrent = wasActive && selection === sessionGeneration && get().activeSessionId === targetId;
+        set((state) => ({
+          lastError: null,
+          sessionState: isCurrent ? opened.state : state.sessionState,
+          sessions: state.sessions.map((item) =>
+            item.id === targetId && (isCurrent || state.activeSessionId !== targetId) ? opened : item,
+          ),
+        }));
+        if (isCurrent) {
+          connectSessionWebSocket(targetId);
+        }
+        return true;
+      } catch (error) {
+        if (project === projectGeneration && selection === sessionGeneration) {
+          handleApiError(error, "恢复会话失败");
+        }
+        if (selection === sessionGeneration && get().activeSessionId === targetId && !activeClient) {
+          set({ connectionStatus: "dormant" });
+        }
+        return false;
+      }
+    })();
+    pendingResumeSession = { project, selection, sessionId: targetId, promise: task };
     try {
-      const opened = await transport.api.openSession(targetId);
-      if (project !== projectGeneration) return false;
-      const isCurrent = wasActive && selection === sessionGeneration && get().activeSessionId === targetId;
-      set((state) => ({
-        lastError: null,
-        sessionState: isCurrent ? opened.state : state.sessionState,
-        sessions: state.sessions.map((item) =>
-          item.id === targetId && (isCurrent || state.activeSessionId !== targetId) ? opened : item,
-        ),
-      }));
-      if (isCurrent) {
-        connectSessionWebSocket(targetId);
+      return await task;
+    } finally {
+      if (pendingResumeSession?.promise === task) {
+        pendingResumeSession = null;
       }
-      return true;
-    } catch (error) {
-      if (project === projectGeneration && selection === sessionGeneration) {
-        handleApiError(error, "恢复会话失败");
-      }
-      if (selection === sessionGeneration && get().activeSessionId === targetId && !activeClient) {
-        set({ connectionStatus: "dormant" });
-      }
-      return false;
     }
   },
 
@@ -864,6 +931,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           await get().selectSession(next.id);
         } else {
           sessionGeneration += 1;
+          pendingResumeSession = null;
           cancelSessionLoad();
           noticeHistory = null;
           disconnectClient();
@@ -872,6 +940,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           const projectId = get().activeProjectId;
           set({
             activeSessionId: null,
+            draftSessionId: null,
             sessionState: null,
             slashCommands: [],
             connectionStatus: "idle",
@@ -906,6 +975,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           await get().selectSession(next.id);
         } else {
           sessionGeneration += 1;
+          pendingResumeSession = null;
           cancelSessionLoad();
           noticeHistory = null;
           disconnectClient();
@@ -914,6 +984,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           const projectId = get().activeProjectId;
           set({
             activeSessionId: null,
+            draftSessionId: null,
             sessionState: null,
             slashCommands: [],
             connectionStatus: "idle",
@@ -986,21 +1057,17 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
     const project = projectGeneration;
     let selection = sessionGeneration;
-    let pendingDraftPermission: PermissionMode | null = null;
+    const startedFromDraft = !sid;
 
     if (!sid) {
       const projectId = get().activeProjectId;
       if (!projectId) return false;
-      const draftPerm = get().draftPermissionMode;
       const created = await get().createSession();
       if (!created || project !== projectGeneration || get().activeSessionId !== created.id) {
         return false;
       }
       sid = created.id;
       selection = sessionGeneration;
-      if (draftPerm !== "default") {
-        pendingDraftPermission = draftPerm;
-      }
     } else {
       if (sessionLoad) {
         await sessionLoad.ready;
@@ -1028,6 +1095,10 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       return false;
     }
 
+    const pendingDraftPermission =
+      (startedFromDraft || get().draftSessionId === sid) && get().draftPermissionMode !== "default"
+        ? get().draftPermissionMode
+        : null;
     if (pendingDraftPermission) {
       const permSent = activeClient.sendSetPermissionMode(pendingDraftPermission);
       if (permSent) {
@@ -1237,6 +1308,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     projectListRequest += 1;
     sessionGeneration += 1;
     pendingCreateSession = null;
+    pendingResumeSession = null;
     cancelSessionLoad();
     noticeHistory = null;
     stopSidebarTimer();

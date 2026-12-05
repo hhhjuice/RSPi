@@ -38,7 +38,7 @@ const CURATED_COMMANDS: readonly ResolvedSlashCommand[] = [
     description: "查看或编辑项目背景与经验笔记",
     source: "extension",
     mode: "prefill",
-    argHint: "[主题]",
+    argHint: "[project.md|datasets.md|lessons.md]",
   },
   {
     name: "export",

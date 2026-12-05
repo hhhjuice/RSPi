@@ -289,9 +289,25 @@ export interface SkillUpdatePayload {
   projectId?: string;
 }
 
+export interface RequestOptions {
+  signal?: AbortSignal;
+}
+
+function encodeSafeRelativePath(path: string): string | null {
+  if (!path || path.startsWith("/") || path.includes("\\") || /[\u0000-\u001f]/.test(path)) {
+    return null;
+  }
+  const segments = path.split("/");
+  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+    return null;
+  }
+  return segments.map(encodeURIComponent).join("/");
+}
+
 export function fileUrl(projectId: string, path: string, download = false): string {
-  if (path.split("/").some(segment => segment === ".." || segment === ".")) return "#";
-  return `/api/files/${encodeURIComponent(projectId)}/${path.split("/").map(encodeURIComponent).join("/")}${download ? "?download" : ""}`;
+  const encoded = encodeSafeRelativePath(path);
+  if (!encoded) return "#";
+  return `/api/files/${encodeURIComponent(projectId)}/${encoded}${download ? "?download" : ""}`;
 }
 
 export interface AssetQueryFilters {
@@ -312,7 +328,13 @@ function buildQuery(params: Record<string, string | undefined>): string {
 }
 
 export function createRestApi(fetchImpl: FetchLike = globalThis.fetch.bind(globalThis)) {
-  async function request<T>(method: string, path: string, body?: unknown, rawText = false): Promise<T> {
+  async function request<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    rawText = false,
+    options?: RequestOptions,
+  ): Promise<T> {
     const headers: Record<string, string> = {};
     const multipart = body instanceof FormData;
     if (body !== undefined && !multipart) headers["Content-Type"] = "application/json";
@@ -321,6 +343,7 @@ export function createRestApi(fetchImpl: FetchLike = globalThis.fetch.bind(globa
       credentials: "same-origin",
       headers,
       body: multipart ? body : body !== undefined ? JSON.stringify(body) : undefined,
+      ...(options?.signal ? { signal: options.signal } : {}),
     });
     if (!response.ok) {
       let message = `请求失败 (${response.status})`;
@@ -339,213 +362,266 @@ export function createRestApi(fetchImpl: FetchLike = globalThis.fetch.bind(globa
   }
 
   return {
-    listProjects(): Promise<Project[]> {
-      return request("GET", "/api/projects");
+    listProjects(options?: RequestOptions): Promise<Project[]> {
+      return request("GET", "/api/projects", undefined, false, options);
     },
-    registerProject(rootPath: string, name?: string): Promise<Project> {
+    registerProject(rootPath: string, name?: string, options?: RequestOptions): Promise<Project> {
       const payload = name?.trim() ? { rootPath, name: name.trim() } : { rootPath };
-      return request("POST", "/api/projects", payload);
+      return request("POST", "/api/projects", payload, false, options);
     },
-    removeProject(projectId: string): Promise<void> {
-      return request("DELETE", `/api/projects/${encodeURIComponent(projectId)}`);
+    removeProject(projectId: string, options?: RequestOptions): Promise<void> {
+      return request("DELETE", `/api/projects/${encodeURIComponent(projectId)}`, undefined, false, options);
     },
-    setProjectTrust(projectId: string, trusted: boolean): Promise<Project> {
-      return request("PUT", `/api/projects/${encodeURIComponent(projectId)}/trust`, { trusted });
+    setProjectTrust(projectId: string, trusted: boolean, options?: RequestOptions): Promise<Project> {
+      return request("PUT", `/api/projects/${encodeURIComponent(projectId)}/trust`, { trusted }, false, options);
     },
-    listSessions(projectId: string): Promise<SessionListItem[]> {
-      return request("GET", `/api/projects/${encodeURIComponent(projectId)}/sessions`);
+    listSessions(projectId: string, options?: RequestOptions): Promise<SessionListItem[]> {
+      return request("GET", `/api/projects/${encodeURIComponent(projectId)}/sessions`, undefined, false, options);
     },
-    createSession(projectId: string, name?: string): Promise<SessionListItem> {
+    createSession(projectId: string, name?: string, options?: RequestOptions): Promise<SessionListItem> {
       const payload = name?.trim() ? { name: name.trim() } : undefined;
-      return request("POST", `/api/projects/${encodeURIComponent(projectId)}/sessions`, payload);
+      return request("POST", `/api/projects/${encodeURIComponent(projectId)}/sessions`, payload, false, options);
     },
-    getSession(sessionId: string): Promise<SessionListItem> {
-      return request("GET", `/api/sessions/${encodeURIComponent(sessionId)}`);
+    getSession(sessionId: string, options?: RequestOptions): Promise<SessionListItem> {
+      return request("GET", `/api/sessions/${encodeURIComponent(sessionId)}`, undefined, false, options);
     },
-    openSession(sessionId: string): Promise<SessionListItem> {
-      return request("POST", `/api/sessions/${encodeURIComponent(sessionId)}`);
+    openSession(sessionId: string, options?: RequestOptions): Promise<SessionListItem> {
+      return request("POST", `/api/sessions/${encodeURIComponent(sessionId)}`, undefined, false, options);
     },
     updateSession(
       sessionId: string,
       patch: { name?: string; archived?: boolean },
+      options?: RequestOptions,
     ): Promise<SessionListItem> {
-      return request("PATCH", `/api/sessions/${encodeURIComponent(sessionId)}`, patch);
+      return request("PATCH", `/api/sessions/${encodeURIComponent(sessionId)}`, patch, false, options);
     },
-    closeSession(sessionId: string): Promise<void> {
-      return request("DELETE", `/api/sessions/${encodeURIComponent(sessionId)}`);
+    closeSession(sessionId: string, options?: RequestOptions): Promise<void> {
+      return request("DELETE", `/api/sessions/${encodeURIComponent(sessionId)}`, undefined, false, options);
     },
-    deleteSession(sessionId: string): Promise<void> {
-      return request("DELETE", `/api/sessions/${encodeURIComponent(sessionId)}?permanent=true`);
+    deleteSession(sessionId: string, options?: RequestOptions): Promise<void> {
+      return request("DELETE", `/api/sessions/${encodeURIComponent(sessionId)}?permanent=true`, undefined, false, options);
     },
-    getSessionCommands(sessionId: string): Promise<{ commands: SlashCommandItem[] }> {
-      return request("GET", `/api/sessions/${encodeURIComponent(sessionId)}/commands`);
+    getSessionCommands(sessionId: string, options?: RequestOptions): Promise<{ commands: SlashCommandItem[] }> {
+      return request("GET", `/api/sessions/${encodeURIComponent(sessionId)}/commands`, undefined, false, options);
     },
-    getSessionEntries(sessionId: string, since?: string): Promise<SessionEntriesResponse> {
+    getSessionEntries(sessionId: string, since?: string, options?: RequestOptions): Promise<SessionEntriesResponse> {
       const suffix = buildQuery({ since });
-      return request("GET", `/api/sessions/${encodeURIComponent(sessionId)}/entries${suffix}`);
+      return request("GET", `/api/sessions/${encodeURIComponent(sessionId)}/entries${suffix}`, undefined, false, options);
     },
-    listAssets(projectId: string, filters?: AssetQueryFilters): Promise<GeoAsset[]> {
+    listAssets(projectId: string, filters?: AssetQueryFilters, options?: RequestOptions): Promise<GeoAsset[]> {
       const suffix = buildQuery({
         taskId: filters?.taskId,
         kind: filters?.kind,
         q: filters?.q,
       });
-      return request("GET", `/api/projects/${encodeURIComponent(projectId)}/assets${suffix}`);
+      return request("GET", `/api/projects/${encodeURIComponent(projectId)}/assets${suffix}`, undefined, false, options);
     },
-    listTasks(projectId: string, status?: string): Promise<TaskSummary[]> {
+    listTasks(projectId: string, status?: string, options?: RequestOptions): Promise<TaskSummary[]> {
       const suffix = buildQuery({ status });
-      return request("GET", `/api/projects/${encodeURIComponent(projectId)}/tasks${suffix}`);
+      return request("GET", `/api/projects/${encodeURIComponent(projectId)}/tasks${suffix}`, undefined, false, options);
     },
-    getTask(projectId: string, taskId: string): Promise<TaskDetail> {
+    getTask(projectId: string, taskId: string, options?: RequestOptions): Promise<TaskDetail> {
       return request(
         "GET",
         `/api/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskId)}`,
+        undefined,
+        false,
+        options,
       );
     },
-    listDirectory(projectId: string, path: string): Promise<{ path: string; entries: TreeEntry[] }> {
-      return request("GET", `/api/projects/${encodeURIComponent(projectId)}/tree${buildQuery({ path })}`);
+    listDirectory(projectId: string, path: string, options?: RequestOptions): Promise<{ path: string; entries: TreeEntry[] }> {
+      return request("GET", `/api/projects/${encodeURIComponent(projectId)}/tree${buildQuery({ path })}`, undefined, false, options);
     },
-    uploadFile(projectId: string, file: File, options?: { autoRename?: boolean }): Promise<{ path: string }> {
+    uploadFile(
+      projectId: string,
+      file: File,
+      options?: { autoRename?: boolean; signal?: AbortSignal },
+    ): Promise<{ path: string }> {
       const body = new FormData();
       body.append("file", file);
       const query = options?.autoRename ? "?rename=true" : "";
-      return request("POST", `/api/projects/${encodeURIComponent(projectId)}/uploads${query}`, body);
+      return request("POST", `/api/projects/${encodeURIComponent(projectId)}/uploads${query}`, body, false, options);
     },
-    deleteProjectFile(projectId: string, path: string): Promise<void> {
-      const encoded = path.split("/").map(encodeURIComponent).join("/");
-      return request("DELETE", `/api/projects/${encodeURIComponent(projectId)}/files/${encoded}`);
+    deleteProjectFile(projectId: string, path: string, options?: RequestOptions): Promise<void> {
+      const encoded = encodeSafeRelativePath(path);
+      if (!encoded) return Promise.reject(new ApiError(400, "无效的文件路径"));
+      return request("DELETE", `/api/projects/${encodeURIComponent(projectId)}/files/${encoded}`, undefined, false, options);
     },
-    readFile(projectId: string, path: string): Promise<string> {
-      return request("GET", fileUrl(projectId, path), undefined, true);
+    readFile(projectId: string, path: string, options?: RequestOptions): Promise<string> {
+      const encoded = encodeSafeRelativePath(path);
+      if (!encoded) return Promise.reject(new ApiError(400, "无效的文件路径"));
+      return request("GET", `/api/files/${encodeURIComponent(projectId)}/${encoded}`, undefined, true, options);
     },
-    getMemory(projectId: string, file: MemoryFile): Promise<{ file: string; content: string }> {
-      return request("GET", `/api/projects/${encodeURIComponent(projectId)}/memory/${file}`);
+    getMemory(projectId: string, file: MemoryFile, options?: RequestOptions): Promise<{ file: string; content: string }> {
+      return request("GET", `/api/projects/${encodeURIComponent(projectId)}/memory/${file}`, undefined, false, options);
     },
-    setMemory(projectId: string, file: MemoryFile, content: string): Promise<{ file: string; content: string }> {
-      return request("PUT", `/api/projects/${encodeURIComponent(projectId)}/memory/${file}`, { content });
+    setMemory(
+      projectId: string,
+      file: MemoryFile,
+      content: string,
+      options?: RequestOptions,
+    ): Promise<{ file: string; content: string }> {
+      return request("PUT", `/api/projects/${encodeURIComponent(projectId)}/memory/${file}`, { content }, false, options);
     },
-    getPermissions(): Promise<Record<string, unknown>> {
-      return request("GET", "/api/settings/permissions");
+    getPermissions(options?: RequestOptions): Promise<Record<string, unknown>> {
+      return request("GET", "/api/settings/permissions", undefined, false, options);
     },
-    setPermissions(permissions: Record<string, unknown>): Promise<Record<string, unknown>> {
-      return request("PUT", "/api/settings/permissions", permissions);
+    setPermissions(permissions: Record<string, unknown>, options?: RequestOptions): Promise<Record<string, unknown>> {
+      return request("PUT", "/api/settings/permissions", permissions, false, options);
     },
-    getMapSettings(): Promise<MapSettingsResponse> {
-      return request("GET", "/api/settings/map");
+    getMapSettings(options?: RequestOptions): Promise<MapSettingsResponse> {
+      return request("GET", "/api/settings/map", undefined, false, options);
     },
-    setMapSettings(payload: MapSettingsUpdatePayload): Promise<MapSettingsResponse> {
-      return request("PUT", "/api/settings/map", payload);
+    setMapSettings(payload: MapSettingsUpdatePayload, options?: RequestOptions): Promise<MapSettingsResponse> {
+      return request("PUT", "/api/settings/map", payload, false, options);
     },
     setDefaultModel(
       provider: string,
       modelId: string,
       thinkingLevel?: ThinkingLevel,
+      options?: RequestOptions,
     ): Promise<{ provider: string; modelId: string; thinkingLevel?: ThinkingLevel }> {
       return request(
         "PUT",
         "/api/settings/models",
         thinkingLevel !== undefined ? { provider, modelId, thinkingLevel } : { provider, modelId },
+        false,
+        options,
       );
     },
-    setDefaultThinkingLevel(thinkingLevel: ThinkingLevel): Promise<{ thinkingLevel: ThinkingLevel }> {
-      return request("PUT", "/api/settings/models", { thinkingLevel });
+    setDefaultThinkingLevel(
+      thinkingLevel: ThinkingLevel,
+      options?: RequestOptions,
+    ): Promise<{ thinkingLevel: ThinkingLevel }> {
+      return request("PUT", "/api/settings/models", { thinkingLevel }, false, options);
     },
-    createModelProvider(input: ProviderWritePayload): Promise<ModelSettingsResponse> {
-      return request("POST", "/api/settings/models/providers", input);
+    createModelProvider(input: ProviderWritePayload, options?: RequestOptions): Promise<ModelSettingsResponse> {
+      return request("POST", "/api/settings/models/providers", input, false, options);
     },
-    updateModelProvider(id: string, input: ProviderWritePayload): Promise<ModelSettingsResponse> {
-      return request("PUT", `/api/settings/models/providers/${encodeURIComponent(id)}`, input);
+    updateModelProvider(id: string, input: ProviderWritePayload, options?: RequestOptions): Promise<ModelSettingsResponse> {
+      return request("PUT", `/api/settings/models/providers/${encodeURIComponent(id)}`, input, false, options);
     },
-    deleteModelProvider(id: string): Promise<ModelSettingsResponse> {
-      return request("DELETE", `/api/settings/models/providers/${encodeURIComponent(id)}`);
+    deleteModelProvider(id: string, options?: RequestOptions): Promise<ModelSettingsResponse> {
+      return request("DELETE", `/api/settings/models/providers/${encodeURIComponent(id)}`, undefined, false, options);
     },
-    discoverProviderModels(input: {
-      baseUrl: string;
-      api?: string;
-      apiKey?: string;
-      providerId?: string;
-      headers?: Record<string, string | null>;
-    }): Promise<{ models: CustomModelEntry[] }> {
-      return request("POST", "/api/settings/models/providers/discover", input);
+    discoverProviderModels(
+      input: {
+        baseUrl: string;
+        api?: string;
+        apiKey?: string;
+        providerId?: string;
+        headers?: Record<string, string | null>;
+      },
+      options?: RequestOptions,
+    ): Promise<{ models: CustomModelEntry[] }> {
+      return request("POST", "/api/settings/models/providers/discover", input, false, options);
     },
-    setMcpEnabled(name: string, enabled: boolean, projectId?: string): Promise<{ name: string; enabled: boolean }> {
-      return request("PUT", "/api/settings/mcp", projectId ? { name, enabled, projectId } : { name, enabled });
+    setMcpEnabled(
+      name: string,
+      enabled: boolean,
+      projectId?: string,
+      options?: RequestOptions,
+    ): Promise<{ name: string; enabled: boolean }> {
+      return request("PUT", "/api/settings/mcp", projectId ? { name, enabled, projectId } : { name, enabled }, false, options);
     },
-    getMcpConfig(projectId?: string): Promise<McpConfigResponse> {
-      return request("GET", `/api/settings/mcp/config${buildQuery({ projectId })}`);
+    getMcpConfig(projectId?: string, options?: RequestOptions): Promise<McpConfigResponse> {
+      return request("GET", `/api/settings/mcp/config${buildQuery({ projectId })}`, undefined, false, options);
     },
-    createMcpServer(input: McpServerWritePayload): Promise<{ name: string; scope: "global" | "project" }> {
-      return request("POST", "/api/settings/mcp/servers", input);
+    createMcpServer(
+      input: McpServerWritePayload,
+      options?: RequestOptions,
+    ): Promise<{ name: string; scope: "global" | "project" }> {
+      return request("POST", "/api/settings/mcp/servers", input, false, options);
     },
     updateMcpServer(
       name: string,
       input: Omit<McpServerWritePayload, "name" | "scope">,
+      options?: RequestOptions,
     ): Promise<{ name: string; scope: "global" | "project" }> {
-      return request("PUT", `/api/settings/mcp/servers/${encodeURIComponent(name)}`, input);
+      return request("PUT", `/api/settings/mcp/servers/${encodeURIComponent(name)}`, input, false, options);
     },
-    deleteMcpServer(name: string, projectId?: string): Promise<void> {
-      return request("DELETE", `/api/settings/mcp/servers/${encodeURIComponent(name)}${buildQuery({ projectId })}`);
+    deleteMcpServer(name: string, projectId?: string, options?: RequestOptions): Promise<void> {
+      return request("DELETE", `/api/settings/mcp/servers/${encodeURIComponent(name)}${buildQuery({ projectId })}`, undefined, false, options);
     },
-    getModelSettings(): Promise<ModelSettingsResponse> {
-      return request("GET", "/api/settings/models");
+    getModelSettings(options?: RequestOptions): Promise<ModelSettingsResponse> {
+      return request("GET", "/api/settings/models", undefined, false, options);
     },
-    getMcpSettings(projectId?: string): Promise<McpStatusResponse> {
-      return request("GET", `/api/settings/mcp${buildQuery({ projectId })}`);
+    getMcpSettings(projectId?: string, options?: RequestOptions): Promise<McpStatusResponse> {
+      return request("GET", `/api/settings/mcp${buildQuery({ projectId })}`, undefined, false, options);
     },
-    getToolCatalog(projectId?: string): Promise<ToolCatalogResponse> {
-      return request("GET", `/api/settings/tools${buildQuery({ projectId })}`);
+    getToolCatalog(projectId?: string, options?: RequestOptions): Promise<ToolCatalogResponse> {
+      return request("GET", `/api/settings/tools${buildQuery({ projectId })}`, undefined, false, options);
     },
-    getAgentSettings(): Promise<AgentSettingsResponse> {
-      return request("GET", "/api/settings/agent");
+    getAgentSettings(options?: RequestOptions): Promise<AgentSettingsResponse> {
+      return request("GET", "/api/settings/agent", undefined, false, options);
     },
-    updateAgentSettings(payload: AgentSettingsUpdatePayload): Promise<AgentSettingsResponse> {
-      return request("PUT", "/api/settings/agent", payload);
+    updateAgentSettings(payload: AgentSettingsUpdatePayload, options?: RequestOptions): Promise<AgentSettingsResponse> {
+      return request("PUT", "/api/settings/agent", payload, false, options);
     },
-    resetAppendSystemPrompt(): Promise<AgentSettingsResponse> {
-      return request("POST", "/api/settings/agent/prompt/reset");
+    resetAppendSystemPrompt(options?: RequestOptions): Promise<AgentSettingsResponse> {
+      return request("POST", "/api/settings/agent/prompt/reset", undefined, false, options);
     },
-    listSubagents(projectId?: string): Promise<SubagentsListResponse> {
-      return request("GET", `/api/settings/subagents${buildQuery({ projectId })}`);
+    listSubagents(projectId?: string, options?: RequestOptions): Promise<SubagentsListResponse> {
+      return request("GET", `/api/settings/subagents${buildQuery({ projectId })}`, undefined, false, options);
     },
-    createSubagent(payload: SubagentWritePayload): Promise<SubagentRoleItem> {
-      return request("POST", "/api/settings/subagents", payload);
+    createSubagent(payload: SubagentWritePayload, options?: RequestOptions): Promise<SubagentRoleItem> {
+      return request("POST", "/api/settings/subagents", payload, false, options);
     },
-    updateSubagent(name: string, payload: Omit<SubagentWritePayload, "name">): Promise<SubagentRoleItem> {
-      return request("PUT", `/api/settings/subagents/${encodeURIComponent(name)}`, payload);
+    updateSubagent(
+      name: string,
+      payload: Omit<SubagentWritePayload, "name">,
+      options?: RequestOptions,
+    ): Promise<SubagentRoleItem> {
+      return request("PUT", `/api/settings/subagents/${encodeURIComponent(name)}`, payload, false, options);
     },
-    deleteSubagent(name: string, scope: "global" | "project", projectId?: string): Promise<void> {
+    deleteSubagent(
+      name: string,
+      scope: "global" | "project",
+      projectId?: string,
+      options?: RequestOptions,
+    ): Promise<void> {
       return request(
         "DELETE",
         `/api/settings/subagents/${encodeURIComponent(name)}${buildQuery({ scope, projectId })}`,
+        undefined,
+        false,
+        options,
       );
     },
-    resetSubagent(name: string): Promise<SubagentRoleItem> {
-      return request("POST", `/api/settings/subagents/${encodeURIComponent(name)}/reset`);
+    resetSubagent(name: string, options?: RequestOptions): Promise<SubagentRoleItem> {
+      return request("POST", `/api/settings/subagents/${encodeURIComponent(name)}/reset`, undefined, false, options);
     },
-    listSkills(projectId?: string): Promise<SkillsListResponse> {
-      return request("GET", `/api/settings/skills${buildQuery({ projectId })}`);
+    listSkills(projectId?: string, options?: RequestOptions): Promise<SkillsListResponse> {
+      return request("GET", `/api/settings/skills${buildQuery({ projectId })}`, undefined, false, options);
     },
-    getSkill(id: string, projectId?: string): Promise<SkillDetail> {
-      return request("GET", `/api/settings/skills/${encodeURIComponent(id)}${buildQuery({ projectId })}`);
+    getSkill(id: string, projectId?: string, options?: RequestOptions): Promise<SkillDetail> {
+      return request("GET", `/api/settings/skills/${encodeURIComponent(id)}${buildQuery({ projectId })}`, undefined, false, options);
     },
-    createSkill(payload: SkillCreatePayload): Promise<SkillItem> {
-      return request("POST", "/api/settings/skills", payload);
+    createSkill(payload: SkillCreatePayload, options?: RequestOptions): Promise<SkillItem> {
+      return request("POST", "/api/settings/skills", payload, false, options);
     },
-    updateSkill(id: string, payload: SkillUpdatePayload): Promise<SkillDetail> {
-      return request("PUT", `/api/settings/skills/${encodeURIComponent(id)}`, payload);
+    updateSkill(id: string, payload: SkillUpdatePayload, options?: RequestOptions): Promise<SkillDetail> {
+      return request("PUT", `/api/settings/skills/${encodeURIComponent(id)}`, payload, false, options);
     },
-    setSkillEnabled(id: string, enabled: boolean, projectId?: string): Promise<{ id: string; enabled: boolean }> {
+    setSkillEnabled(
+      id: string,
+      enabled: boolean,
+      projectId?: string,
+      options?: RequestOptions,
+    ): Promise<{ id: string; enabled: boolean }> {
       return request(
         "PUT",
         `/api/settings/skills/${encodeURIComponent(id)}/enabled`,
         projectId ? { enabled, projectId } : { enabled },
+        false,
+        options,
       );
     },
-    deleteSkill(id: string, projectId?: string): Promise<void> {
-      return request("DELETE", `/api/settings/skills/${encodeURIComponent(id)}${buildQuery({ projectId })}`);
+    deleteSkill(id: string, projectId?: string, options?: RequestOptions): Promise<void> {
+      return request("DELETE", `/api/settings/skills/${encodeURIComponent(id)}${buildQuery({ projectId })}`, undefined, false, options);
     },
-    importSkill(body: FormData): Promise<SkillItem> {
-      return request("POST", "/api/settings/skills/import", body);
+    importSkill(body: FormData, options?: RequestOptions): Promise<SkillItem> {
+      return request("POST", "/api/settings/skills/import", body, false, options);
     },
   };
 }

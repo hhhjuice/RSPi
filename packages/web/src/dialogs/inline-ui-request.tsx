@@ -1,5 +1,4 @@
 import type { InteractiveUiRequest, RpcExtensionUIResponse } from "@rspi/protocol";
-import { useEffect, useState } from "react";
 import { ClipboardCheck, HelpCircle, Maximize2, ShieldAlert } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -22,13 +21,9 @@ export function UiRequestFormBody({ request, submitting, onRespond, onFill = fal
   const plansByTaskId = usePlanStore((s) => s.plansByTaskId);
   const planMode = isPlanConfirmation(request, Object.keys(plansByTaskId));
 
-  const [inputValue, setInputValue] = useState(
-    request.method === "editor" ? (request.prefill ?? "") : "",
-  );
-
-  useEffect(() => {
-    setInputValue(request.method === "editor" ? (request.prefill ?? "") : "");
-  }, [request]);
+  const storedDraft = useUiRequestStore((s) => s.draftValues[request.id]);
+  const setDraftValue = useUiRequestStore((s) => s.setDraftValue);
+  const inputValue = storedDraft ?? (request.method === "editor" ? (request.prefill ?? "") : "");
 
   const cancel = () =>
     onRespond({
@@ -134,7 +129,7 @@ export function UiRequestFormBody({ request, submitting, onRespond, onFill = fal
       >
         <Input
           value={inputValue}
-          onChange={(e) => setInputValue(e.target.value)}
+          onChange={(e) => setDraftValue(request.id, e.target.value)}
           placeholder={request.placeholder}
           disabled={submitting}
           className={onFill ? "bg-surface" : undefined}
@@ -167,7 +162,7 @@ export function UiRequestFormBody({ request, submitting, onRespond, onFill = fal
       <Textarea
         rows={6}
         value={inputValue}
-        onChange={(e) => setInputValue(e.target.value)}
+        onChange={(e) => setDraftValue(request.id, e.target.value)}
         disabled={submitting}
         className={onFill ? "bg-surface" : undefined}
       />

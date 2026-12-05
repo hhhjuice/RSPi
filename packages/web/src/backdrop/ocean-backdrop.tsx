@@ -56,6 +56,8 @@ export function OceanBackdrop({ stage, onRippleSpawn }: OceanBackdropProps) {
   onRippleSpawnRef.current = onRippleSpawn;
 
   const [webglSupported, setWebglSupported] = useState(true);
+  const [preferCanvas2D, setPreferCanvas2D] = useState(false);
+  const [canvasEpoch, setCanvasEpoch] = useState(0);
   const [reducedMotion, setReducedMotion] = useState(getReducedMotion);
   const [pageVisible, setPageVisible] = useState(
     () => typeof document === "undefined" || document.visibilityState !== "hidden",
@@ -138,12 +140,15 @@ export function OceanBackdrop({ stage, onRippleSpawn }: OceanBackdropProps) {
     if (motion === "off") {
       rendererRef.current?.dispose();
       rendererRef.current = null;
+      setPreferCanvas2D(false);
       return;
     }
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const renderer = createOceanRenderer(canvas);
+    const renderer = preferCanvas2D
+      ? createOceanRenderer(canvas, { preferCanvas2D: true })
+      : createOceanRenderer(canvas);
     rendererRef.current = renderer;
     setWebglSupported(Boolean(renderer?.isWebGL));
     if (!renderer) return;
@@ -185,15 +190,35 @@ export function OceanBackdrop({ stage, onRippleSpawn }: OceanBackdropProps) {
         rebuild();
       }, BACKDROP_CONFIG.resizeDebounceMs);
     };
+    const onContextLost = (event: Event) => {
+      event.preventDefault();
+      setWebglSupported(false);
+    };
+    const onContextRestored = () => {
+      const restored = renderer.restore ? renderer.restore() : renderer.isWebGL;
+      if (!restored) {
+        setWebglSupported(false);
+        setPreferCanvas2D(true);
+        setCanvasEpoch((n) => n + 1);
+        return;
+      }
+      rebuild();
+      setWebglSupported(Boolean(renderer.isWebGL));
+    };
+
     window.addEventListener("resize", onResize);
+    canvas.addEventListener("webglcontextlost", onContextLost);
+    canvas.addEventListener("webglcontextrestored", onContextRestored);
 
     return () => {
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       window.removeEventListener("resize", onResize);
+      canvas.removeEventListener("webglcontextlost", onContextLost);
+      canvas.removeEventListener("webglcontextrestored", onContextRestored);
       renderer.dispose();
       rendererRef.current = null;
     };
-  }, [motion, signalRef]);
+  }, [motion, signalRef, preferCanvas2D, canvasEpoch]);
 
   // 裸露背景指针监听（仅在未关闭背景时挂载）
   useEffect(() => {
@@ -304,6 +329,7 @@ export function OceanBackdrop({ stage, onRippleSpawn }: OceanBackdropProps) {
 
   return (
     <canvas
+      key={canvasEpoch}
       ref={canvasRef}
       aria-hidden="true"
       data-testid="ocean-backdrop"

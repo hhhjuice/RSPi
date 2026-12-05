@@ -229,10 +229,15 @@ export function CascadeMenu({
     return () => intent.dispose();
   }, [intent, defaultOpenId]);
 
+  const syncSubmenuTop = (id: string | null) => {
+    if (!id) return;
+    const trigger = triggerRefs.current.get(id);
+    const scrollTop = rootRef.current?.scrollTop ?? 0;
+    setSubmenuTop(trigger ? trigger.offsetTop - scrollTop - 8 : 0);
+  };
+
   useEffect(() => {
-    if (!openId) return;
-    const trigger = triggerRefs.current.get(openId);
-    setSubmenuTop(trigger ? trigger.offsetTop - 8 : 0);
+    syncSubmenuTop(openId);
   }, [openId]);
 
   useEffect(() => {
@@ -266,8 +271,12 @@ export function CascadeMenu({
       if (openId) {
         event.preventDefault();
         event.stopPropagation();
+        event.nativeEvent.stopPropagation();
         intent.close();
       } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        event.nativeEvent.stopPropagation();
         onClose?.();
       }
     }
@@ -280,6 +289,7 @@ export function CascadeMenu({
     } else if (event.key === "ArrowLeft" || event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      event.nativeEvent.stopPropagation();
       const parent = openId ? triggerRefs.current.get(openId) : null;
       intent.close();
       parent?.focus();
@@ -296,6 +306,9 @@ export function CascadeMenu({
         role="menu"
         aria-label={ariaLabel}
         data-glass=""
+        onScroll={() => {
+          if (openId && submenuAlign === "start") syncSubmenuTop(openId);
+        }}
         className="glass-strong relative flex min-h-0 w-full flex-col overflow-y-auto overscroll-contain rounded-2xl p-2"
       >
         {items.map((item) => {

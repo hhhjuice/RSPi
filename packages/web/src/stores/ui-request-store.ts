@@ -17,6 +17,7 @@ export interface UiRequestStoreState {
   pendingDialogs: InteractiveUiRequest[];
   activeModalId: string | null;
   submittingIds: Record<string, boolean>;
+  draftValues: Record<string, string>;
   notifications: UiNotification[];
   statuses: Record<string, string>;
   widgets: Record<string, UiWidgetState>;
@@ -27,15 +28,17 @@ export interface UiRequestStoreState {
   dismissModal(): void;
   openModal(id: string): void;
   setSubmitting(id: string, value: boolean): void;
+  setDraftValue(id: string, value: string): void;
   clearSubmitting(id?: string): void;
   clearPendingDialogs(): void;
+  reconcilePendingDialogs(keepIds: ReadonlySet<string>): void;
   pushNotification(message: string, level?: UiNotification["level"]): void;
   dismissNotification(id: string): void;
   consumeEditorPrefill(): void;
   resetSessionState(): void;
 }
 
-function isInteractive(request: WireUiRequest): request is InteractiveUiRequest {
+export function isInteractiveUiRequest(request: WireUiRequest): request is InteractiveUiRequest {
   return (
     request.method === "confirm" ||
     request.method === "select" ||
@@ -70,6 +73,7 @@ export const useUiRequestStore = create<UiRequestStoreState>((set) => ({
   pendingDialogs: [],
   activeModalId: null,
   submittingIds: {},
+  draftValues: {},
   notifications: [],
   statuses: {},
   widgets: {},
@@ -77,7 +81,7 @@ export const useUiRequestStore = create<UiRequestStoreState>((set) => ({
   editorPrefill: null,
 
   receiveRequest(request) {
-    if (isInteractive(request)) {
+    if (isInteractiveUiRequest(request)) {
       set((state) => {
         const exists = state.pendingDialogs.some((item) => item.id === request.id);
         const pendingDialogs = exists
@@ -146,11 +150,13 @@ export const useUiRequestStore = create<UiRequestStoreState>((set) => ({
       const pendingDialogs = state.pendingDialogs.filter((item) => item.id !== id);
       const submittingIds = { ...state.submittingIds };
       delete submittingIds[id];
+      const draftValues = { ...state.draftValues };
+      delete draftValues[id];
       let activeModalId = state.activeModalId;
       if (activeModalId === id) {
         activeModalId = pendingDialogs.at(-1)?.id ?? null;
       }
-      return { pendingDialogs, submittingIds, activeModalId };
+      return { pendingDialogs, submittingIds, draftValues, activeModalId };
     });
   },
 
@@ -173,6 +179,13 @@ export const useUiRequestStore = create<UiRequestStoreState>((set) => ({
     });
   },
 
+  setDraftValue(id, value) {
+    set((state) => {
+      if (!state.pendingDialogs.some((item) => item.id === id)) return state;
+      return { draftValues: { ...state.draftValues, [id]: value } };
+    });
+  },
+
   clearSubmitting(id) {
     set((state) => {
       if (id === undefined) {
@@ -190,6 +203,27 @@ export const useUiRequestStore = create<UiRequestStoreState>((set) => ({
       pendingDialogs: [],
       activeModalId: null,
       submittingIds: {},
+      draftValues: {},
+    });
+  },
+
+  reconcilePendingDialogs(keepIds) {
+    set((state) => {
+      const pendingDialogs = state.pendingDialogs.filter((item) => keepIds.has(item.id));
+      if (pendingDialogs.length === state.pendingDialogs.length) return state;
+      const submittingIds: Record<string, boolean> = {};
+      for (const [id, flag] of Object.entries(state.submittingIds)) {
+        if (keepIds.has(id)) submittingIds[id] = flag;
+      }
+      const draftValues: Record<string, string> = {};
+      for (const [id, val] of Object.entries(state.draftValues)) {
+        if (keepIds.has(id)) draftValues[id] = val;
+      }
+      let activeModalId = state.activeModalId;
+      if (activeModalId && !keepIds.has(activeModalId)) {
+        activeModalId = pendingDialogs.at(-1)?.id ?? null;
+      }
+      return { pendingDialogs, submittingIds, draftValues, activeModalId };
     });
   },
 
@@ -222,6 +256,7 @@ export const useUiRequestStore = create<UiRequestStoreState>((set) => ({
       pendingDialogs: [],
       activeModalId: null,
       submittingIds: {},
+      draftValues: {},
       notifications: [],
       statuses: {},
       widgets: {},
