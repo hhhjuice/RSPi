@@ -9,7 +9,7 @@
 - **先勘查、后规划与并行子智能体**：遵循「数据体检 → 方案规划与确认 → 预暂存 → 执行与核验 → 报告交付」闭环；支持按角色（`data-inspector`、`rs-analyst`、`reporter`）并行派遣独立子进程（`rspi --mode json -p`）。
 - **Web 遥感工作台**：遵循 [DESIGN.md](./DESIGN.md) 极简设计规范的 React + OpenLayers 可拖拽/折叠三栏界面；内置流式 Markdown 对话、工具卡片、统一 `+` 菜单与 `/` 斜杠命令面板、模型/思考强度与会话级权限切换器、非阻塞内联审批；全画幅地图工作区（GeoTIFF/COG Range 直读 + 大图概览/窗口 PNG 按需降级 + 离线 EPSG 投影 + 在线影像/OSM 与天地图底图切换 + 浮层图层抽屉）、计划 DAG、资产账本、文件树（拖拽上传与 `inputs/` 删除）、报告预览，以及独立偏好设置弹窗（「模型&智能体」提供方/子智能体角色管理与智能体设置、「连接器&技能」连接器与项目/全局技能管理及导入、「地图」天地图底图配置、「安全与审批」带分组工具选择器的可视化审批规则编辑器、「项目记忆」）。
 - **完整会话生命周期**：新建对话默认进入本地草稿态（首条消息发送时落盘），支持首句异步自动命名、手动重命名、非侵入式归档（归档后严格只读）与取消归档、永久删除，以及断线重连游标恢复与审批无限期挂起。
-- **安全与项目信任机制**：默认仅监听 `127.0.0.1`（非回环绑定强制 `--token` / `RSPI_WEB_TOKEN`）；文件读写与 `inputs/` 删除接口强制 `realpath` 边界校验；`bashAllowlist` 拦截 Shell 元字符；项目级 `.pi/` 配置、连接器、子智能体与技能均受显式项目信任控制。
+- **安全与项目信任机制**：默认仅监听 `127.0.0.1`（监听非 `127.0.0.1` 地址——含 `localhost` 与 `::1`——强制要求 `--token` / `RSPI_WEB_TOKEN`）；文件读写与 `inputs/` 删除接口强制 `realpath` 边界校验；`bashAllowlist` 拦截 Shell 元字符；项目级 `.pi/` 配置、连接器、子智能体与技能均受显式项目信任控制。
 
 ## 环境要求
 
@@ -40,13 +40,14 @@ pnpm build
 pnpm rspi init
 ```
 
-该命令会在 `~/.rspi/` 下补齐缺失的配置文件与内置角色模板（重复运行不会覆盖已修改的模型、MCP 配置或记忆）：
+该命令会在 `~/.rspi/`（或 `$PI_CODING_AGENT_DIR`）下补齐缺失的配置文件与内置角色模板（重复运行不会覆盖已修改的模型、MCP 配置或记忆）：
 
-- `~/.rspi/settings.json`：Pi 会话目录、默认模型等设置
-- `~/.rspi/models.json`：模型提供方与模型列表（视觉模型需声明 `"input": ["text", "image"]`）
+- `~/.rspi/settings.json`：Pi 会话目录（默认 `".pi/sessions"`）、默认模型等设置
+- `~/.rspi/models.json`：模型提供方与模型列表（视觉模型需声明 `"input": ["text", "image"]`；`apiKey` 支持 `$ENV_VAR` 引用环境变量）
 - `~/.rspi/mcp.json`：远程遥感算法 MCP 服务配置（默认 `autoEnableCodemode: false`）
 - `~/.rspi/rspi.json`：RSPi 专有配置（角色路由、传输适配器、审批规则、图像预算、数据根目录、天地图底图配置等；天地图 Key 也可通过环境变量 `RSPI_TIANDITU_TOKEN` 提供）
 - `~/.rspi/APPEND_SYSTEM.md` 与 `~/.rspi/agents/*.md`：遥感系统提示词与内置子智能体角色
+- `~/.rspi/AGENTS.md`、`skills/`、`prompts/`、`memory/{user,lessons}.md`：空目录与全局上下文/记忆初始文件
 
 ### 3. 环境自检
 
@@ -64,7 +65,7 @@ pnpm rspi doctor
 pnpm rspi web
 ```
 
-常用参数：
+常用参数（支持 `pnpm rspi web --help` / `-h` 查看完整说明；`--data-root` 可重复多次传入以注册多个数据根目录）：
 
 ```sh
 pnpm rspi web \
@@ -73,11 +74,12 @@ pnpm rspi web \
   --no-open \
   --token <TOKEN> \
   --data-root /path/to/datasets \
+  --data-root /path/to/extra \
   --max-sessions 4 \
   --idle-ttl-ms 1800000
 ```
 
-> 绑定非 `127.0.0.1` 地址时必须通过 `--token` 或环境变量 `RSPI_WEB_TOKEN` 提供访问令牌；浏览器首次可通过 `/?token=<TOKEN>` 换取 `HttpOnly` Cookie。
+> 绑定非 `127.0.0.1` 地址（含 `localhost` 与 `::1`）时必须通过 `--token` 或环境变量 `RSPI_WEB_TOKEN` 提供访问令牌；浏览器首次可通过 `/?token=<TOKEN>` 换取 `HttpOnly` Cookie。
 
 开发模式（在根目录两个终端分别启动前后端热重载）：
 
@@ -88,6 +90,13 @@ pnpm dev:server
 # 终端 2：前端 Vite（默认 5173，自动代理 /api 与 /ws，可用 RSPI_WEB_TARGET 覆写目标）
 pnpm dev:web
 ```
+
+### 5. CLI 透传与 Pi 子命令
+
+仓库未执行全局 link 时，请先运行 `pnpm build`，再通过 `pnpm rspi <子命令|参数>` 调用。除 `init`、`doctor`、`web` 三个 RSPi 专属子命令外，其余子命令与参数均透传至 Pi `main()` 并自动装配 9 个 RSPi 内联扩展：
+
+- **常用透传子命令**：`mcp`（如 `pnpm rspi mcp list --json` 管理 MCP 服务）、`auth`（模型凭证管理）、`install` / `remove` / `uninstall` / `update` / `list` / `config`（包与资源管理）
+- **常用透传参数**：`--help` / `-h`、`--version` / `-v`、`--mode <text|json|rpc>`、`--print` / `-p`、`--continue` / `-c`、`--resume` / `-r`、`--session <path|id>`、`--approve` / `-a`、`--no-approve` / `-na`、`--offline`、`--export`、`--list-models`
 
 ## 内置工具与斜杠命令
 
@@ -105,13 +114,13 @@ pnpm dev:web
 
 ### 斜杠命令
 
-在 Web 输入框输入 `/` 可打开向上展开的斜杠命令面板，自动合并内置命令与当前会话动态发现的扩展命令、提示词模板及 Skills：
+在 Web 输入框输入 `/` 可打开向上展开的斜杠命令面板，自动合并前端预置的内置命令 `/compact`、RSPi 扩展命令与当前会话动态发现的其他扩展命令、提示词模板及 Skills（注：Pi 的 `get_commands` RPC 不返回 Pi 原生内置命令）。面板高亮选中项后，点击或按 `Enter` 会直接触发无参执行类命令（如 `/plan`、`/yolo`、`/todos`、`/export`）；按 **`Tab`** 可将命令预填至输入框以继续补充参数：
 
 - `/compact [保留重点]`：提炼历史对话并释放上下文空间
 - `/plan [on|off|<任务描述>]`：切换只读规划模式；附带任务描述时自动进入只读规划并直接发起规划
 - `/todos`：查看当前计划进度
-- `/yolo [on|off|default|yolo]`：切换当前会话的免审批模式（按会话持久化）
-- `/memory [主题]`：查看或编辑项目记忆
+- `/yolo [on|off|default|yolo|true|false|1|0]`：切换当前会话的免审批模式（按会话持久化）
+- `/memory [project.md|datasets.md|lessons.md]`：查看或编辑项目记忆文件（省略文件名时默认打开 `project.md`）
 - `/export`：导出当前任务的 `manifest.json` 资产与用量清单
 
 ## 仓库结构
@@ -133,19 +142,40 @@ docs/                     # 架构设计与归档记录
 ## 常用开发命令
 
 ```sh
-pnpm build                                       # 构建全部工作区包
-pnpm typecheck                                   # 全仓库 TypeScript 类型检查
-pnpm test                                        # 构建 CLI 依赖并运行 Vitest 全量测试
-pnpm --filter <pkg> test                         # 运行单包测试
-pnpm --filter @rspi/geo bench:raster <tif-path>  # 运行真实 GeoTIFF 读取与渲染压测
+pnpm build                                                              # 构建全部工作区包
+pnpm typecheck                                                          # 全仓库 TypeScript 类型检查
+pnpm test                                                               # 构建 CLI 依赖并运行 Vitest 全量测试
+pnpm --filter <pkg> test                                                # 运行单包测试（<pkg> 须为工作区包名或路径）
+pnpm --filter @rspi/geo bench:raster /absolute/path/to/uint16.tif       # 须先 pnpm build 并传绝对路径
 ```
 
-设置环境变量 `RSPI_TEST_UINT16_TIFF=/path/to/multiband.tif` 后运行 `pnpm test` 可启用真实传感器样本测试。
+- 单包测试说明：`<pkg>` 须为工作区包名（如 `@rspi/core`、`@rspi/geo`、`@rspi/server`、`@rspi/web`、`@rspi/cli`、`@rspi/protocol`、`@rspi/extension-*`）或路径；各包单测已内置依赖前置或源码别名，无需先手动 `pnpm build` 即可直接执行 `pnpm --filter <pkg> test`。
+- 栅格压测说明：`pnpm --filter @rspi/geo bench:raster /absolute/path/to/...` 仍需先在根目录执行 `pnpm build` 且传入 GeoTIFF **绝对路径**（`pnpm --filter` 会切换工作目录至 `packages/geo/`）。
+
+## 常用环境变量
+
+| 变量 / 语法 | 作用 | 说明 |
+| --- | --- | --- |
+| `PI_CODING_AGENT_DIR` | 覆写全局配置与状态目录 | 默认 `~/.rspi`（支持 `~/` 展开） |
+| `RSPI_WEB_TOKEN` | Web 访问令牌 | 监听非 `127.0.0.1` 地址时必填，与 `--token` 等价 |
+| `RSPI_WEB_DATA_ROOTS` | 覆写允许访问的数据根目录 | JSON 数组字符串，每项须为绝对路径（如 `'["/data/rs"]'`） |
+| `RSPI_WEB_TARGET` | 开发模式 Vite 代理后端地址 | 默认 `http://127.0.0.1:8765` |
+| `RSPI_TIANDITU_TOKEN` | 服务端天地图底图 Key | 覆写或补充 `rspi.json` 中的天地图 Token |
+| `VITE_TIANDITU_TOKEN` | 前端 Vite 天地图回退 Token | 开发/构建期可选回退配置 |
+| `PI_OFFLINE` | 禁用启动期联网操作 | 设为 `1`（或真值）时生效，等价于 CLI `--offline` |
+| `RSPI_TEST_UINT16_TIFF` | 真实传感器多波段测试样本路径 | 设绝对路径后运行 `pnpm test` 启用真实 Uint16 GeoTIFF 测试 |
+| `$ENV_VAR`（配置值引用） | 在配置文件中引用环境变量 | `~/.rspi/models.json` 与 `auth.json` 的 `apiKey` 支持 `$ENV_VAR`（Pi 运行期另支持 `${ENV_VAR}` 与 `!command`） |
 
 ## 运行时数据布局
 
-- `~/.rspi/`：全局配置、凭据、模型/MCP 配置、Web 项目登记（`projects.json`）与会话归档元数据（`session-meta.json`）、内置角色与全局记忆（`memory/{user,lessons}.md`）
-- `<workspace>/.pi/`：项目级覆盖配置（需显式信任）、会话 JSONL（`sessions/`）与项目状态（`rspi/index.db`、`rspi/assets/`、`rspi/memory/`）
+- `~/.rspi/`（或 `$PI_CODING_AGENT_DIR`）：
+  - 全局配置：`settings.json`、`models.json`（模型提供方仅支持全局配置，**不存在**项目级 `.pi/models.json`）、`mcp.json`、`rspi.json`
+  - 凭据与信任：`auth.json`（模型凭证）、`mcp-auth.json`（MCP OAuth 凭证）、`trust.json`（显式项目信任记录）
+  - Web 索引与归档：`projects.json`（已登记项目）、`session-meta.json`（会话归档元数据）
+  - 提示词、角色、技能与记忆：`AGENTS.md`、`APPEND_SYSTEM.md`、`agents/*.md`、`skills/`、`prompts/`、`memory/{user,lessons}.md`、`memory/index.db`（全局历史检索库）；未配置 `"sessionDir": ".pi/sessions"` 时 Pi 会话回落至 `~/.rspi/sessions/`
+- `<workspace>/.pi/`：
+  - 项目级覆盖与资源（受显式项目信任控制）：`rspi.json`、`settings.json`、`mcp.json`、`agents/`、`skills/`（以及项目根目录或祖先目录中的 `.agents/skills/`）；**不存在项目级 `.pi/models.json`**
+  - 会话与项目状态：`sessions/`（会话 JSONL）、`rspi/index.db`（SQLite WAL 账本与 FTS5 索引）、`rspi/assets/`（衍生资产）、`rspi/memory/{project,datasets,lessons}.md`（项目记忆）、`rspi/views-cache/`（栅格视图缓存）
 - `<workspace>/outputs/<task-id>/`：任务级产物目录（`plan.json`、`manifest.json`、`report.md`、`artifacts/`、`views/`、`steps/`）
 
 ## 相关文档
