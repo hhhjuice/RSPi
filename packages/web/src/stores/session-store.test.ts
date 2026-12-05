@@ -1075,17 +1075,25 @@ describe("useSessionStore & event router", () => {
     MockWebSocket.instances[0].emitOpen();
     expect(await pA).toBe(true);
     expect(await pB).toBe(true);
-    expect(MockWebSocket.instances[0].sent.some((raw) => raw.includes('"type":"set_permission_mode"') && raw.includes('"mode":"yolo"'))).toBe(true);
+    const permFrames = MockWebSocket.instances[0].sent.filter((raw) =>
+      raw.includes('"type":"set_permission_mode"'),
+    );
+    expect(permFrames).toHaveLength(1);
+    expect(JSON.parse(permFrames[0])).toEqual({ type: "set_permission_mode", mode: "yolo" });
     expect(useSessionStore.getState().draftPermissionMode).toBe("default");
   });
 
   test("location.hash 含非法 percent-encoding 时 bootstrap 安全回退", async () => {
-    window.location.hash = "#project=%E0%A4%A&session=%ZZ";
-    const api = makeMockApi();
-    configureMockTransport(api);
+    window.location.hash = "#/projects/%E0%A4%A/sessions/%ZZ";
+    try {
+      const api = makeMockApi();
+      configureMockTransport(api);
 
-    await expect(useSessionStore.getState().bootstrap()).resolves.toBeUndefined();
-    expect(useSessionStore.getState().activeProjectId).toBe("p1");
+      await expect(useSessionStore.getState().bootstrap()).resolves.toBeUndefined();
+      expect(useSessionStore.getState().activeProjectId).toBe("p1");
+    } finally {
+      window.location.hash = "";
+    }
   });
 
   test("重连回放期间 reconcilePendingDialogs 保留活跃审批草稿，待计数对齐后仅清理已消失弹窗", async () => {

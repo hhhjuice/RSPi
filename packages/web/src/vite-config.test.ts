@@ -19,6 +19,13 @@ describe("createViteConfig", () => {
     const envProxy = envConfig.server?.proxy as Record<string, Record<string, unknown>>;
     expect(envProxy["/api"].target).toBe("http://127.0.0.1:9001");
     expect(envProxy["/ws"].target).toBe("http://127.0.0.1:9001");
+
+    // 生产实现使用 ??（仅判 nullish），因此空串按现有行为透传为 ""
+    vi.stubEnv("RSPI_WEB_TARGET", "");
+    const emptyConfig = createViteConfig();
+    const emptyProxy = emptyConfig.server?.proxy as Record<string, Record<string, unknown>>;
+    expect(emptyProxy["/api"].target).toBe("");
+    expect(emptyProxy["/ws"].target).toBe("");
   });
 
   test("代理 /api 与 /ws 到本地 Hono 端口并禁用 changeOrigin 以满足后端同源校验", () => {

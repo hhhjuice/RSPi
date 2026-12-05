@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { request as httpRequest } from "node:http";
+import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -131,13 +131,13 @@ it("aborts an active run over a second authenticated WebSocket", async () => {
 }, 15_000);
 
 function rawHttpGet(baseUrl: URL, rawPath: string, headers: Record<string, string>) {
-  return new Promise<{ status: number; body: string }>((resolve, reject) => {
+  return new Promise<{ status: number; headers: IncomingHttpHeaders; body: string }>((resolve, reject) => {
     const req = httpRequest(
       { hostname: baseUrl.hostname, port: baseUrl.port, path: rawPath, method: "GET", headers },
       res => {
         const chunks: Buffer[] = [];
         res.on("data", chunk => chunks.push(Buffer.from(chunk)));
-        res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
       },
     );
     req.on("error", reject);
@@ -164,6 +164,9 @@ it("rejects raw HTTP /api/files traversal, cross-site WS Origins, WS ?token= aut
   expect((await fetch(new URL("/api/projects", api.url), { headers: { Cookie: "rspi_session=wrong" } })).status).toBe(401);
   const slashSlash = await rawHttpGet(api.url, `//evil.example?token=${token}`, {});
   expect(slashSlash.status).toBe(303);
+  expect(slashSlash.headers.location).toBe(`http://127.0.0.1:${api.url.port}//evil.example`);
+  expect(new URL(slashSlash.headers.location!).origin).toBe(api.url.origin);
+  expect(slashSlash.headers.location).not.toContain(token);
 
   // 非 Upgrade 访问 WS 路由返回 426
   const nonUpgrade = await fetch(new URL(`/ws/sessions/${api.session.id}`, api.url), { headers: bearer });

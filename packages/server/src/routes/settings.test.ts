@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { HTTPException } from "hono/http-exception";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { updateJson } from "./json-store.js";
 import { saveModelProvider } from "./model-providers.js";
 import { settingsRoutes } from "./settings.js";
@@ -761,14 +761,7 @@ it("rejects MCP namespace clashes, supports PUT editing of project stdio servers
   });
   expect(savedProj.mcpServers["proj-stdio"].env.DROP_ME).toBeUndefined();
 
-  // 3. extension 作用域不可编辑或删除 -> 400
-  const extCli = join(agentDir, "ext-cli.mjs");
-  await writeFile(extCli, `
-    if (process.argv.includes("--json")) {
-      console.log(JSON.stringify({ servers: [{ name: "ext-srv", enabled: true, state: "online", tools: ["ping"], scope: "extension" }], errors: [] }));
-    }
-  `);
-  // 模拟 Pi getMcpConfig 中来自 extension 的服务无法通过 PUT/DELETE 修改（在 trusted=false 下不暴露项目文件，直接向不存在全局/项目条目的 ext-srv 发起 PUT/DELETE 或测 502/503）
+  // 3. listMcp 坏 JSON 502 / 中止 503
   const badJsonCli = join(agentDir, "bad-cli.mjs");
   await writeFile(badJsonCli, 'console.log("not-json");');
   const app502 = settingsRoutes({ agentDir, cwd, cliPath: badJsonCli });
@@ -791,4 +784,57 @@ it("rejects MCP namespace clashes, supports PUT editing of project stdio servers
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ projectId: "selected", transport: "stdio", command: "node" }),
   })).status).toBe(404);
+});
+
+it("rejects PUT and DELETE with 400 when MCP server scope is extension", async () => {
+  await writeFile(join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: {} }));
+  try {
+    vi.resetModules();
+    vi.doMock("./pi-mcp.js", async () => {
+      const actual = await vi.importActual<typeof import("./pi-mcp.js")>("./pi-mcp.js");
+      return {
+        ...actual,
+        loadMcpConfig: vi.fn(async () => ({
+          servers: [
+            {
+              name: "ext-srv",
+              scope: "extension" as const,
+              source: join(agentDir, "mcp.json"),
+              enabled: true,
+              config: { url: "http://127.0.0.1:65530/mcp" },
+            },
+          ],
+          errors: [],
+        })),
+      };
+    });
+
+    const { settingsRoutes: mockedSettingsRoutes } = await import("./settings.js");
+    const mockedApp = mockedSettingsRoutes({
+      agentDir,
+      cwd: agentDir,
+      cliPath,
+      resolveProject: async (id) => {
+        if (id !== "selected") throw new HTTPException(404, { message: "项目不存在" });
+        return { rootPath: cwd, trusted: true };
+      },
+    });
+
+    const editRes = await mockedApp.request("/api/settings/mcp/servers/ext-srv", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ projectId: "selected", transport: "http", url: "http://127.0.0.1:65531/mcp" }),
+    });
+    expect(editRes.status).toBe(400);
+    expect(await editRes.text()).toContain("扩展内置注册的 MCP 服务无法在此编辑");
+
+    const deleteRes = await mockedApp.request("/api/settings/mcp/servers/ext-srv?projectId=selected", {
+      method: "DELETE",
+    });
+    expect(deleteRes.status).toBe(400);
+    expect(await deleteRes.text()).toContain("扩展内置注册的 MCP 服务无法删除");
+  } finally {
+    vi.doUnmock("./pi-mcp.js");
+    vi.resetModules();
+  }
 });

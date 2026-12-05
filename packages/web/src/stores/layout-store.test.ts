@@ -71,4 +71,39 @@ describe("layout-store", () => {
     expect(saved.workspaceWidth).toBe(DEFAULT_WORKSPACE_WIDTH);
     expect(saved.sidebarWidth).toBe(DEFAULT_SIDEBAR_WIDTH);
   });
+
+  test("localStorage 损坏 JSON 时初始化安全回退默认布局，合法持久化按边界 clamp 恢复", async () => {
+    try {
+      window.localStorage.setItem("rspi.web.layout.v1", "{corrupted-json");
+      vi.resetModules();
+      const corruptedMod = await import("./layout-store.js");
+      expect(corruptedMod.useLayoutStore.getState()).toMatchObject({
+        sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
+        workspaceWidth: DEFAULT_WORKSPACE_WIDTH,
+        sidebarCollapsed: false,
+        workspaceCollapsed: false,
+      });
+
+      window.localStorage.setItem(
+        "rspi.web.layout.v1",
+        JSON.stringify({
+          sidebarWidth: 999,
+          workspaceWidth: 100,
+          sidebarCollapsed: true,
+          workspaceCollapsed: true,
+        }),
+      );
+      vi.resetModules();
+      const clampedMod = await import("./layout-store.js");
+      expect(clampedMod.useLayoutStore.getState()).toMatchObject({
+        sidebarWidth: MAX_SIDEBAR_WIDTH,
+        workspaceWidth: MIN_WORKSPACE_WIDTH,
+        sidebarCollapsed: true,
+        workspaceCollapsed: true,
+      });
+    } finally {
+      window.localStorage.clear();
+      vi.resetModules();
+    }
+  });
 });
