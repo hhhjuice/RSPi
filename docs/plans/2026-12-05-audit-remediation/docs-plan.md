@@ -31,9 +31,9 @@
   - `README.md:114`：修正为 `- \`/memory [project.md|datasets.md|lessons.md]\`：查看或编辑项目记忆文件（省略时默认打开 \`project.md\`）`（与 `packages/web/src/chat/slash-commands.ts:41` 一致）。
 
 ### 4. `README.md:139-140` 与 `AGENTS.md:23` — 单包测试与 `bench:raster` 说明
-- **依据**：`#30` 优化版方案 B 裁决与 `packages/geo/scripts/benchmark.mjs:85,173-175`。
+- **依据**：`#30` 优化版方案 B 裁决、`#45` 单包 `--root` 与 `@rspi/server` 夹具补充说明，以及 `packages/geo/scripts/benchmark.mjs:85,173-175`。
 - **修改**：
-  - **单包测试（`README.md:139` & `AGENTS.md:23`）**：统一明确“`<pkg>` 须为工作区包名（如 `@rspi/core`、`@rspi/geo`、`@rspi/server`、`@rspi/web`、`@rspi/cli`、`@rspi/protocol`、`@rspi/extension-*`）或路径；各包单测已内置依赖前置或源码别名，无需先手动 `pnpm build` 即可直接执行 `pnpm --filter <pkg> test`”；
+  - **单包测试（`README.md:152` & `AGENTS.md:23`）**：统一明确“`<pkg>` 须为工作区包名（如 `@rspi/core`、`@rspi/geo`、`@rspi/server`、`@rspi/web`、`@rspi/cli`、`@rspi/protocol`、`@rspi/extension-*`）或路径；各包单测已内置依赖前置或源码别名，无需先手动 `pnpm build` 即可直接执行 `pnpm --filter <pkg> test`；但 `@rspi/server` 默认夹具调用 `packages/cli/dist/bin.js`，干净仓库首次单跑 `@rspi/server` 前需先执行一次 `pnpm build`”；
   - **`bench:raster`（`README.md:140`）**：明确仍需先在根目录执行 `pnpm build` 且传入 GeoTIFF **绝对路径**：`pnpm --filter @rspi/geo bench:raster /absolute/path/to/uint16-multiband.tif`。
 
 ### 5. `README.md` — 补充「常用环境变量」小节

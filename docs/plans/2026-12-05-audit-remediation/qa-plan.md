@@ -1,7 +1,7 @@
 # 测试补齐与单包配置方案（qa-plan）
 
-- **来源消息**：`#35`（`qa-engineer` 按 `#30` 三项意见修订）
-- **评审结论**：`#38`（`@architect` 审批通过）
+- **来源消息**：`#35`（`qa-engineer` 按 `#30` 三项意见修订），及 `#44`（第 IV.2 节 Vitest 4 `--root` 修订补充）
+- **评审结论**：`#38`（`@architect` 审批通过），`#45`（`@architect` 审批通过第 IV.2 节修订补充）
 - **修改范围**：全仓 `*.test.ts` / `*.test.tsx` 测试文件、经审批的 `packages/{core,geo,extensions/*}/package.json` `scripts.test` 及 `packages/web/vitest.config.ts`（严禁修改生产源码、`README.md`、`AGENTS.md`、`docs/**`）
 - **执行门禁**：须等待 `qa-plan.md` 落盘 **且** `@coordinator` 确认 `backend-dev`、`frontend-dev`、`docs-writer` 均已合入主工作区后再实施
 
@@ -161,11 +161,12 @@
 - `packages/web/src/hooks/use-tool-catalog.test.tsx`（`enabled=false`、`mcpNamespace` 聚合去重、切换/重载竞态取消旧请求、失败兜底）
 - `packages/web/src/protocol/rest.test.ts` 扩充（可选 `AbortSignal` 透传、非 JSON 错误体、`fileUrl` 返回 `"#"` 与 `readFile`/`deleteProjectFile` 对 `..`/`.`/前导 `/` 抛 `ApiError(400)` 且不触发 `fetchImpl`）与 `packages/web/src/vite-config.test.ts`（无参默认与空串 `RSPI_WEB_TARGET`）。
 
-### 2. 单包测试工程配置（按 `#30` 拍板实施）
-- `packages/core/package.json`、`packages/extensions/*/package.json`（8 个扩展）：`scripts.test` 前置 `pnpm --filter <pkg>... run build && vitest run --passWithNoTests`（对齐 `cli`/`server`）；
-- `packages/geo/package.json`：`scripts.test` 更新为 `pnpm --filter @rspi/geo... run build && vitest run --root ../.. packages/geo/src`；
-- `packages/web/vitest.config.ts`：新增 `@rspi/protocol` 源码别名（指向 `../protocol/src/index.ts`），`packages/web/package.json` 保持 `vitest run --passWithNoTests`；
-- `packages/protocol/package.json` 与根目录 `vitest.config.ts` 保持不变。
+### 2. 单包测试工程配置（按 `#30` 与 `#44`/`#45` 修订定稿）
+- 保持根目录 `vitest.config.ts` 不变，为子包显式传入 `--root` 与包源码目录（解决 Vitest 4 在子包 `cwd` 下按子包路径解析根 `vitest.config.ts` 中 `packages/web/vitest.config.ts` 导致的 `Startup Error`）：
+  - `packages/{cli,server,core,geo}/package.json`：`scripts.test` 统一为 `"pnpm --filter <pkg>... run build && vitest run --passWithNoTests --root ../.. packages/<dir>/src"`（注：`@rspi/server` 中 `app.test.ts:261` 默认夹具调用 `packages/cli/dist/bin.js`，因 `@rspi/cli` 依赖 `@rspi/server` 不可反向依赖，干净仓库首次单独运行 `@rspi/server` 前需先执行一次 `pnpm build`）；
+  - `packages/protocol/package.json`：`scripts.test` 为 `"vitest run --passWithNoTests --root ../.. packages/protocol/src"`；
+  - `packages/extensions/<ext>/package.json`（全部 8 个扩展）：`scripts.test` 为 `"pnpm --filter @rspi/extension-<ext>... run build && vitest run --passWithNoTests --root ../../.. packages/extensions/<ext>/src"`；
+  - `packages/web/vitest.config.ts`：新增 `@rspi/protocol` 源码别名（指向 `../protocol/src/index.ts`），`packages/web/package.json` 保持 `"test": "vitest run --passWithNoTests"`。
 
 ---
 

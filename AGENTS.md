@@ -20,7 +20,7 @@
 - `pnpm install`：安装依赖（Pi 版本必须精确锁定，禁写 `^`/`~`）
 - `pnpm build`：使用 `tsup`/`vite` 构建全部包
 - `pnpm typecheck`：运行全仓库 TypeScript 类型检查
-- `pnpm test` / `pnpm --filter <pkg> test`：运行 Vitest 全量或单包测试（`<pkg>` 须为 `@rspi/*` 工作区包名或路径；各包单测已内置依赖前置或源码别名，无需先手动 `pnpm build`；仅 `pnpm --filter @rspi/geo bench:raster /absolute/path/to/...` 仍需先 `pnpm build` 并传绝对路径）
+- `pnpm test` / `pnpm --filter <pkg> test`：运行 Vitest 全量或单包测试（`<pkg>` 须为 `@rspi/*` 工作区包名或路径；各包单测已内置依赖前置或源码别名，无需先手动 `pnpm build`；但 `@rspi/server` 默认夹具调用 `packages/cli/dist/bin.js`，干净仓库首次单跑 `@rspi/server` 前需先执行一次 `pnpm build`；仅 `pnpm --filter @rspi/geo bench:raster /absolute/path/to/...` 仍需先 `pnpm build` 并传绝对路径）
 - `pnpm rspi web` / `pnpm rspi doctor`：启动本地 Web 服务 / 运行环境自检
 
 ## 编码风格 & 命名规范

@@ -149,7 +149,7 @@ pnpm --filter <pkg> test                                                # 运行
 pnpm --filter @rspi/geo bench:raster /absolute/path/to/uint16.tif       # 须先 pnpm build 并传绝对路径
 ```
 
-- 单包测试说明：`<pkg>` 须为工作区包名（如 `@rspi/core`、`@rspi/geo`、`@rspi/server`、`@rspi/web`、`@rspi/cli`、`@rspi/protocol`、`@rspi/extension-*`）或路径；各包单测已内置依赖前置或源码别名，无需先手动 `pnpm build` 即可直接执行 `pnpm --filter <pkg> test`。
+- 单包测试说明：`<pkg>` 须为工作区包名（如 `@rspi/core`、`@rspi/geo`、`@rspi/server`、`@rspi/web`、`@rspi/cli`、`@rspi/protocol`、`@rspi/extension-*`）或路径；各包单测已内置依赖前置或源码别名，无需先手动 `pnpm build` 即可直接执行 `pnpm --filter <pkg> test`；但 `@rspi/server` 默认夹具调用 `packages/cli/dist/bin.js`，干净仓库首次单跑 `@rspi/server` 前需先执行一次 `pnpm build`。
 - 栅格压测说明：`pnpm --filter @rspi/geo bench:raster /absolute/path/to/...` 仍需先在根目录执行 `pnpm build` 且传入 GeoTIFF **绝对路径**（`pnpm --filter` 会切换工作目录至 `packages/geo/`）。
 
 ## 常用环境变量
