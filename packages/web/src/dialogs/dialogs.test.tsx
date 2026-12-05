@@ -209,4 +209,75 @@ describe("non-blocking approval & plan confirmation cards", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.queryByText("写入工作区文件")).not.toBeInTheDocument();
   });
+
+  test("Inline 与 Modal 对话框双向同步 input 和 editor 草稿，并保留未提交的更改", async () => {
+    const user = userEvent.setup();
+    const onRespond = vi.fn(() => true);
+
+    useUiRequestStore.getState().receiveRequest({
+      type: "extension_ui_request",
+      id: "req-input",
+      method: "input",
+      title: "输入参数名",
+      placeholder: "请输入参数",
+    });
+    useUiRequestStore.getState().receiveRequest({
+      type: "extension_ui_request",
+      id: "req-editor",
+      method: "editor",
+      title: "编辑脚本",
+    });
+
+    render(<><InlineUiRequestList onRespond={onRespond} /><UiRequestModal onRespond={onRespond} /></>);
+
+    const inlineInput = screen.getByPlaceholderText("请输入参数");
+    await user.type(inlineInput, "band_nir");
+    expect(useUiRequestStore.getState().draftValues["req-input"]).toBe("band_nir");
+
+    // 放大到弹窗：应保留内联阶段输入的内容，在弹窗修改后关闭再回到内联仍同步
+    await user.click(screen.getAllByRole("button", { name: "放大查看" })[0]);
+    const modal = screen.getByRole("dialog");
+    const modalInput = within(modal).getByPlaceholderText("请输入参数");
+    expect(modalInput).toHaveValue("band_nir");
+    await user.type(modalInput, "_v2");
+
+    act(() => {
+      useUiRequestStore.getState().dismissModal();
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText("请输入参数")).toHaveValue("band_nir_v2");
+
+    // 验证 editor 请求草稿同步与多弹窗切换隔离
+    const inlineEditor = screen.getAllByRole("textbox").find((el) => el.tagName === "TEXTAREA")!;
+    await user.type(inlineEditor, "print(1)");
+    await user.click(screen.getAllByRole("button", { name: "放大查看" })[1]);
+
+    const editorModal = screen.getByRole("dialog");
+    const modalEditor = within(editorModal).getAllByRole("textbox").find((el) => el.tagName === "TEXTAREA")!;
+    expect(modalEditor).toHaveValue("print(1)");
+
+    // 点击 上一项/下一项 在多个待处理弹窗间切换，各草稿互不串扰
+    await user.click(within(editorModal).getByRole("button", { name: "上一项" }));
+    expect(within(screen.getByRole("dialog")).getByPlaceholderText("请输入参数")).toHaveValue("band_nir_v2");
+
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "下一项" }));
+    const returnedTextarea = within(screen.getByRole("dialog")).getAllByRole("textbox").find((el) => el.tagName === "TEXTAREA")!;
+    expect(returnedTextarea).toHaveValue("print(1)");
+  });
+
+  test("select 对话框支持选择与取消并清理自身草稿", async () => {
+    const user = userEvent.setup();
+    const onRespond = vi.fn(() => true);
+    useUiRequestStore.getState().receiveRequest({
+      type: "extension_ui_request",
+      id: "sel-1",
+      method: "select",
+      title: "选择重采样方法",
+      options: ["nearest", "bilinear"],
+    });
+
+    render(<InlineUiRequestList onRespond={onRespond} />);
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    expect(onRespond).toHaveBeenCalledWith({ type: "extension_ui_response", id: "sel-1", cancelled: true });
+  });
 });

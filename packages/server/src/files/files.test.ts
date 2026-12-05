@@ -1,8 +1,9 @@
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { HTTPException } from "hono/http-exception";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ensureProjectDirectory, resolveAllowedFile } from "./paths.js";
+import { ensureProjectDirectory, fileError, resolveAllowedFile } from "./paths.js";
 import { fileRoutes } from "./routes.js";
 
 let temp: string;
@@ -265,4 +266,88 @@ it("deletes uploaded files strictly within inputs/ and rejects symlinks or out-o
   expect((await routes.request("/api/projects/p/files/inputs/bad%00name", { method: "DELETE" })).status).toBe(400);
   expect(await readFile(join(outside, "secret.tif"), "utf8")).toBe("secret");
   expect(await readFile(join(root, "r.tif"), "utf8")).toBe("0123456789");
+});
+
+it("truncates long multibyte filenames by UTF-8 bytes on ?rename=true and maps ENAMETOOLONG to 400", async () => {
+  const longStem = "图".repeat(83); // 249 UTF-8 bytes
+  const filename = `${longStem}.tif`; // 253 UTF-8 bytes <= 255
+  const first = await upload(filename, "first-bytes");
+  expect(first.status).toBe(201);
+  expect(await first.json()).toEqual({ path: `inputs/${filename}` });
+
+  const body = new FormData();
+  body.append("file", new Blob(["second-bytes"]), filename);
+  const renamed = await app().request("/api/projects/p/uploads?rename=true", { method: "POST", body });
+  expect(renamed.status).toBe(201);
+  const result = await renamed.json() as { path: string };
+  expect(result.path.startsWith("inputs/")).toBe(true);
+  const renamedName = basename(result.path);
+  expect(Buffer.byteLength(renamedName)).toBeLessThanOrEqual(255);
+  expect(renamedName).not.toContain("\uFFFD");
+  expect(renamedName).toMatch(/-2\.tif$/);
+  expect(await readFile(join(root, "inputs", filename), "utf8")).toBe("first-bytes");
+  expect(await readFile(join(root, result.path), "utf8")).toBe("second-bytes");
+
+  const err = Object.assign(new Error("name too long"), { code: "ENAMETOOLONG" });
+  expect(() => fileError(err)).toThrow(HTTPException);
+  try {
+    fileError(err);
+  } catch (caught) {
+    expect((caught as HTTPException).status).toBe(400);
+  }
+});
+
+it("blocks DELETE through an external symlinked intermediate directory under inputs/ and validates edge cases", async () => {
+  const routes = app();
+  expect((await routes.request("/api/projects/p/files/inputs/missing.tif", { method: "DELETE" })).status).toBe(404);
+
+  await mkdir(join(root, "inputs"), { recursive: true });
+  await mkdir(join(outside, "sub"), { recursive: true });
+  await writeFile(join(outside, "sub", "real.tif"), "outside-real");
+  await symlink(join(outside, "sub"), join(root, "inputs", "sub"));
+
+  expect((await routes.request("/api/projects/p/files/inputs/sub/real.tif", { method: "DELETE" })).status).toBe(403);
+  expect(await readFile(join(outside, "sub", "real.tif"), "utf8")).toBe("outside-real");
+  expect([400, 403, 409]).toContain(
+    (await routes.request("/api/projects/p/files/inputs/", { method: "DELETE" })).status,
+  );
+});
+
+it("handles concurrent ?rename=true, maxAttempts exhaustion, invalid Ranges, HEAD Range, and HTML attachment", async () => {
+  const renameUpload = (content: string, name = "concurrent.tif") => {
+    const body = new FormData();
+    body.append("file", new Blob([content]), name);
+    return app().request("/api/projects/p/uploads?rename=true", { method: "POST", body });
+  };
+
+  const [r1, r2] = await Promise.all([renameUpload("one"), renameUpload("two")]);
+  expect([r1.status, r2.status]).toEqual([201, 201]);
+  const [p1, p2] = await Promise.all([r1.json() as Promise<{ path: string }>, r2.json() as Promise<{ path: string }>]);
+  expect(new Set([p1.path, p2.path])).toEqual(new Set(["inputs/concurrent.tif", "inputs/concurrent-2.tif"]));
+
+  // Fill remaining 3..99 slots so next ?rename=true exhausts maxAttempts=99 -> 409
+  await writeFile(join(root, "inputs", "full.tif"), "1");
+  await Promise.all(
+    Array.from({ length: 98 }, (_, i) => writeFile(join(root, "inputs", `full-${i + 2}.tif`), String(i + 2))),
+  );
+  expect((await renameUpload("overflow", "full.tif")).status).toBe(409);
+
+  for (const badRange of ["bytes=-0", "bytes=5-2", "bytes=0-1,3-4"]) {
+    expect((await app().request("/api/files/p/r.tif", { headers: { Range: badRange } })).status).toBe(416);
+  }
+  const headRange = await app().request("/api/files/p/r.tif", {
+    method: "HEAD",
+    headers: { Range: "bytes=2-4" },
+  });
+  expect(headRange.status).toBe(206);
+  expect(headRange.headers.get("Content-Range")).toBe("bytes 2-4/10");
+  expect(headRange.headers.get("Content-Length")).toBe("3");
+  expect(await headRange.text()).toBe("");
+
+  await writeFile(join(root, "report.html"), "<script>alert(1)</script>");
+  const html = await app().request("/api/files/p/report.html");
+  expect(html.status).toBe(200);
+  expect(html.headers.get("Content-Type")).toBe("application/octet-stream");
+  expect(html.headers.get("Content-Disposition")).toMatch(/^attachment;/);
+  await html.arrayBuffer();
 });

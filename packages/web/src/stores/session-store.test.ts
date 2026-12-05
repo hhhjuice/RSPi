@@ -986,4 +986,165 @@ describe("useSessionStore & event router", () => {
     expect(await sending).toBe(true);
     expect(api.openSession).toHaveBeenCalledWith("s-arch");
   });
+
+  test("跨项目 selectProject 清空残留 slashCommands 与 draftSessionId", async () => {
+    const p1 = { id: "p1", name: "p1", rootPath: "/tmp/p1" };
+    const p2 = { id: "p2", name: "p2", rootPath: "/tmp/p2" };
+    const api = makeMockApi({
+      listProjects: vi.fn(async () => [p1, p2]),
+      listSessions: vi.fn(async (pid: string) => (pid === "p1" ? [{
+        id: "s1",
+        projectId: "p1",
+        name: "S1",
+        updatedAt: "2026-11-26T12:00:00.000Z",
+        state: { status: "reclaimed" as const, pendingUiCount: 0 },
+      }] : [])),
+    });
+    configureMockTransport(api);
+
+    await useSessionStore.getState().bootstrap();
+    useSessionStore.setState({
+      slashCommands: [{ name: "custom-cmd", description: "残留命令", source: "skill" }],
+      draftSessionId: "s-draft",
+    });
+
+    await useSessionStore.getState().selectProject("p2");
+    expect(useSessionStore.getState().activeProjectId).toBe("p2");
+    expect(useSessionStore.getState().slashCommands).toEqual([]);
+    expect(useSessionStore.getState().draftSessionId).toBeNull();
+  });
+
+  test("并发 createSession 复用单飞请求，原子绑定 draftPermissionMode，且无活动会话调用 startNewSession 仍递增 generation", async () => {
+    const createGate = deferred<{
+      id: string;
+      projectId: string;
+      name?: string;
+      updatedAt: string;
+      state: { status: "reclaimed"; pendingUiCount: number };
+    }>();
+    let createCalls = 0;
+    const api = makeMockApi({
+      listSessions: vi.fn(async () => []),
+      createSession: vi.fn(async () => {
+        createCalls += 1;
+        return createGate.promise;
+      }),
+    });
+    configureMockTransport(api);
+
+    await useSessionStore.getState().bootstrap();
+    expect(useSessionStore.getState().activeSessionId).toBeNull();
+
+    // 无活动会话时启动在途 createSession，随后调用 startNewSession 应使旧 createSession 放弃切换
+    const staleCreate = useSessionStore.getState().createSession();
+    useSessionStore.getState().startNewSession();
+    createGate.resolve({
+      id: "s-stale",
+      projectId: "p1",
+      updatedAt: "2026-11-26T12:05:00.000Z",
+      state: { status: "reclaimed", pendingUiCount: 0 },
+    });
+    await staleCreate;
+    expect(useSessionStore.getState().activeSessionId).toBeNull();
+
+    // 验证并发 sendPrompt 复用单飞 createSession 并携带 draftPermissionMode="yolo"
+    const nextGate = deferred<{
+      id: string;
+      projectId: string;
+      name?: string;
+      updatedAt: string;
+      state: { status: "reclaimed"; pendingUiCount: number };
+    }>();
+    (api.createSession as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+      createCalls += 1;
+      return nextGate.promise;
+    });
+    expect(await useSessionStore.getState().setPermissionMode("yolo")).toBe(true);
+    expect(useSessionStore.getState().draftPermissionMode).toBe("yolo");
+
+    const pA = useSessionStore.getState().sendPrompt({ text: "第一条" });
+    const pB = useSessionStore.getState().sendPrompt({ text: "第二条" });
+    expect(createCalls).toBe(2);
+    nextGate.resolve({
+      id: "s-created",
+      projectId: "p1",
+      updatedAt: "2026-11-26T12:06:00.000Z",
+      state: { status: "reclaimed", pendingUiCount: 0 },
+    });
+    await vi.waitFor(() => expect(MockWebSocket.instances.length).toBe(1));
+    MockWebSocket.instances[0].emitOpen();
+    expect(await pA).toBe(true);
+    expect(await pB).toBe(true);
+    expect(MockWebSocket.instances[0].sent.some((raw) => raw.includes('"type":"set_permission_mode"') && raw.includes('"mode":"yolo"'))).toBe(true);
+    expect(useSessionStore.getState().draftPermissionMode).toBe("default");
+  });
+
+  test("location.hash 含非法 percent-encoding 时 bootstrap 安全回退", async () => {
+    window.location.hash = "#project=%E0%A4%A&session=%ZZ";
+    const api = makeMockApi();
+    configureMockTransport(api);
+
+    await expect(useSessionStore.getState().bootstrap()).resolves.toBeUndefined();
+    expect(useSessionStore.getState().activeProjectId).toBe("p1");
+  });
+
+  test("重连回放期间 reconcilePendingDialogs 保留活跃审批草稿，待计数对齐后仅清理已消失弹窗", async () => {
+    const api = makeMockApi({
+      getSession: vi.fn(async (sid) => ({
+        id: sid,
+        projectId: "p1",
+        name: "S1",
+        updatedAt: "2026-11-26T12:00:00.000Z",
+        state: { status: "running" as const, pendingUiCount: 1 },
+      })),
+      openSession: vi.fn(async (sid) => ({
+        id: sid,
+        projectId: "p1",
+        name: "S1",
+        updatedAt: "2026-11-26T12:00:00.000Z",
+        state: { status: "running" as const, pendingUiCount: 1 },
+      })),
+    });
+    configureMockTransport(api);
+
+    await useSessionStore.getState().bootstrap();
+    await useSessionStore.getState().selectSession("s1");
+
+    // 预置两个本地审批（含用户输入草稿）并模拟断线重连
+    useUiRequestStore.getState().receiveRequest({
+      type: "extension_ui_request",
+      id: "d-keep",
+      method: "input",
+      title: "保留请求",
+    });
+    useUiRequestStore.getState().setDraftValue("d-keep", "保留草稿");
+    useUiRequestStore.getState().openModal("d-keep");
+    useUiRequestStore.getState().receiveRequest({
+      type: "extension_ui_request",
+      id: "d-stale",
+      method: "confirm",
+      title: "陈旧请求",
+      message: "已由其他端处理",
+    });
+
+    const resumed = await useSessionStore.getState().resumeSession("s1");
+    expect(resumed).toBe(true);
+    const ws = MockWebSocket.instances.at(-1)!;
+    ws.emitOpen();
+
+    // 仅收到 session_state(pendingUiCount=1)，尚未收到 ui_request，此时不得提前清空草稿或弹窗
+    ws.emitMessage({ type: "session_state", state: { status: "running", pendingUiCount: 1 } });
+    expect(useUiRequestStore.getState().pendingDialogs.map((d) => d.id)).toEqual(["d-keep", "d-stale"]);
+    expect(useUiRequestStore.getState().activeModalId).toBe("d-keep");
+    expect(useUiRequestStore.getState().draftValues["d-keep"]).toBe("保留草稿");
+
+    // 回放活跃请求 d-keep 后计数对齐 (1 >= 1)：d-stale 被回收，d-keep 弹窗及草稿完整保留
+    ws.emitMessage({
+      type: "ui_request",
+      request: { type: "extension_ui_request", id: "d-keep", method: "input", title: "保留请求" },
+    });
+    expect(useUiRequestStore.getState().pendingDialogs.map((d) => d.id)).toEqual(["d-keep"]);
+    expect(useUiRequestStore.getState().activeModalId).toBe("d-keep");
+    expect(useUiRequestStore.getState().draftValues["d-keep"]).toBe("保留草稿");
+  });
 });

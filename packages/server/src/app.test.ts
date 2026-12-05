@@ -392,6 +392,18 @@ test("PATCH 会话重命名/归档、查询命令列表与 permanent=true 永久
       headers: { upgrade: "websocket" },
     });
     expect(blockedWs.status).toBe(409);
+    const blockedRename = await app.request(`/api/sessions/${session.id}`, {
+      method: "PATCH", body: JSON.stringify({ name: "归档禁止改名" }),
+    });
+    expect(blockedRename.status).toBe(409);
+    const blockedCombined = await app.request(`/api/sessions/${session.id}`, {
+      method: "PATCH", body: JSON.stringify({ name: "归档禁止同时改名", archived: false }),
+    });
+    expect(blockedCombined.status).toBe(409);
+    const afterBlocked = await (await app.request(`/api/sessions/${session.id}`)).json() as SessionSummary;
+    expect(afterBlocked.archived).toBe(true);
+    expect(afterBlocked.name).not.toBe("归档禁止改名");
+    expect(afterBlocked.name).not.toBe("归档禁止同时改名");
     expect((await app.request(`/api/sessions/${session.id}/entries`)).status).toBe(200);
     expect(pool.peek(session.id)).toBeUndefined();
 

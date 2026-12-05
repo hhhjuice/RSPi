@@ -8,7 +8,7 @@
   },
   "scripts": {
     "build": "tsup src/bin.ts src/doctor-probe.ts --format esm --target node24 --clean --publicDir ../../resources",
-    "test": "pnpm --filter @rspi/cli... run build && vitest run --passWithNoTests"
+    "test": "pnpm --filter @rspi/cli... run build && vitest run --passWithNoTests --root ../.. packages/cli/src"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.6.1",

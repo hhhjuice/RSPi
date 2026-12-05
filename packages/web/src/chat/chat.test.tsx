@@ -5,7 +5,9 @@ import { restApi } from "@/protocol/rest";
 import { useChatStore, type ToolCallState } from "@/stores/chat-store";
 import { useLayoutStore } from "@/stores/layout-store";
 import { useUiRequestStore } from "@/stores/ui-request-store";
+import { useWorkspaceStore } from "@/stores/workspace-store";
 import { Composer } from "./composer.js";
+import { ModelPickerPopover } from "./model-picker-popover.js";
 import { MessageList } from "./message-list.js";
 import { registerToolCard, ToolCardHost } from "./tool-registry.js";
 
@@ -440,5 +442,169 @@ describe("Composer & Slash Command Popover", () => {
       />,
     );
     expect(screen.getByRole("button", { name: "权限模式" })).toHaveTextContent("YOLO 权限");
+  });
+
+  test("跨会话 s1->s2 切换清空草稿，草稿首次落盘 null->draftSessionId 保留草稿", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn(async () => true);
+
+    const { rerender } = render(
+      <Composer isRunning={false} disabled={false} projectId="p1" sessionId="s1" onSend={onSend} onAbort={() => {}} />,
+    );
+    const input = screen.getByPlaceholderText(/输入遥感分析指令/);
+    await user.type(input, "会话一草稿");
+    expect(input).toHaveValue("会话一草稿");
+
+    rerender(
+      <Composer isRunning={false} disabled={false} projectId="p1" sessionId="s2" onSend={onSend} onAbort={() => {}} />,
+    );
+    expect(input).toHaveValue("");
+
+    rerender(
+      <Composer
+        isRunning={false}
+        disabled={false}
+        projectId="p1"
+        sessionId={null}
+        draftSessionId={null}
+        onSend={onSend}
+        onAbort={() => {}}
+      />,
+    );
+    await user.type(input, "草稿转正保留");
+    rerender(
+      <Composer
+        isRunning={false}
+        disabled={false}
+        projectId="p1"
+        sessionId="s-draft"
+        draftSessionId="s-draft"
+        onSend={onSend}
+        onAbort={() => {}}
+      />,
+    );
+    expect(input).toHaveValue("草稿转正保留");
+  });
+
+  test("在途上传于切会话或切项目后中止，成功与失败路径均不触发跨上下文通知或刷新", async () => {
+    useWorkspaceStore.setState({ versions: {}, fileReference: null, mapRequest: 0 });
+    useUiRequestStore.getState().resetSessionState();
+    const invalidateSpy = vi.spyOn(useWorkspaceStore.getState(), "invalidate");
+
+    let resolveUpload!: (v: { path: string }) => void;
+    let rejectUpload!: (err: Error) => void;
+    const uploadSpy = vi
+      .spyOn(restApi, "uploadFile")
+      .mockImplementationOnce(() => new Promise<{ path: string }>((resolve) => { resolveUpload = resolve; }))
+      .mockImplementationOnce(() => new Promise<{ path: string }>((_, reject) => { rejectUpload = reject; }));
+
+    try {
+      const { rerender } = render(
+        <Composer isRunning={false} disabled={false} projectId="p1" sessionId="s1" onSend={async () => true} onAbort={() => {}} />,
+      );
+
+      const fileInput = screen.getByLabelText("上传文件到对话") as HTMLInputElement;
+      const firstFile = new File(["tif"], "scene-a.tif", { type: "image/tiff" });
+      fireEvent.change(fileInput, { target: { files: [firstFile] } });
+      expect(uploadSpy).toHaveBeenCalledTimes(1);
+
+      // 切换会话后前一次上传成功返回：不得 invalidate 或推通知，也不得残留附件标签
+      rerender(
+        <Composer isRunning={false} disabled={false} projectId="p1" sessionId="s2" onSend={async () => true} onAbort={() => {}} />,
+      );
+      await act(async () => {
+        resolveUpload({ path: "inputs/scene-a.tif" });
+      });
+      expect(invalidateSpy).not.toHaveBeenCalled();
+      expect(useUiRequestStore.getState().notifications).toEqual([]);
+      expect(screen.queryByText("scene-a.tif")).not.toBeInTheDocument();
+
+      // 再测试失败路径：切换项目后上传拒绝，也不得弹出跨项目错误通知
+      const secondFile = new File(["tif"], "scene-b.tif", { type: "image/tiff" });
+      fireEvent.change(fileInput, { target: { files: [secondFile] } });
+      rerender(
+        <Composer isRunning={false} disabled={false} projectId="p2" sessionId="s3" onSend={async () => true} onAbort={() => {}} />,
+      );
+      await act(async () => {
+        rejectUpload(new Error("disk full"));
+      });
+      expect(invalidateSpy).not.toHaveBeenCalled();
+      expect(useUiRequestStore.getState().notifications).toEqual([]);
+    } finally {
+      uploadSpy.mockRestore();
+      invalidateSpy.mockRestore();
+    }
+  });
+
+  test("未知斜杠命令按 Enter 阻止直接发送，Tab 强制回填前缀而不执行", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn(async () => true);
+
+    render(
+      <Composer
+        isRunning={false}
+        disabled={false}
+        slashCommands={[{ name: "plan", description: "生成计划", source: "skill" }]}
+        onSend={onSend}
+        onAbort={() => {}}
+      />,
+    );
+
+    const input = screen.getByPlaceholderText(/输入遥感分析指令/);
+    await user.type(input, "/unknown_cmd{Enter}");
+    expect(onSend).not.toHaveBeenCalled();
+    expect(input).toHaveValue("/unknown_cmd");
+
+    await user.clear(input);
+    await user.type(input, "/plan");
+    await user.keyboard("{Tab}");
+    expect(onSend).not.toHaveBeenCalled();
+    expect(input).toHaveValue("/plan ");
+  });
+});
+
+describe("ModelPickerPopover", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test("子菜单打开时按原生 Escape 仅关闭子菜单，保留外层模型 Popover 打开", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(restApi, "getModelSettings").mockResolvedValue({
+      models: [
+        {
+          provider: "anthropic",
+          id: "claude-sonnet",
+          name: "Claude Sonnet",
+          reasoning: true,
+        },
+      ],
+      defaultModel: null,
+    });
+
+    render(
+      <ModelPickerPopover
+        currentModel={null}
+        onSelectModel={vi.fn(() => true)}
+        onSelectThinkingLevel={vi.fn(() => true)}
+        onManageModels={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "选择模型与思考强度" }));
+    const popover = await screen.findByRole("dialog", { name: "模型与思考强度" });
+    const providerTrigger = await within(popover).findByRole("menuitem", { name: /anthropic/ });
+
+    fireEvent.keyDown(providerTrigger, { key: "ArrowRight" });
+    const leaf = await screen.findByRole("menuitemradio", { name: /Claude Sonnet/ });
+
+    // 分发真实 KeyboardEvent 模拟浏览器冒泡链，验证不会连带关闭外层 Popover
+    act(() => {
+      const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      leaf.dispatchEvent(event);
+    });
+
+    expect(screen.queryByRole("menu", { name: "anthropic 模型" })).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "模型与思考强度" })).toBeInTheDocument();
   });
 });

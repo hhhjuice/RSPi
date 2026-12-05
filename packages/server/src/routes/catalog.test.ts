@@ -68,6 +68,9 @@ test("支持冷会话重命名、归档持久化与永久删除，且不破坏 P
   await catalog.setSessionArchived(session.id, true);
   const archivedList = await new Catalog(join(dir, "agent")).sessions(project);
   expect(archivedList[0]).toMatchObject({ id: session.id, name: "水体监测主线", archived: true });
+  const beforeRename = await readFile(session.sessionFile, "utf8");
+  await expect(catalog.renameSession(archivedList[0], "非法改名")).rejects.toMatchObject({ status: 409 });
+  expect(await readFile(session.sessionFile, "utf8")).toBe(beforeRename);
 
   await catalog.setSessionArchived(session.id, false);
   const restoredList = await catalog.sessions(project);

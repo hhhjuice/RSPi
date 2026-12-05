@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
-import { ApiError, createRestApi } from "./rest.js";
+import { ApiError, createRestApi, fileUrl } from "./rest.js";
 
 describe("createRestApi", () => {
   test("发送 same-origin 请求并正确编码项目、会话与条目路径参数", async () => {
@@ -81,5 +81,50 @@ describe("createRestApi", () => {
       "/api/sessions/s1",
       expect.objectContaining({ method: "DELETE", credentials: "same-origin" }),
     );
+  });
+
+  test("透传 AbortSignal 到 fetchImpl，非 JSON 错误响应保留状态码默认文案", async () => {
+    const controller = new AbortController();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify([]), { status: 200 }))
+      .mockResolvedValueOnce(new Response("<html>502 Bad Gateway</html>", { status: 502 }));
+
+    const api = createRestApi(fetchMock);
+    await api.listProjects({ signal: controller.signal });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "/api/projects",
+      expect.objectContaining({ signal: controller.signal }),
+    );
+
+    await expect(api.listSessions("p1")).rejects.toMatchObject({
+      name: "ApiError",
+      status: 502,
+      message: "请求失败 (502)",
+    });
+  });
+
+  test("fileUrl 与 readFile/deleteProjectFile 拦截非法相对路径并在客户端拒绝而不发起网络请求", async () => {
+    const fetchMock = vi.fn(async () => new Response("ok", { status: 200 }));
+    const api = createRestApi(fetchMock);
+
+    expect(fileUrl("p1", "outputs/sub dir/ndvi#1.png")).toBe(
+      "/api/files/p1/outputs/sub%20dir/ndvi%231.png",
+    );
+    expect(fileUrl("p1", "outputs/result.tif", true)).toBe(
+      "/api/files/p1/outputs/result.tif?download",
+    );
+
+    for (const badPath of ["", "/etc/passwd", "a\\b", "../secret", "a/./b", "a//b", "a\u0007b"]) {
+      expect(fileUrl("p1", badPath)).toBe("#");
+      await expect(api.readFile("p1", badPath)).rejects.toBeInstanceOf(ApiError);
+      await expect(api.readFile("p1", badPath)).rejects.toMatchObject({ status: 400 });
+      await expect(api.deleteProjectFile("p1", badPath)).rejects.toMatchObject({ status: 400 });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await expect(api.readFile("p1", "outputs/ok.txt")).resolves.toBe("ok");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

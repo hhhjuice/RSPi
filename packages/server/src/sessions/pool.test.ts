@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import type { WsServerMessage } from "@rspi/protocol";
+import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, it, vi } from "vitest";
+import dialogLifecycle, { dialogFinished, dialogOpening } from "./dialog-lifecycle.js";
 import { SessionPool } from "./pool.js";
 
 const cliPath = fileURLToPath(new URL("./__fixtures__/rpc.mjs", import.meta.url));
@@ -623,4 +625,106 @@ it("enables read-only planning and sends the task prompt when message starts wit
   await expect.poll(() => generateTitle).toHaveBeenCalledWith(
     expect.objectContaining({ userText: "请结合当前项目数据，帮我制定一份遥感分析方案。" }),
   );
+});
+
+it("tracks overlapping ui.editor and ui.confirm cancellations via dialog-lifecycle and clears pendingUiCount", async () => {
+  // 1. 直接单测 dialogLifecycle 对并发/嵌套 ui.editor(signal/timeout/pre-aborted) 的 UUID 状态帧配对
+  const handlers: Record<string, (event: unknown, ctx: { mode: string; ui: ExtensionUIContext }) => void> = {};
+  const fakePi = { on: (name: string, fn: (event: unknown, ctx: { mode: string; ui: ExtensionUIContext }) => void) => { handlers[name] = fn; } } as unknown as ExtensionAPI;
+  dialogLifecycle(fakePi);
+
+  const statusEvents: Array<{ key: string; value: string | undefined }> = [];
+  let resolveEditor1!: (val: string | undefined) => void;
+  let resolveConfirm!: (val: boolean) => void;
+  const ui = {
+    setStatus: (key: string, value?: string) => statusEvents.push({ key, value }),
+    select: vi.fn(),
+    confirm: vi.fn(() => new Promise<boolean>(r => { resolveConfirm = r; })),
+    input: vi.fn(),
+    editor: vi.fn(() => new Promise<string | undefined>(r => { resolveEditor1 = r; })),
+  } as unknown as ExtensionUIContext;
+  handlers.session_start({}, { mode: "rpc", ui });
+
+  const cEditor = new AbortController();
+  const cConfirm = new AbortController();
+  const editorWithSignal = ui.editor as (title: string, prefill?: string, options?: { signal?: AbortSignal; timeout?: number }) => Promise<string | undefined>;
+
+  // 预中止信号直接短路返回 undefined，不触发 opening 状态帧
+  await expect(editorWithSignal("跳过", "prefill", { signal: AbortSignal.abort() })).resolves.toBeUndefined();
+  expect(statusEvents).toHaveLength(0);
+
+  // 并发打开 editor(signal) + editor(timeout) + confirm(signal)
+  const pEd1 = editorWithSignal("编辑1", "a", { signal: cEditor.signal });
+  const pEd2 = editorWithSignal("编辑2", "b", { timeout: 25 });
+  const pConf = ui.confirm("确认", "msg", { signal: cConfirm.signal });
+
+  const openings = statusEvents.filter(e => e.key === dialogOpening).map(e => e.value);
+  expect(openings).toHaveLength(3);
+  expect(new Set(openings).size).toBe(3);
+
+  cEditor.abort();
+  await expect(pEd1).resolves.toBeUndefined();
+  await expect(pEd2).resolves.toBeUndefined(); // timeout 竞态返回 undefined
+  resolveConfirm(true);
+  await expect(pConf).resolves.toBe(true);
+  resolveEditor1("unused");
+
+  const finished = statusEvents.filter(e => e.key === dialogFinished).map(e => e.value);
+  expect(new Set(finished)).toEqual(new Set(openings));
+
+  // 2. 真实 Pi RPC 会话测试 ui.editor 与 ui.confirm 重叠取消后 pendingUiCount 归零并按 TTL 回收
+  vi.stubEnv("PI_OFFLINE", "1");
+  cleanups.push(async () => { vi.unstubAllEnvs(); });
+  const rootPath = await realpath(await mkdtemp(join(tmpdir(), "rspi-editor-lifecycle-")));
+  const agentDir = join(rootPath, "agent");
+  const extensionDir = join(agentDir, "extensions");
+  await mkdir(extensionDir, { recursive: true });
+  await writeFile(join(extensionDir, "editor-cancel.ts"), `
+    export default function (pi) {
+      pi.registerCommand("fixture-editor-cancel", {
+        description: "Test concurrent editor + confirm cancellation",
+        handler: async (_args, ctx) => {
+          const ac = new AbortController();
+          const timer = setTimeout(() => ac.abort(), 120);
+          try {
+            const [edited, confirmed] = await Promise.all([
+              ctx.ui.editor("Edit me", "draft", { signal: ac.signal }),
+              ctx.ui.confirm("Keep me", "Confirm remaining", { signal: new AbortController().signal }),
+            ]);
+            pi.appendEntry("fixture-editor-result", { edited: edited ?? null, confirmed });
+          } finally {
+            clearTimeout(timer);
+          }
+        },
+      });
+    }
+  `);
+  const piCli = fileURLToPath(new URL("cli.js", import.meta.resolve("@earendil-works/pi-coding-agent")));
+  const pool = new SessionPool({ cliPath: piCli, agentDir, idleTtlMs: 300 });
+  cleanups.push(async () => { await pool.shutdown(); await rm(rootPath, { recursive: true, force: true }); });
+  const s = await pool.open({ id: "editor-cancel", rootPath, sessionFile: join(rootPath, "session.jsonl") });
+  const frames: WsServerMessage[] = [];
+  await s.subscribe(undefined, m => frames.push(m));
+  const prompt = s.dispatch({ type: "prompt", text: "/fixture-editor-cancel" });
+  void prompt.catch(() => {});
+  try {
+    const dialogReqs = () => frames.flatMap(m => m.type === "ui_request" && ["editor", "confirm"].includes(m.request.method) ? [m.request] : []);
+    await expect.poll(dialogReqs).toHaveLength(2);
+    const editorReq = dialogReqs().find(r => r.method === "editor")!;
+    const confirmReq = dialogReqs().find(r => r.method === "confirm")!;
+    expect(s.state.pendingUiCount).toBe(2);
+
+    // editor 被 signal 取消后立即 ui_resolved 且 pendingUiCount 降为 1
+    await expect.poll(() => frames).toContainEqual({ type: "ui_resolved", id: editorReq.id });
+    expect(s.state.pendingUiCount).toBe(1);
+
+    // 回答剩余 confirm 后 pendingUiCount 归 0，且会话空闲后能正常 reclaimed
+    await s.dispatch({ type: "ui_response", response: { type: "extension_ui_response", id: confirmReq.id, confirmed: true } });
+    await prompt;
+    expect(s.state.pendingUiCount).toBe(0);
+    await expect.poll(() => s.state.status).toBe("reclaimed");
+  } finally {
+    await pool.shutdown();
+    await prompt.catch(() => {});
+  }
 });

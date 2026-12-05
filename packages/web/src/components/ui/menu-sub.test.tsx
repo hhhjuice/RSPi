@@ -18,6 +18,18 @@ describe("isPointInTriangle", () => {
     expect(isPointInTriangle({ x: 10, y: 10 }, a, b, c)).toBe(false);
     expect(isPointInTriangle({ x: 120, y: 50 }, a, b, c)).toBe(false);
   });
+
+  it("handles degenerate collinear and zero-area triangles without NaN issues", () => {
+    expect(
+      isPointInTriangle({ x: 5, y: 1 }, { x: 0, y: 0 }, { x: 10, y: 0 }, { x: 20, y: 0 }),
+    ).toBe(false);
+    expect(
+      isPointInTriangle({ x: 5, y: -1 }, { x: 0, y: 0 }, { x: 10, y: 0 }, { x: 20, y: 0 }),
+    ).toBe(false);
+    expect(
+      typeof isPointInTriangle({ x: 1, y: 1 }, { x: 0, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 }),
+    ).toBe("boolean");
+  });
 });
 
 describe("createSubmenuIntent", () => {
@@ -113,6 +125,26 @@ describe("createSubmenuIntent", () => {
     vi.advanceTimersByTime(SUBMENU_CLOSE_DELAY * 2);
     expect(intent.openId).toBe("a");
   });
+
+  it("supports side=left safe triangle toward the right edge of left submenu", () => {
+    const onChange = vi.fn();
+    const leftSubmenuRect = { left: 10, right: 200, top: 0, bottom: 300 };
+    const intent = createSubmenuIntent({
+      side: "left",
+      getSubmenuRect: () => leftSubmenuRect,
+      onChange,
+    });
+    intent.openNow("b");
+    expect(onChange).toHaveBeenLastCalledWith("b");
+
+    intent.pointerMove("b", { x: 300, y: 150 });
+    intent.pointerMove("a", { x: 240, y: 130 });
+    vi.advanceTimersByTime(SUBMENU_OPEN_DELAY + 20);
+    expect(onChange).toHaveBeenLastCalledWith("b");
+
+    vi.advanceTimersByTime(SUBMENU_CLOSE_DELAY);
+    expect(onChange).toHaveBeenLastCalledWith("a");
+  });
 });
 
 describe("CascadeMenu", () => {
@@ -151,5 +183,79 @@ describe("CascadeMenu", () => {
     act(() => trigger.focus());
     fireEvent.keyDown(trigger, { key: "ArrowRight" });
     expect(screen.getByRole("menu", { name: "提供商一 模型" })).toBeInTheDocument();
+  });
+
+  it("subtracts root scrollTop and updates submenu top offset on scroll", () => {
+    render(
+      <CascadeMenu
+        aria-label="滚动模型列表"
+        items={[
+          {
+            id: "p1",
+            label: "提供商一",
+            submenuLabel: "提供商一 模型",
+            children: [{ id: "m1", label: "模型 A", checked: false, onSelect: vi.fn() }],
+          },
+        ]}
+      />,
+    );
+
+    const rootMenu = screen.getByRole("menu", { name: "滚动模型列表" });
+    const trigger = screen.getByRole("menuitem", { name: "提供商一" });
+    Object.defineProperty(trigger, "offsetTop", { configurable: true, value: 120 });
+    let scrollTop = 40;
+    Object.defineProperty(rootMenu, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (v) => {
+        scrollTop = v;
+      },
+    });
+
+    fireEvent.keyDown(trigger, { key: "ArrowRight" });
+    const submenu = screen.getByRole("menu", { name: "提供商一 模型" });
+    expect(submenu.style.top).toBe("72px");
+
+    scrollTop = 70;
+    fireEvent.scroll(rootMenu);
+    expect(submenu.style.top).toBe("42px");
+  });
+
+  it("wraps focus with ArrowDown and ArrowUp on both root and leaf menus", () => {
+    render(
+      <CascadeMenu
+        aria-label="循环导航菜单"
+        items={[
+          {
+            id: "p1",
+            label: "组一",
+            childRole: "menuitemradio",
+            submenuLabel: "组一 子菜单",
+            children: [
+              { id: "m1", label: "子项 1", checked: false, onSelect: vi.fn() },
+              { id: "m2", label: "子项 2", checked: false, onSelect: vi.fn() },
+            ],
+          },
+          { id: "p2", label: "组二", onSelect: vi.fn() },
+        ]}
+      />,
+    );
+
+    const firstRoot = screen.getByRole("menuitem", { name: "组一" });
+    const secondRoot = screen.getByRole("menuitem", { name: "组二" });
+    act(() => firstRoot.focus());
+    fireEvent.keyDown(firstRoot, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(secondRoot);
+    fireEvent.keyDown(secondRoot, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(firstRoot);
+
+    fireEvent.keyDown(firstRoot, { key: "ArrowRight" });
+    const leaf1 = screen.getByRole("menuitemradio", { name: "子项 1" });
+    const leaf2 = screen.getByRole("menuitemradio", { name: "子项 2" });
+    expect(document.activeElement).toBe(leaf1);
+    fireEvent.keyDown(leaf1, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(leaf2);
+    fireEvent.keyDown(leaf2, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(leaf1);
   });
 });

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "tsup src/index.ts --format esm --target node24 --clean",
-    "test": "vitest run --passWithNoTests"
+    "test": "pnpm --filter @rspi/extension-report... run build && vitest run --passWithNoTests --root ../../.. packages/extensions/report/src"
   },
   "exports": {
     ".": {

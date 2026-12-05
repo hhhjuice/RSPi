@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "tsup src/extension.ts src/view/index.ts src/crs/index.ts --format esm --target node24 --clean",
-    "test": "vitest run --root ../.. packages/geo/src",
+    "test": "pnpm --filter @rspi/geo... run build && vitest run --passWithNoTests --root ../.. packages/geo/src",
     "bench:raster": "node scripts/benchmark.mjs"
   },
   "dependencies": {

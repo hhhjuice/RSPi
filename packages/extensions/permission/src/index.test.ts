@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { bashAllowed, defaultConfig, permissionFor } from "@rspi/core";
+import { bashAllowed, defaultConfig, permissionFor, planningAllowsTool } from "@rspi/core";
 import { extensionHarness } from "../../../cli/src/__fixtures__/extension-harness.js";
 import permission from "./index.js";
 
@@ -98,4 +98,67 @@ it("yolo 权限模式支持显式参数、写入会话条目并在 session_start
   vi.stubEnv("RSPI_SUBAGENT", "1");
   await h.emit("session_start", {});
   expect(await h.emit("tool_call", event)).toMatchObject({ block: true });
+});
+
+it("enforces mcp__* annotation priority, rules override, subagent constraints, planningAllowsTool, and bashAllowed metacharacters", () => {
+  const config = defaultConfig();
+  // MCP 注解优先级：先检 destructiveHint 再检 readOnlyHint；无注解与非破坏性 readOnlyHint: false 默认放行
+  expect(permissionFor(cwd, "mcp__s__del", {}, config, { destructiveHint: true })).toBe("ask");
+  expect(permissionFor(cwd, "mcp__s__both", {}, config, { readOnlyHint: true, destructiveHint: true })).toBe("ask");
+  expect(permissionFor(cwd, "mcp__s__read", {}, config, { readOnlyHint: true })).toBe("allow");
+  expect(permissionFor(cwd, "mcp__s__plain", {}, config)).toBe("allow");
+  expect(permissionFor(cwd, "mcp__s__write", {}, config, { readOnlyHint: false })).toBe("allow");
+
+  // 显式 permissions.rules 覆盖默认 MCP 策略
+  config.permissions.rules = [
+    { tool: "mcp__s__write", action: "deny" },
+    { tool: "mcp__*", action: "ask" },
+  ];
+  expect(permissionFor(cwd, "mcp__s__write", {}, config, { readOnlyHint: false })).toBe("deny");
+  expect(permissionFor(cwd, "mcp__s__plain", {}, config)).toBe("ask");
+  expect(permissionFor(cwd, "mcp__s__read", {}, config, { readOnlyHint: true })).toBe("ask");
+  config.permissions.rules = [];
+
+  // 工作区外 edit 返回 ask
+  expect(permissionFor(cwd, "edit", { path: "../outside.txt" }, config)).toBe("ask");
+
+  // RSPI_SUBAGENT=1 下拒绝 powershell、缺失/越界 RSPI_STEP_DIR 的 write/edit，放行白名单 bash
+  config.permissions.bashAllowlist = ["cat"];
+  writeFileSync(join(cwd, "ok.txt"), "ok");
+  vi.stubEnv("RSPI_SUBAGENT", "1");
+  expect(permissionFor(cwd, "powershell", { command: "Get-Date" }, config)).toBe("deny");
+  expect(permissionFor(cwd, "bash", { command: "cat ok.txt" }, config)).toBe("allow");
+  expect(permissionFor(cwd, "write", { path: "outputs/t1/steps/s1/a.txt" }, config)).toBe("deny");
+  vi.stubEnv("RSPI_STEP_DIR", "../escape");
+  expect(permissionFor(cwd, "edit", { path: "outputs/t1/steps/s1/a.txt" }, config)).toBe("deny");
+  vi.stubEnv("RSPI_STEP_DIR", "outputs/t1/steps/s1");
+  expect(permissionFor(cwd, "edit", { path: "outputs/t1/steps/s1/a.txt" }, config)).toBe("allow");
+  vi.unstubAllEnvs();
+
+  // planningAllowsTool：mcpResourceTools 校验、白名单 bash 与 codemode
+  expect(planningAllowsTool(cwd, "read_mcp_resource", {}, config, { readOnlyHint: true })).toBe(true);
+  expect(planningAllowsTool(cwd, "read_mcp_resource", {}, config, { readOnlyHint: true, destructiveHint: true })).toBe(false);
+  expect(planningAllowsTool(cwd, "list_mcp_resources", {}, config)).toBe(false);
+  expect(planningAllowsTool(cwd, "bash", { command: "cat ok.txt" }, config)).toBe(true);
+  expect(planningAllowsTool(cwd, "bash", { command: "rm ok.txt" }, config)).toBe(false);
+  expect(planningAllowsTool(cwd, "codemode", {}, config)).toBe(true);
+
+  // bashAllowed 元字符与标志边界
+  for (const bad of [
+    "",
+    "   ",
+    "cat a\rb",
+    "cat *.tif",
+    "cat ?.tif",
+    "cat [a].tif",
+    "cat {a,b}.tif",
+    "cat !hist",
+    "cat #comment",
+    "cat ~user/file",
+    "cat ok.txt\\",
+    "cat -I/etc/passwd ok.txt",
+    "cat --file=",
+  ]) {
+    expect(bashAllowed(cwd, bad, ["cat"]), `should reject ${JSON.stringify(bad)}`).toBe(false);
+  }
 });

@@ -257,4 +257,111 @@ describe("skills API", () => {
     await symlink(outside, join(projectDir, ".pi", "skills"));
     expect((await app.request("/api/settings/skills?projectId=p1")).status).toBe(403);
   });
+
+  it("handles global toggles, broad ! exclusions with + overrides, preserveDisabledPeers, untrusted isolation, package read-only, invalid imports, and symlink deletion", async () => {
+    // 1. 准备多根同相对路径技能（.pi/skills/dup/SKILL.md 与 .agents/skills/dup/SKILL.md）与全局技能
+    await mkdir(join(agentDir, "skills", "global-helper"), { recursive: true });
+    await writeFile(
+      join(agentDir, "skills", "global-helper", "SKILL.md"),
+      "---\nname: global-helper\ndescription: Global skill\n---\nBody.\n",
+    );
+    await mkdir(join(projectDir, ".pi", "skills", "dup"), { recursive: true });
+    await writeFile(
+      join(projectDir, ".pi", "skills", "dup", "SKILL.md"),
+      "---\nname: dup\ndescription: Project managed dup\n---\nManaged.\n",
+    );
+    await mkdir(join(projectDir, ".agents", "skills", "dup"), { recursive: true });
+    await writeFile(
+      join(projectDir, ".agents", "skills", "dup", "SKILL.md"),
+      "---\nname: dup\ndescription: Project agents dup\n---\nAgents.\n",
+    );
+
+    // 全局技能禁用/启用写 agentDir/settings.json
+    const list1 = await (await app.request("/api/settings/skills?projectId=p1")).json() as {
+      skills: Array<{ id: string; name: string; scope: string; origin: string; enabled: boolean }>;
+    };
+    const globalSkill = list1.skills.find((s) => s.name === "global-helper")!;
+    expect((await app.request(`/api/settings/skills/${globalSkill.id}/enabled`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: false }),
+    })).status).toBe(200);
+    expect(JSON.parse(await readFile(join(agentDir, "settings.json"), "utf8")).skills).toContain(`-${join(agentDir, "skills", "global-helper", "SKILL.md")}`);
+
+    // 2. 宽泛 ! 排除 + 启用不误放行同相对路径已禁用 peer (preserveDisabledPeers)
+    await writeFile(join(projectDir, ".pi", "settings.json"), JSON.stringify({
+      skills: ["!*", "-dup/SKILL.md"],
+    }));
+    const listExcluded = await (await app.request("/api/settings/skills?projectId=p1")).json() as {
+      skills: Array<{ id: string; name: string; scope: string; origin: string; enabled: boolean }>;
+    };
+    const managedDup = listExcluded.skills.find((s) => s.name === "dup" && s.origin === "managed")!;
+    const agentsDup = listExcluded.skills.find((s) => s.name === "dup" && s.origin === "agents")!;
+    expect(managedDup.enabled).toBe(false);
+    expect(agentsDup.enabled).toBe(false);
+
+    // 启用 managedDup（+ 覆写 !*），preserveDisabledPeers 仍保持 agentsDup 为禁用
+    expect((await app.request(`/api/settings/skills/${managedDup.id}/enabled`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: true, projectId: "p1" }),
+    })).status).toBe(200);
+    const sm = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
+    const pm = new DefaultPackageManager({ cwd: projectDir, agentDir, settingsManager: sm });
+    const resolved = await pm.resolve();
+    expect(resolved.skills.find((s) => s.path.includes(join(".pi", "skills", "dup")))?.enabled).toBe(true);
+    expect(resolved.skills.find((s) => s.path.includes(join(".agents", "skills", "dup")))?.enabled).toBe(false);
+
+    // 3. package 来源不可编辑/删除/切换（在 settings.json 中注册本地 package）
+    const pkgDir = join(rootDir, "demo-pkg");
+    await mkdir(join(pkgDir, "skills", "pkg-skill"), { recursive: true });
+    await writeFile(join(pkgDir, "package.json"), JSON.stringify({ name: "demo-pkg", pi: { skills: ["./skills"] } }));
+    await writeFile(join(pkgDir, "skills", "pkg-skill", "SKILL.md"), "---\nname: pkg-skill\ndescription: Pkg skill\n---\nPkg.\n");
+    await writeFile(join(agentDir, "settings.json"), JSON.stringify({ packages: [pkgDir] }));
+    const listPkg = await (await app.request("/api/settings/skills?projectId=p1")).json() as {
+      skills: Array<{ id: string; name: string; origin: string; editable: boolean; deletable: boolean; toggleable: boolean }>;
+    };
+    const pkgSkill = listPkg.skills.find((s) => s.name === "pkg-skill")!;
+    expect(pkgSkill).toMatchObject({ origin: "package", editable: false, deletable: false, toggleable: false });
+    expect((await app.request(`/api/settings/skills/${pkgSkill.id}/enabled`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: false }),
+    })).status).toBe(400);
+    expect((await app.request(`/api/settings/skills/${pkgSkill.id}`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ description: "x", content: "y" }),
+    })).status).toBe(403);
+    expect((await app.request(`/api/settings/skills/${pkgSkill.id}`, { method: "DELETE" })).status).toBe(403);
+
+    // 4. 未信任项目隔离：不暴露项目技能且拒绝写操作
+    trusted = false;
+    const untrustedList = await (await app.request("/api/settings/skills?projectId=p1")).json() as {
+      canWriteProject: boolean; skills: Array<{ scope: string }>;
+    };
+    expect(untrustedList.canWriteProject).toBe(false);
+    expect(untrustedList.skills.every((s) => s.scope !== "project")).toBe(true);
+    expect((await app.request("/api/settings/skills", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "blocked", description: "d", content: "c", scope: "project", projectId: "p1" }),
+    })).status).toBe(403);
+    expect((await app.request(`/api/settings/skills/${managedDup.id}?projectId=p1`)).status).toBe(404);
+    expect((await app.request(`/api/settings/skills/${managedDup.id}`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ description: "d", content: "c", projectId: "p1" }),
+    })).status).toBe(404);
+    expect((await app.request(`/api/settings/skills/${managedDup.id}?projectId=p1`, { method: "DELETE" })).status).toBe(404);
+
+    // 5. 导入缺失 SKILL.md -> 400 与删除符号链接技能 -> 403
+    trusted = true;
+    const missingSkillMd = new FormData();
+    missingSkillMd.append("scope", "global");
+    missingSkillMd.append("paths", "bad-folder/readme.md");
+    missingSkillMd.append("files", new Blob(["no skill"]), "readme.md");
+    expect((await app.request("/api/settings/skills/import", { method: "POST", body: missingSkillMd })).status).toBe(400);
+
+    const extSkill = join(rootDir, "ext-skill");
+    await mkdir(extSkill, { recursive: true });
+    await writeFile(join(extSkill, "SKILL.md"), "---\nname: sym-skill\ndescription: Sym\n---\nSym.\n");
+    await symlink(extSkill, join(agentDir, "skills", "sym-skill"));
+    const symList = await (await app.request("/api/settings/skills")).json() as { skills: Array<{ id: string; name: string }> };
+    const symItem = symList.skills.find((s) => s.name === "sym-skill")!;
+    expect((await app.request(`/api/settings/skills/${symItem.id}`, { method: "DELETE" })).status).toBe(403);
+  });
 });

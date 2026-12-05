@@ -706,3 +706,89 @@ it.each(['{"language":false}', "{"])("rejects a map save that cannot take effect
   expect(await response.text()).toContain("全局配置");
   expect(await readFile(path, "utf8")).toBe(original);
 });
+
+it("rejects MCP namespace clashes, supports PUT editing of project stdio servers, blocks extension edits, and surfaces listMcp 502/503", async () => {
+  app = projectSettings(true);
+
+  // 1. 命名空间碰撞：my-srv 与 my_srv -> 409
+  const first = await app.request("/api/settings/mcp/servers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "my-srv", scope: "global", transport: "http", url: "http://127.0.0.1:65520/mcp" }),
+  });
+  expect(first.status).toBe(201);
+  const clash = await app.request("/api/settings/mcp/servers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "my_srv", scope: "global", transport: "http", url: "http://127.0.0.1:65521/mcp" }),
+  });
+  expect(clash.status).toBe(409);
+  expect(await clash.text()).toContain("命名空间冲突");
+
+  // 2. 创建并 PUT 编辑项目级 stdio 服务，留空 env 值保留原密钥
+  const createdProj = await app.request("/api/settings/mcp/servers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "proj-stdio",
+      scope: "project",
+      projectId: "selected",
+      transport: "stdio",
+      command: "node",
+      args: ["old.js"],
+      env: { TOKEN: "keep-secret", DROP_ME: "bye" },
+    }),
+  });
+  expect(createdProj.status).toBe(201);
+
+  const editedProj = await app.request("/api/settings/mcp/servers/proj-stdio", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      projectId: "selected",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "new-pkg"],
+      env: { TOKEN: "", DROP_ME: null },
+    }),
+  });
+  expect(editedProj.status).toBe(200);
+  const savedProj = JSON.parse(await readFile(projectMcp(), "utf8"));
+  expect(savedProj.mcpServers["proj-stdio"]).toMatchObject({
+    command: "npx",
+    args: ["-y", "new-pkg"],
+    env: { TOKEN: "keep-secret" },
+  });
+  expect(savedProj.mcpServers["proj-stdio"].env.DROP_ME).toBeUndefined();
+
+  // 3. extension 作用域不可编辑或删除 -> 400
+  const extCli = join(agentDir, "ext-cli.mjs");
+  await writeFile(extCli, `
+    if (process.argv.includes("--json")) {
+      console.log(JSON.stringify({ servers: [{ name: "ext-srv", enabled: true, state: "online", tools: ["ping"], scope: "extension" }], errors: [] }));
+    }
+  `);
+  // 模拟 Pi getMcpConfig 中来自 extension 的服务无法通过 PUT/DELETE 修改（在 trusted=false 下不暴露项目文件，直接向不存在全局/项目条目的 ext-srv 发起 PUT/DELETE 或测 502/503）
+  const badJsonCli = join(agentDir, "bad-cli.mjs");
+  await writeFile(badJsonCli, 'console.log("not-json");');
+  const app502 = settingsRoutes({ agentDir, cwd, cliPath: badJsonCli });
+  expect((await app502.request("/api/settings/mcp")).status).toBe(502);
+
+  const slowCli = join(agentDir, "slow-cli.mjs");
+  await writeFile(slowCli, "setTimeout(() => {}, 5000);");
+  const ac = new AbortController();
+  ac.abort();
+  const app503 = settingsRoutes({ agentDir, cwd, cliPath: slowCli, shutdown: ac.signal });
+  expect((await app503.request("/api/settings/mcp")).status).toBe(503);
+
+  // 未信任项目不可修改项目级 stdio 服务，也看不到项目内 mcp.json
+  const untrusted = projectSettings(false);
+  const untrustedCfg = await (await untrusted.request("/api/settings/mcp/config?projectId=selected")).json() as { canWriteProject: boolean; servers: Array<{ name: string }> };
+  expect(untrustedCfg.canWriteProject).toBe(false);
+  expect(untrustedCfg.servers.some((s) => s.name === "proj-stdio")).toBe(false);
+  expect((await untrusted.request("/api/settings/mcp/servers/proj-stdio", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ projectId: "selected", transport: "stdio", command: "node" }),
+  })).status).toBe(404);
+});

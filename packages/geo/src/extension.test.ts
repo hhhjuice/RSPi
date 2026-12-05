@@ -215,3 +215,130 @@ it("clips and reprojects vector overlays onto the requested raster window", asyn
   const image = PNG.sync.read(await readFile(join(cwd, (result.details as { path: string }).path)));
   expect(Array.from(image.data.subarray(4, 8))).toEqual([255, 0, 0, 255]);
 });
+
+it("filters and persists GeoJSON via geo_vector_io, clips geo_band_stats with cross-CRS AOI, and rejects geographic coordinate overflow", async () => {
+  await tif();
+
+  // 1. geo_vector_io filter + write: true
+  await writeFile(join(cwd, "parcels.geojson"), JSON.stringify({
+    type: "FeatureCollection",
+    features: [
+      { type: "Feature", properties: { kind: "water", name: "lake" }, geometry: { type: "Polygon", coordinates: [[[500000, 99980], [500020, 99980], [500020, 100000], [500000, 100000], [500000, 99980]]] } },
+      { type: "Feature", properties: { kind: "urban", name: "road" }, geometry: { type: "Point", coordinates: [500030, 99990] } },
+    ],
+  }));
+  const readOnlyIo = await call("geo_vector_io", { asset: "parcels.geojson", filter: { field: "kind", equals: "water" } });
+  expect(readOnlyIo.details).toMatchObject({ count: 1, fields: ["kind", "name"], sample: [{ kind: "water", name: "lake" }] });
+
+  const writtenIo = await call("geo_vector_io", {
+    asset: "parcels.geojson",
+    filter: { field: "kind", equals: "water" },
+    write: true,
+    frame: "projected",
+    crs: "EPSG:32632",
+  });
+  expect(writtenIo.details).toMatchObject({ count: 1, asset: { kind: "vector", spatial: { frame: "projected", crs: "EPSG:32632" } } });
+
+  // 2. geo_band_stats 合法多边形 AOI（同 CRS 与跨 CRS EPSG:4326）裁剪统计，以及非多边形/不兼容 CRS 拒绝
+  const statsSame = await call("geo_band_stats", {
+    asset: "scene.tif",
+    bands: [1],
+    aoi: (writtenIo.details as { asset: { assetId: string } }).asset.assetId,
+  });
+  expect(statsSame.details).toMatchObject({ bands: [{ band: 1, count: 3 }] });
+
+  // 跨 CRS WGS84 AOI 覆盖 scene.tif 左半区域
+  await writeFile(join(cwd, "wgs84-aoi.geojson"), JSON.stringify({
+    type: "Polygon",
+    coordinates: [[[8.9999, 0.9044], [9.0002, 0.9044], [9.0002, 0.9047], [8.9999, 0.9047], [8.9999, 0.9044]]],
+  }));
+  const wgsAoi = upsertAsset(cwd, {
+    kind: "vector", localPath: "wgs84-aoi.geojson", spatial: { frame: "geographic", crs: "EPSG:4326" },
+  });
+  const statsCross = await call("geo_band_stats", { asset: "scene.tif", bands: [1], aoi: wgsAoi.assetId });
+  expect((statsCross.details as { bands: Array<{ count: number }> }).bands[0].count).toBeGreaterThan(0);
+
+  // 非多边形 Point AOI 报错与像素/地理不兼容报错
+  await writeFile(join(cwd, "pt.geojson"), JSON.stringify({ type: "Point", coordinates: [500010, 99990] }));
+  const ptAsset = upsertAsset(cwd, { kind: "vector", localPath: "pt.geojson", spatial: { frame: "projected", crs: "EPSG:32632" } });
+  await expect(call("geo_band_stats", { asset: "scene.tif", aoi: ptAsset.assetId })).rejects.toThrow("AOI 需要多边形");
+  const pxAoi = upsertAsset(cwd, { kind: "vector", localPath: "pt.geojson", spatial: { frame: "pixel", crs: null } });
+  await writeFile(join(cwd, "px.tif"), new Uint8Array(writeArrayBuffer(new Uint8Array([1, 2, 3, 4]), {
+    width: 2, height: 2, ProjectedCSTypeGeoKey: 32767,
+  })));
+  await expect(call("geo_band_stats", { asset: "px.tif", aoi: wgsAoi.assetId })).rejects.toThrow("AOI 坐标框架与栅格不兼容");
+  expect(pxAoi.assetId).toBeTruthy();
+
+  // 3. vector.ts geographic 经纬度越界 (|x|>180 || |y|>90) 拒绝
+  await writeFile(join(cwd, "bad-geo.geojson"), JSON.stringify({
+    type: "Polygon",
+    coordinates: [[[500000, 0], [500010, 0], [500010, 10], [500000, 10], [500000, 0]]],
+  }));
+  await expect(
+    call("geo_vector_measure", { asset: "bad-geo.geojson", frame: "geographic", crs: "EPSG:4326" }),
+  ).rejects.toThrow("坐标超出经纬度范围");
+});
+
+it("covers geo_vector_measure pixelSize/geodesic, geo_vector_relate ops, geo_coords auto-inspect/singular, and additional spectral indices", async () => {
+  await tif();
+  await writeFile(join(cwd, "box.geojson"), JSON.stringify({
+    type: "Polygon",
+    coordinates: [[[500000, 99980], [500020, 99980], [500020, 100000], [500000, 100000], [500000, 99980]]],
+  }));
+  await writeFile(join(cwd, "inner.geojson"), JSON.stringify({
+    type: "Point",
+    coordinates: [500010, 99990],
+  }));
+
+  // pixelSize 换算与 projected geodesic 大地量测
+  const pxMeasured = await call("geo_vector_measure", { asset: "box.geojson", frame: "pixel", pixelSize: [2, 3] });
+  expect(pxMeasured.details).toMatchObject({ areaM2: 2400 });
+  const geoMeasured = await call("geo_vector_measure", { asset: "box.geojson", frame: "projected", crs: "EPSG:32632", geodesic: true });
+  expect(geoMeasured.details).toMatchObject({ areaM2: expect.any(Number), lengthM: expect.any(Number) });
+
+  // contains / within / buffer
+  expect((await call("geo_vector_relate", {
+    asset: "box.geojson", other: "inner.geojson", op: "contains", frame: "projected", crs: "EPSG:32632", otherFrame: "projected", otherCrs: "EPSG:32632",
+  })).details).toMatchObject({ value: true });
+  expect((await call("geo_vector_relate", {
+    asset: "inner.geojson", other: "box.geojson", op: "within", frame: "projected", crs: "EPSG:32632", otherFrame: "projected", otherCrs: "EPSG:32632",
+  })).details).toMatchObject({ value: true });
+  expect((await call("geo_vector_relate", {
+    asset: "inner.geojson", op: "buffer", radius: 10, frame: "projected", crs: "EPSG:32632",
+  })).details).toMatchObject({ geometry: { type: "Polygon" }, unit: "m" });
+
+  // geo_coords 仅传未勘查 asset 自动 inspect 转换 & 奇异矩阵拒绝
+  const coordsAuto = await call("geo_coords", { asset: "scene.tif", point: [1, 1], from: "pixel", to: "EPSG:32632" });
+  expect(coordsAuto.details).toMatchObject({ point: [500010, 99990] });
+  const parentRaster = upsertAsset(cwd, {
+    kind: "raster",
+    localPath: "scene.tif",
+    spatial: { frame: "projected", crs: "EPSG:32632" },
+  });
+  const singularView = upsertAsset(cwd, {
+    kind: "image",
+    localPath: "scene.tif",
+    dataRole: "display_only",
+    spatial: { frame: "projected", crs: "EPSG:32632", parentTransform: { parentId: parentRaster.assetId, affine: [0, 0, 0, 0, 0, 0] } },
+  });
+  await expect(call("geo_coords", { viewId: singularView.assetId, point: [0, 0], from: "view", to: "EPSG:32632" })).rejects.toThrow("不可逆");
+
+  // 3 波段影像测试 NDWI / MNDWI / NDBI / SAVI / EVI
+  const b3 = new Uint16Array([
+    100, 50, 20,   200, 100, 40,
+    300, 150, 60,  400, 200, 80,
+  ]);
+  await writeFile(join(cwd, "tri.tif"), new Uint8Array(writeArrayBuffer(b3, {
+    width: 2, height: 2, ModelPixelScale: [10, 10, 0], ModelTiepoint: [0, 0, 0, 500000, 100000, 0], ProjectedCSTypeGeoKey: 32632, GTModelTypeGeoKey: 1,
+  })));
+  for (const [index, bands] of [
+    ["NDWI", [2, 1]],
+    ["MNDWI", [2, 3]],
+    ["NDBI", [3, 1]],
+    ["SAVI", [1, 2]],
+    ["EVI", [1, 2, 3]],
+  ] as const) {
+    const res = await call("geo_index", { asset: "tri.tif", index, bands: [...bands], scale: 1000 });
+    expect((res.details as { statistics: { count: number } }).statistics.count).toBe(4);
+  }
+});

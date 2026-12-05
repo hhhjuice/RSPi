@@ -8,6 +8,7 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": resolve(rootDir, "src"),
+      "@rspi/protocol": resolve(rootDir, "../protocol/src/index.ts"),
     },
   },
   test: {

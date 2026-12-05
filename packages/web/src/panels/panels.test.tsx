@@ -1123,3 +1123,123 @@ test("设置面板各分页标题栏与面板共享透明底色，且独立于�
     expect(headerBar.nextElementSibling).toHaveClass("overflow-y-auto");
   }
 });
+
+test("审批规则删除首行或中间行时保持剩余行稳定 key、输入值及焦点，且保存载荷无多余字段", async () => {
+  const user = userEvent.setup();
+  mockAgentAndSkillDefaults();
+  vi.spyOn(restApi, "getMcpSettings").mockResolvedValue({ errorCount: 0, servers: [] });
+  vi.spyOn(restApi, "getPermissions").mockResolvedValue({
+    rules: [
+      { tool: "read", action: "allow", paths: ["inputs/**"] },
+      { tool: "write", action: "ask", paths: ["outputs/**"] },
+      { tool: "bash", action: "deny", paths: ["tmp/**"] },
+    ],
+    bashAllowlist: [],
+    uploadConfirmBytes: 524288000,
+  });
+  const save = vi.spyOn(restApi, "setPermissions").mockResolvedValue({
+    rules: [
+      { tool: "write", action: "ask", paths: ["outputs/**"] },
+      { tool: "bash", action: "deny", paths: ["tmp/**"] },
+    ],
+    bashAllowlist: [],
+    uploadConfirmBytes: 524288000,
+  });
+
+  render(<SettingsPanel projectId="p1" section="permissions" />);
+  const row3Tool = await screen.findByRole("textbox", { name: "规则工具 3" });
+  expect(screen.getByRole("textbox", { name: "规则工具 2" })).toHaveValue("write");
+  expect(row3Tool).toHaveValue("bash");
+
+  act(() => row3Tool.focus());
+  // 直接点击第一行删除按钮，避免移走 DOM 输入焦点后再断言行节点未重建
+  fireEvent.click(screen.getByRole("button", { name: "删除规则 1" }));
+
+  const shiftedRow1 = screen.getByRole("textbox", { name: "规则工具 1" });
+  const shiftedRow2 = screen.getByRole("textbox", { name: "规则工具 2" });
+  expect(shiftedRow1).toHaveValue("write");
+  expect(shiftedRow2).toBe(row3Tool);
+  expect(shiftedRow2).toHaveValue("bash");
+
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  expect(save).toHaveBeenCalledWith({
+    rules: [
+      { tool: "write", action: "ask", paths: ["outputs/**"] },
+      { tool: "bash", action: "deny", paths: ["tmp/**"] },
+    ],
+    bashAllowlist: [],
+    uploadConfirmBytes: 524288000,
+  });
+});
+
+test("模型与请求头列表删除首行或中间行时保留其余输入节点与值，提交载荷整洁", async () => {
+  const user = userEvent.setup();
+  mockAgentAndSkillDefaults();
+  vi.spyOn(restApi, "getMcpConfig").mockResolvedValue({ canWriteProject: true, servers: [] });
+  vi.spyOn(restApi, "getMcpSettings").mockResolvedValue({ errorCount: 0, servers: [] });
+  vi.spyOn(restApi, "getModelSettings").mockResolvedValue({
+    models: [],
+    providers: [],
+    presets: [],
+    defaultModel: null,
+  });
+  const createProvider = vi.spyOn(restApi, "createModelProvider").mockResolvedValue({
+    models: [],
+    providers: [],
+    presets: [],
+    defaultModel: null,
+  });
+
+  render(<SettingsPanel projectId="p1" />);
+  await user.click(await screen.findByRole("button", { name: "添加提供商" }));
+  const dialog = screen.getByRole("dialog");
+
+  await user.type(within(dialog).getByLabelText("提供商标识"), "stable-p");
+  await user.type(within(dialog).getByLabelText("接口地址"), "http://127.0.0.1:8000/v1");
+
+  const addButtons = within(dialog).getAllByRole("button", { name: "添加" });
+  const addModelBtn = addButtons[0];
+  const addHeaderBtn = addButtons[1];
+  await user.click(addModelBtn);
+  await user.click(addModelBtn);
+  await user.click(addModelBtn);
+  await user.type(within(dialog).getByLabelText("模型 ID 1"), "m1");
+  await user.type(within(dialog).getByLabelText("模型 ID 2"), "m2");
+  const model3Input = within(dialog).getByLabelText("模型 ID 3");
+  await user.type(model3Input, "m3");
+
+  await user.click(addHeaderBtn);
+  await user.click(addHeaderBtn);
+  await user.click(addHeaderBtn);
+  await user.type(within(dialog).getByLabelText("请求头名称 1"), "X-One");
+  await user.type(within(dialog).getByLabelText("请求头值 1"), "v1");
+  await user.type(within(dialog).getByLabelText("请求头名称 2"), "X-Two");
+  await user.type(within(dialog).getByLabelText("请求头值 2"), "v2");
+  const header3KeyInput = within(dialog).getByLabelText("请求头名称 3");
+  await user.type(header3KeyInput, "X-Three");
+  await user.type(within(dialog).getByLabelText("请求头值 3"), "v3");
+
+  // 删除模型首行与请求头中间行，验证复用 DOM 节点与剩余输入值不偏移
+  fireEvent.click(within(dialog).getByRole("button", { name: "移除模型 1" }));
+  expect(within(dialog).getByLabelText("模型 ID 1")).toHaveValue("m2");
+  expect(within(dialog).getByLabelText("模型 ID 2")).toBe(model3Input);
+  expect(within(dialog).getByLabelText("模型 ID 2")).toHaveValue("m3");
+
+  fireEvent.click(within(dialog).getByRole("button", { name: "删除请求头 2" }));
+  expect(within(dialog).getByLabelText("请求头名称 1")).toHaveValue("X-One");
+  expect(within(dialog).getByLabelText("请求头名称 2")).toBe(header3KeyInput);
+  expect(within(dialog).getByLabelText("请求头名称 2")).toHaveValue("X-Three");
+  expect(within(dialog).getByLabelText("请求头值 2")).toHaveValue("v3");
+
+  await user.click(within(dialog).getByRole("button", { name: "确认添加" }));
+  expect(createProvider).toHaveBeenCalledWith(
+    expect.objectContaining({
+      id: "stable-p",
+      models: [
+        { id: "m2", reasoning: false, input: ["text"] },
+        { id: "m3", reasoning: false, input: ["text"] },
+      ],
+      headers: { "X-One": "v1", "X-Three": "v3" },
+    }),
+  );
+});

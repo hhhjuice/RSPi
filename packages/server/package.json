@@ -12,7 +12,7 @@
   "scripts": {
     "dev": "tsup src/app.ts src/views/worker.ts src/sessions/dialog-lifecycle.ts --format esm --target node24 --watch src --onSuccess \"node ../cli/dist/bin.js web --no-open\"",
     "build": "tsup src/app.ts src/views/worker.ts src/sessions/dialog-lifecycle.ts --format esm --target node24 --clean",
-    "test": "pnpm --filter @rspi/server... run build && vitest run --passWithNoTests"
+    "test": "pnpm --filter @rspi/server... run build && vitest run --passWithNoTests --root ../.. packages/server/src"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.6.1",

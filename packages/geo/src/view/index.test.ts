@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { writeArrayBuffer, type GeotiffWriterMetadata } from "geotiff";
 import { PNG } from "pngjs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { renderRasterView } from "./index.js";
+import { renderRasterView, type ViewMetadata } from "./index.js";
+import { drawGrid, drawMask, drawVector } from "./overlay.js";
 import { inspectRaster } from "../raster.js";
 
 let dir: string;
@@ -280,4 +281,138 @@ it.each([
     await handle.write(truncated, 0, 4, planes === 1 ? 10 + 8 * 12 + 8 : 224);
     await expect(renderRasterView(handle, { mode: "window", bbox: [111, 1999, 114, 2000] })).rejects.toThrow(/条带读取越界/);
   } finally { await handle.close(); }
+});
+
+it("draws clipped lines, filled polygons, geometry collections, raster masks, and grid lines safely", () => {
+  const meta: ViewMetadata = { width: 10, height: 10, pixelWindow: [0, 0, 10, 10], bbox: [0, 0, 10, 10], crs: "EPSG:3857", frame: "projected" };
+  const pixelMeta: ViewMetadata = { width: 10, height: 10, pixelWindow: [0, 0, 10, 10], bbox: [0, 0, 10, 10], crs: null, frame: "pixel" };
+  const png = new PNG({ width: 10, height: 10, fill: true });
+  png.data.fill(0);
+
+  // 无 CRS 影像禁止叠加地理矢量
+  expect(() =>
+    drawVector(png, { type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [1, 1] } }] }, pixelMeta, "EPSG:4326", {}),
+  ).toThrow("地理矢量无法叠加到无 CRS 的影像");
+
+  // Polygon scanline fill + MultiPolygon + LineString out-of-bounds clip + GeometryCollection
+  drawVector(
+    png,
+    {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: {},
+          geometry: {
+            type: "Polygon",
+            coordinates: [[[2, 2], [7, 2], [7, 7], [2, 7], [2, 2]]],
+          },
+        },
+        {
+          type: "Feature",
+          properties: {},
+          geometry: {
+            type: "MultiPolygon",
+            coordinates: [[[[8, 8], [9, 8], [9, 9], [8, 9], [8, 8]]]],
+          },
+        },
+        {
+          type: "Feature",
+          properties: {},
+          geometry: {
+            type: "GeometryCollection",
+            geometries: [
+              { type: "LineString", coordinates: [[-5, 5], [15, 5]] },
+              { type: "MultiLineString", coordinates: [[[0, 0], [9, 9]]] },
+            ],
+          },
+        },
+      ],
+    },
+    meta,
+    "EPSG:3857",
+    { color: "#ff0000", opacity: 1, fill: true },
+  );
+  // 填充区中心像素 (4,4) 已被着红色
+  const centerIdx = (4 * 10 + 4) * 4;
+  expect(png.data[centerIdx]).toBe(255);
+  expect(png.data[centerIdx + 3]).toBeGreaterThan(0);
+
+  // drawMask 同 CRS 与跨 CRS 叠加及框架不兼容拒绝
+  const basePng = new PNG({ width: 4, height: 4, fill: true });
+  basePng.data.fill(0);
+  const maskPng = new PNG({ width: 2, height: 2, fill: true });
+  maskPng.data.fill(255);
+  const geoBase: ViewMetadata = { width: 4, height: 4, pixelWindow: [0, 0, 4, 4], bbox: [0, 0, 4, 4], crs: "EPSG:4326", frame: "geographic" };
+  const projMask: ViewMetadata = { width: 2, height: 2, pixelWindow: [0, 0, 2, 2], bbox: [0, 0, 445278, 445640], crs: "EPSG:3857", frame: "projected" };
+  drawMask(basePng, maskPng, geoBase, projMask, { color: "#00ff00", opacity: 1 });
+  expect(Array.from(basePng.data.subarray(12 * 4 + 4, 12 * 4 + 8))).toEqual([0, 255, 0, 255]);
+  expect(() => drawMask(basePng, maskPng, geoBase, pixelMeta, {})).toThrow("掩膜与原图坐标框架不兼容");
+
+  // drawGrid 在 < 96x64 尺寸下绘虚线但不绘标签越界
+  const gridPng = new PNG({ width: 20, height: 20, fill: true });
+  gridPng.data.fill(0);
+  drawGrid(gridPng, pixelMeta);
+  expect(gridPng.data[(0 * 20 + 5) * 4 + 3]).toBeGreaterThan(0);
+});
+
+it("supports sar_db stretch, mask mode, sparse zero-offset strips, and rejects rotated transforms or unsupported predictors", async () => {
+  // sar_db + mask mode
+  const sarPath = join(dir, "sar.tif");
+  await writeFile(sarPath, new Uint8Array(writeArrayBuffer(new Float32Array([1, 10, 100, 1000]), {
+    width: 2, height: 2, GDAL_NODATA: "0",
+  })));
+  const sar = await renderRasterView(sarPath, { mode: "overview", stretch: "sar_db" });
+  expect(sar.metadata).toMatchObject({ width: 2, height: 2 });
+  const masked = await renderRasterView(sarPath, { mode: "overview", mask: true });
+  expect(Array.from(PNG.sync.read(masked.png).data.subarray(0, 4))).toEqual([255, 255, 255, 255]);
+
+  // 旋转 ModelTransformation 拒绝
+  const rotPath = join(dir, "rot.tif");
+  await writeFile(rotPath, new Uint8Array(writeArrayBuffer(new Uint8Array([1, 2, 3, 4]), {
+    width: 2, height: 2, ModelTransformation: [1, 0.5, 0, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+  })));
+  await expect(renderRasterView(rotPath, { mode: "overview" })).rejects.toThrow("旋转或倾斜影像需要先校正为北向上栅格");
+
+  // 稀疏零偏移条带 (start=0, length=0) 读取为 nodata / 0（构造 1x2 分 2 条带、大尺寸绕过小图全读分支）
+  const sparsePath = join(dir, "sparse.tif");
+  const w = 4096, h = 4200, pxOffset = 256;
+  const hdr = new Uint8Array(pxOffset);
+  const dv = new DataView(hdr.buffer);
+  const tags = [
+    [256, 4, 1, w], [257, 4, 1, h], [258, 3, 1, 8], [259, 3, 1, 1], [262, 3, 1, 1],
+    [273, 4, 2, 200], [277, 3, 1, 1], [278, 4, 1, h / 2], [279, 4, 2, 208],
+  ];
+  dv.setUint16(0, 0x4949, true); dv.setUint16(2, 42, true); dv.setUint32(4, 8, true); dv.setUint16(8, tags.length, true);
+  tags.forEach(([tag, type, count, value], i) => {
+    const p = 10 + i * 12;
+    dv.setUint16(p, tag, true); dv.setUint16(p + 2, type, true); dv.setUint32(p + 4, count, true);
+    if (type === 3 && count === 1) dv.setUint16(p + 8, value, true); else dv.setUint32(p + 8, value, true);
+  });
+  // strip 0: offset=0, length=0 (sparse); strip 1: offset=pxOffset, length=w*(h/2)
+  dv.setUint32(200, 0, true); dv.setUint32(204, pxOffset, true);
+  dv.setUint32(208, 0, true); dv.setUint32(212, w * (h / 2), true);
+  await writeFile(sparsePath, hdr);
+  await truncate(sparsePath, pxOffset + w * (h / 2));
+  const sparseView = await renderRasterView(sparsePath, { mode: "window", bbox: [0, 0, 2, 1] });
+  // 无 GDAL_NODATA 时稀疏零偏移条带读取为 0，经拉伸后输出不透明灰度 (128,128,128,255)
+  expect(Array.from(PNG.sync.read(sparseView.png).data)).toEqual([128, 128, 128, 255, 128, 128, 128, 255]);
+
+  // Predictor != 1 且超过单块阈值拒绝（修改标签 317 Predictor=2）
+  const predPath = join(dir, "pred.tif");
+  const predHdr = new Uint8Array(256);
+  const pdv = new DataView(predHdr.buffer);
+  const pTags = [
+    [256, 4, 1, w], [257, 4, 1, h], [258, 3, 1, 8], [259, 3, 1, 1], [262, 3, 1, 1],
+    [273, 4, 1, 256], [277, 3, 1, 1], [278, 4, 1, h], [279, 4, 1, w * h], [317, 3, 1, 2],
+  ];
+  pdv.setUint16(0, 0x4949, true); pdv.setUint16(2, 42, true); pdv.setUint32(4, 8, true); pdv.setUint16(8, pTags.length, true);
+  pTags.forEach(([tag, type, count, value], i) => {
+    const p = 10 + i * 12;
+    pdv.setUint16(p, tag, true); pdv.setUint16(p + 2, type, true); pdv.setUint32(p + 4, count, true);
+    if (type === 3 && count === 1) pdv.setUint16(p + 8, value, true); else pdv.setUint32(p + 8, value, true);
+  });
+  await writeFile(predPath, predHdr);
+  await truncate(predPath, 256 + w * h);
+  await expect(renderRasterView(predPath, { mode: "overview", maxSize: 4 })).rejects.toThrow(/条带过大/);
 });

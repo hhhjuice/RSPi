@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { basename, join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { defaultConfig } from "../config.js";
 import { openDatabase } from "../db/index.js";
 import { getProjectPaths } from "../paths.js";
@@ -17,6 +18,7 @@ import {
 } from "../registry/index.js";
 import { stageAssets } from "./stage.js";
 import { downloadArtifact } from "./artifacts.js";
+import { describeFiles } from "./files.js";
 import { HttpTransferAdapter } from "./http.js";
 
 let cwd: string;
@@ -214,4 +216,103 @@ it("重新暂存旧 ENVI 资产时更新分类并保留同一资产和远程句�
   expect(getAsset(cwd, prior.assetId)?.compositeHash).not.toBe(prior.compositeHash);
   expect(await stageAssets(cwd, [prior.assetId], "test", { config: cfg })).toEqual(staged);
   expect(requests.map((request) => request.url)).toEqual(["/main/002", "/side/002.HDR"]);
+});
+
+it("disambiguates same-name artifacts with different hashes, enforces subagent step outputs, detects fencing loss, and discovers .shp companions", async () => {
+  vi.unstubAllEnvs();
+  const cfg = config();
+  const adapter = new HttpTransferAdapter(cfg.transfer.servers.test);
+  const ctx = { signal: new AbortController().signal, onProgress() {} };
+  const origin = { tool: "mcp__test__compute", toolCallId: "c2" };
+
+  let downloadBody = "artifact-payload-A";
+  const dynamicServer = createServer((_req, res) => {
+    res.end(downloadBody);
+  });
+  dynamicServer.listen(0, "127.0.0.1");
+  await once(dynamicServer, "listening");
+  const dynAddr = dynamicServer.address();
+  if (!dynAddr || typeof dynAddr === "string") throw new Error("port");
+  const dynBase = `http://127.0.0.1:${dynAddr.port}`;
+
+  try {
+    const db = openDatabase(getProjectPaths(cwd).dbPath);
+    db.exec("INSERT INTO tasks(task_id,goal,status) VALUES('t2','artifact test','running')");
+    db.close();
+
+    const a1 = await downloadArtifact(
+      cwd, "t2", "t2", "test", adapter,
+      { url: dynBase + "/1", name: "out.tif", handle: "h1" },
+      ctx, origin,
+    );
+    expect(a1.localPath).toBe("outputs/t2/artifacts/out.tif");
+
+    downloadBody = "artifact-payload-B-different";
+    const hashB = createHash("sha256").update(downloadBody).digest("hex");
+    const a2 = await downloadArtifact(
+      cwd, "t2", "t2", "test", adapter,
+      { url: dynBase + "/2", name: "out.tif", handle: "h2" },
+      ctx, origin,
+    );
+    expect(a2.localPath).toBe(`outputs/t2/artifacts/${hashB}-out.tif`);
+    expect(await readFile(join(cwd, "outputs/t2/artifacts/out.tif"), "utf8")).toBe("artifact-payload-A");
+    expect(await readFile(join(cwd, a2.localPath!), "utf8")).toBe("artifact-payload-B-different");
+
+    await writeFile(join(cwd, `outputs/t2/artifacts/${hashB}-out.tif`), "tampered");
+    await expect(
+      downloadArtifact(cwd, "t2", "t2", "test", adapter, { url: dynBase + "/3", name: "out.tif", handle: "h3" }, ctx, origin),
+    ).rejects.toThrow("现有产物内容与哈希不符");
+
+    vi.stubEnv("RSPI_SUBAGENT", "1");
+    vi.stubEnv("RSPI_STEP_DIR", "outputs/t2/steps/s1");
+    const subArt = await downloadArtifact(
+      cwd, "t2", "t2", "test", adapter,
+      { url: dynBase + "/4", name: "sub.tif", handle: "h4" },
+      ctx, { ...origin, stepId: "s1" },
+    );
+    expect(subArt.localPath).toBe("outputs/t2/steps/s1/artifacts/sub.tif");
+    vi.unstubAllEnvs();
+
+    for (const ext of [".shp", ".shx", ".dbf", ".prj", ".cpg", ".qix"]) {
+      await writeFile(join(cwd, "parcel" + ext), ext);
+    }
+    const shpDb = openDatabase(getProjectPaths(cwd).dbPath);
+    try {
+      const { set } = describeFiles(shpDb, cwd, "parcel.shp", []);
+      expect(set.companions.map((p) => basename(p))).toEqual([
+        "parcel.cpg", "parcel.dbf", "parcel.prj", "parcel.qix", "parcel.shx",
+      ]);
+    } finally {
+      shpDb.close();
+    }
+
+    await writeFile(join(cwd, "fenced.tif"), "data");
+    const fencedServer = createServer(async (req, res) => {
+      if (req.url?.startsWith("/main/")) {
+        const ldb = openDatabase(getProjectPaths(cwd).dbPath);
+        ldb.exec("UPDATE remote_refs SET owner_pid=999999 WHERE server='test'");
+        ldb.close();
+      }
+      res.end(JSON.stringify({ result: { handle: "remote/fenced" } }));
+    });
+    fencedServer.listen(0, "127.0.0.1");
+    await once(fencedServer, "listening");
+    const fAddr = fencedServer.address();
+    if (!fAddr || typeof fAddr === "string") throw new Error("port");
+    try {
+      const fCfg = defaultConfig();
+      fCfg.transfer.servers.test = {
+        adapter: "http",
+        upload: { url: `http://127.0.0.1:${fAddr.port}/main/{filename}`, receipt: { handle: "$.result.handle" } },
+      };
+      await expect(stageAssets(cwd, ["fenced.tif"], "test", { config: fCfg })).rejects.toThrow();
+    } finally {
+      fencedServer.closeAllConnections();
+      await new Promise<void>((ok) => fencedServer.close(() => ok()));
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    dynamicServer.closeAllConnections();
+    await new Promise<void>((ok) => dynamicServer.close(() => ok()));
+  }
 });
