@@ -102,7 +102,7 @@ export class LiveSession {
   private readonly listeners = new Set<Send>();
   private readonly pending = new Map<string, Dialog>();
   private readonly dialogIds = new Map<string, string>();
-  private openingDialog?: string;
+  private readonly openingDialogs = new Set<string>();
   private readonly deadlines = new Map<string, NodeJS.Timeout>();
   private readonly handshake = new AbortController();
   private readonly answering = new Set<string>();
@@ -233,7 +233,7 @@ export class LiveSession {
 
   private canReclaim() {
     return this.ready && this.handshake.signal.aborted && this.current.status === "idle" &&
-      !this.openingDialog && !this.pending.size && !this.commands;
+      !this.openingDialogs.size && !this.pending.size && !this.commands;
   }
 
   reclaimWhenIdle(enabled: boolean) {
@@ -294,9 +294,10 @@ export class LiveSession {
         return;
       }
       if (isDialog(event)) {
-        if (this.openingDialog) {
-          this.dialogIds.set(this.openingDialog, event.id);
-          this.openingDialog = undefined;
+        const openingKey = this.openingDialogs.values().next().value;
+        if (openingKey !== undefined) {
+          this.openingDialogs.delete(openingKey);
+          this.dialogIds.set(openingKey, event.id);
         }
         this.pending.set(event.id, event);
         if ("timeout" in event && event.timeout) {
@@ -333,12 +334,12 @@ export class LiveSession {
 
   private trackDialogStatus(key: string, value: string | undefined): boolean {
     if (key === dialogOpening) {
-      this.openingDialog = value;
+      if (value) this.openingDialogs.add(value);
       return true;
     }
     if (key !== dialogFinished) return false;
     if (value) {
-      if (value === this.openingDialog) this.openingDialog = undefined;
+      this.openingDialogs.delete(value);
       const id = this.dialogIds.get(value);
       this.dialogIds.delete(value);
       if (id) this.resolveDialog(id);
@@ -349,6 +350,9 @@ export class LiveSession {
   private resolveDialog(id: string) {
     clearTimeout(this.deadlines.get(id));
     this.deadlines.delete(id);
+    for (const [key, dialogId] of this.dialogIds) {
+      if (dialogId === id) this.dialogIds.delete(key);
+    }
     if (!this.pending.delete(id)) return;
     this.publish({ type: "ui_resolved", id });
     this.syncPendingCount();
@@ -662,7 +666,7 @@ export class LiveSession {
     this.publish({ type: "session_state", state: this.current });
     this.pending.clear();
     this.dialogIds.clear();
-    this.openingDialog = undefined;
+    this.openingDialogs.clear();
     this.listeners.clear();
   }
 

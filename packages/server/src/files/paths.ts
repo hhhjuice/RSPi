@@ -25,6 +25,8 @@ export function fileError(error: unknown): never {
     case "EPERM":
     case "EACCES":
       throw new HTTPException(403, { message: "File access denied" });
+    case "ENAMETOOLONG":
+      throw new HTTPException(400, { message: "File path too long" });
     default:
       throw error;
   }

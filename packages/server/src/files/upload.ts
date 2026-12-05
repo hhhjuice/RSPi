@@ -7,11 +7,33 @@ import busboy from "busboy";
 import { HTTPException } from "hono/http-exception";
 import { ensureProjectDirectory, fileError, resolveAllowedFile } from "./paths.js";
 
+const MAX_FILENAME_BYTES = 255;
+
+function truncateUtf8(value: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  let out = "";
+  let bytes = 0;
+  for (const ch of value) {
+    const chBytes = Buffer.byteLength(ch);
+    if (bytes + chBytes > maxBytes) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out;
+}
+
 function numberedFilename(filename: string, index: number): string {
   const ext = extname(filename);
   const stem = ext && ext.length < filename.length ? filename.slice(0, -ext.length) : filename;
-  const candidate = `${stem}-${index}${ext}`;
-  return Buffer.byteLength(candidate) <= 255 ? candidate : `${stem.slice(0, Math.max(1, 200 - ext.length))}-${index}${ext}`;
+  const suffix = `-${index}${ext}`;
+  const candidate = `${stem}${suffix}`;
+  if (Buffer.byteLength(candidate) <= MAX_FILENAME_BYTES) return candidate;
+  const suffixBytes = Buffer.byteLength(suffix);
+  if (suffixBytes >= MAX_FILENAME_BYTES) {
+    const prefix = `-${index}`;
+    return `${prefix}${truncateUtf8(ext, MAX_FILENAME_BYTES - Buffer.byteLength(prefix))}`;
+  }
+  return `${truncateUtf8(stem, MAX_FILENAME_BYTES - suffixBytes)}${suffix}`;
 }
 
 function badMultipart(message: string) {
@@ -41,7 +63,7 @@ async function receiveFile(request: Request, stage: FileHandle): Promise<string>
   parser.on("filesLimit", () => { failure = badMultipart("Expected one file"); });
   parser.on("file", (field, part, info) => {
     if (field !== "file" || !info.filename || info.filename === "." || info.filename === ".." ||
-        /[/\\\x00-\x1f\x7f]/.test(info.filename) || Buffer.byteLength(info.filename) > 255) {
+        /[/\\\x00-\x1f\x7f]/.test(info.filename) || Buffer.byteLength(info.filename) > MAX_FILENAME_BYTES) {
       failure = badMultipart("Invalid upload filename or field");
       part.on("error", () => {});
       part.resume();

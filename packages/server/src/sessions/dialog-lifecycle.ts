@@ -13,9 +13,10 @@ export default function dialogLifecycle(pi: ExtensionAPI) {
     wrapped.add(ui);
 
     // Pi 1.6.1 emits the native request synchronously, then silently resolves it
-    // when its signal is aborted. Pair it with transient status frames on either side.
+    // when its signal is aborted (except editor, which ignores options). Pair every
+    // dialog call with transient status frames and race editor options locally.
     async function track<T>(options: ExtensionUIDialogOptions | undefined, dialog: () => Promise<T>): Promise<T> {
-      if (!options?.signal || options.signal.aborted) return dialog();
+      if (options?.signal?.aborted) return dialog();
       const key = randomUUID();
       ui.setStatus(dialogOpening, key);
       try {
@@ -25,9 +26,53 @@ export default function dialogLifecycle(pi: ExtensionAPI) {
       }
     }
 
-    const { select, confirm, input } = ui;
+    function raceEditorOptions(
+      raw: Promise<string | undefined>,
+      options: ExtensionUIDialogOptions | undefined,
+    ): Promise<string | undefined> {
+      const signal = options?.signal;
+      const timeout =
+        options?.timeout !== undefined && Number.isFinite(options.timeout)
+          ? Math.max(0, options.timeout)
+          : undefined;
+      if (!signal && timeout === undefined) return raw;
+      return new Promise<string | undefined>((resolve, reject) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const cleanup = () => {
+          if (timer !== undefined) clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
+        };
+        const onAbort = () => {
+          cleanup();
+          resolve(undefined);
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+        if (timeout !== undefined) {
+          timer = setTimeout(() => {
+            cleanup();
+            resolve(undefined);
+          }, timeout);
+        }
+        raw.then(
+          (value) => {
+            cleanup();
+            resolve(value);
+          },
+          (error) => {
+            cleanup();
+            reject(error);
+          },
+        );
+      });
+    }
+
+    const { select, confirm, input, editor } = ui;
     ui.select = (title, choices, options) => track(options, () => select(title, choices, options));
     ui.confirm = (title, message, options) => track(options, () => confirm(title, message, options));
     ui.input = (title, placeholder, options) => track(options, () => input(title, placeholder, options));
+    ui.editor = ((title: string, prefill?: string, options?: ExtensionUIDialogOptions) => {
+      if (options?.signal?.aborted) return Promise.resolve(undefined);
+      return track(options, () => raceEditorOptions(editor(title, prefill), options));
+    }) as ExtensionUIContext["editor"];
   });
 }

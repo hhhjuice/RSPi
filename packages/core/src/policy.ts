@@ -127,8 +127,8 @@ export function permissionFor(
     rules.find((r) => matchesGlob(tool, r.tool) && matchesPath(r.paths));
   if (matched) return matched.action;
   if (tool.startsWith("mcp__")) {
-    if (annotations?.readOnlyHint) return "allow";
     if (annotations?.destructiveHint) return "ask";
+    if (annotations?.readOnlyHint) return "allow";
   }
   if (tool === "bash")
     return typeof input.command === "string" &&

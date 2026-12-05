@@ -2,7 +2,7 @@ import { CURRENT_SESSION_VERSION } from "@earendil-works/pi-coding-agent";
 import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { SessionPool } from "../sessions/pool.js";
-import { Catalog, type StoredSession } from "./catalog.js";
+import { archivedSession, Catalog, type StoredSession } from "./catalog.js";
 import { jsonObject } from "./json-store.js";
 
 function nameFrom(value: unknown) {
@@ -76,6 +76,7 @@ export function projectRoutes(catalog: Catalog, pool: SessionPool) {
     }
     let session = await catalog.session(c.req.param("sid"));
     if (nextName) {
+      if (session.archived) throw archivedSession();
       session = await catalog.renameSession(session, nextName, pool.peek(session.id, session));
     }
     if (hasArchived) {

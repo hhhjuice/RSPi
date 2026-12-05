@@ -25,7 +25,7 @@ interface SessionMetaMap {
 }
 
 const missingProject = () => new HTTPException(404, { message: "项目不存在" });
-const archivedSession = () => new HTTPException(409, { message: "对话已归档，请先取消归档" });
+export const archivedSession = () => new HTTPException(409, { message: "对话已归档，请先取消归档" });
 
 function insideDirectory(directory: string, target: string): boolean {
   const rel = relative(directory, target);
@@ -224,6 +224,7 @@ export class Catalog {
   async renameSession(target: StoredSession, name: string, live?: LiveSession): Promise<StoredSession> {
     const trimmed = name.replace(/[\r\n]+/g, " ").trim();
     if (!trimmed) throw new HTTPException(400, { message: "名称不能为空" });
+    if (target.archived || (await this.archivedIds()).has(target.id)) throw archivedSession();
     const canonicalRoot = await realpath(target.rootPath).catch(fileError);
     if (canonicalRoot !== target.rootPath) throw new HTTPException(403, { message: "项目根目录已改变" });
     if (live) {
@@ -258,6 +259,7 @@ export class Catalog {
       if (!currentStat.isFile() || currentStat.dev !== originalStat.dev || currentStat.ino !== originalStat.ino) {
         throw new HTTPException(409, { message: "会话文件已改变" });
       }
+      if ((await this.archivedIds()).has(target.id)) throw archivedSession();
       await writer.writeFile(entryLine, "utf8");
       const updated = await writer.stat();
       return { ...target, name: trimmed, updatedAt: updated.mtime.toISOString() };
