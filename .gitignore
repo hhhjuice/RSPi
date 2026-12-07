@@ -15,3 +15,8 @@ mcp-auth.json
 /.rspi/
 /.pi/
 /outputs/
+/eval/runs/
+/eval/gabench/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
