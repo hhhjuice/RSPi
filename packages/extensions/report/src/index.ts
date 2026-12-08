@@ -228,20 +228,6 @@ export default function reportExtension(pi: ExtensionAPI) {
     },
   });
   if (child) return;
-  pi.registerCommand("export", {
-    description: "导出任务资产与用量清单",
-    handler: async (_args, ctx) => {
-      const plan = currentPlan(ctx);
-      if (plan)
-        ctx.ui.notify(
-          exportManifest(ctx.cwd, plan, summaryFromBranch(ctx, plan.taskId), ctx.sessionManager.getBranch(), {
-            preserveUsage: terminalStatus.has(plan.status) && !taskChangedInCurrentTurn(ctx, plan.taskId),
-          }),
-          "info",
-        );
-      else ctx.ui.notify("没有活动任务", "info");
-    },
-  });
   const completedThisRun = new Set<string>();
   pi.on("session_start", () => { completedThisRun.clear(); });
   pi.on("tool_result", (event, ctx) => {

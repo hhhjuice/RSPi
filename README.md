@@ -114,14 +114,13 @@ pnpm dev:web
 
 ### 斜杠命令
 
-在 Web 输入框输入 `/` 可打开向上展开的斜杠命令面板，自动合并前端预置的内置命令 `/compact`、RSPi 扩展命令与当前会话动态发现的其他扩展命令、提示词模板及 Skills（注：Pi 的 `get_commands` RPC 不返回 Pi 原生内置命令）。面板高亮选中项后，点击或按 `Enter` 会直接触发无参执行类命令（如 `/plan`、`/yolo`、`/todos`、`/export`）；按 **`Tab`** 可将命令预填至输入框以继续补充参数：
+在 Web 输入框输入 `/` 可打开向上展开的斜杠命令面板，自动合并前端预置的内置命令 `/compact`、RSPi 扩展命令与当前会话动态发现的其他扩展命令、提示词模板及 Skills（注：Pi 的 `get_commands` RPC 不返回 Pi 原生内置命令）。面板高亮选中项后，点击或按 `Enter` 会直接触发无参执行类命令（如 `/plan`、`/yolo`、`/todos`）；按 **`Tab`** 可将命令预填至输入框以继续补充参数：
 
 - `/compact [保留重点]`：提炼历史对话并释放上下文空间
 - `/plan [on|off|<任务描述>]`：切换只读规划模式；附带任务描述时自动进入只读规划并直接发起规划
 - `/todos`：查看当前计划进度
 - `/yolo [on|off|default|yolo|true|false|1|0]`：切换当前会话的免审批模式（按会话持久化）
 - `/memory [project.md|datasets.md|lessons.md]`：查看或编辑项目记忆文件（省略文件名时默认打开 `project.md`）
-- `/export`：导出当前任务的 `manifest.json` 资产与用量清单
 
 ## 仓库结构
 

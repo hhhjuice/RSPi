@@ -659,7 +659,7 @@ maxTurns: 30
 ### M13 · 交付与报告（`extensions/report`）
 
 - **任务目录管理**：提供 `getTaskDir()`。
-- **`manifest.json`**：在任务结束（或执行 `/export`）时**从账本导出**本任务的资产，包括 `crs`、`bboxWgs84`、`dataRole`、`producedBy`、`remoteRefs`、`sha256`，以及任务级指标（总耗时、模型、token、上传/下载字节数）。
+- **`manifest.json`**：在写入报告与任务结束时**从账本导出**本任务的资产，包括 `crs`、`bboxWgs84`、`dataRole`、`producedBy`、`remoteRefs`、`sha256`，以及任务级指标（总耗时、模型、token、上传/下载字节数）。
 - **`report_write`**：模型提供结构化结论（每条带证据状态和证据 assetId），工具生成 `report.md`，内容包括嵌入的视图、结论表、方法与工具链、核验情况和局限说明。新用户回合会为独立报告创建隐式任务。修订此前完成的报告时传入 `taskId`。
 - **Web**：任务完成时追加 `rspi-report` 条目（报告路径和摘要），前端报告面板渲染 `report.md`，并提供产物下载。
 

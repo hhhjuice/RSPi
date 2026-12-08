@@ -100,6 +100,7 @@ test("loads all nine extensions together without section collisions or hook conf
       expect.arrayContaining(["rspi_assets", "rspi_task", "rspi_subagents", "rspi_memory", "rspi_env"]),
     );
     expect(h.tools.size).toBe(20);
+    expect(new Set(h.commands.keys())).toEqual(new Set(["yolo", "plan", "todos", "memory"]));
   } finally {
     vi.unstubAllEnvs();
     await rm(cwd, { recursive: true, force: true });

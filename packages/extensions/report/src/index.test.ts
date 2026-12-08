@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readPlan } from "@rspi/core/tasks";
 import { expect, test } from "vitest";
 import { extensionHarness } from "../../../cli/src/__fixtures__/extension-harness.js";
 import report, { exportManifest, mainUsage } from "./index.js";
@@ -190,7 +191,13 @@ test("a cross-session report edit preserves historical usage and survives export
 
     owner.entries.push({ type: "message", message: { role: "user", content: "查看其他资料" } } as SessionEntry);
     await owner.emit("agent_settled", {});
-    await owner.command("export");
+    expect(owner.commands.has("export")).toBe(false);
+    const staleReport = owner.entries.find(
+      (entry): entry is Extract<SessionEntry, { type: "custom" }> =>
+        entry.type === "custom" && entry.customType === "rspi-report",
+    )?.data as { taskId: string; path: string; summary: string; artifacts: string[]; updatedAt?: string };
+    expect(staleReport).toMatchObject({ summary: "初始摘要" });
+    exportManifest(cwd, readPlan(cwd, first.taskId)!, staleReport, owner.entries, { preserveUsage: true });
     expect(readManifest()).toMatchObject(current);
     expect(readFileSync(join(cwd, first.path), "utf8")).toContain("新摘要");
   } finally {

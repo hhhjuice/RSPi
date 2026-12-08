@@ -41,13 +41,6 @@ const CURATED_COMMANDS: readonly ResolvedSlashCommand[] = [
     argHint: "[project.md|datasets.md|lessons.md]",
   },
   {
-    name: "export",
-    title: "导出清单",
-    description: "导出当前任务的成果与产物清单",
-    source: "extension",
-    mode: "execute",
-  },
-  {
     name: "yolo",
     title: "免审批模式",
     description: "切换自动放行工具操作",

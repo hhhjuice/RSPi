@@ -208,6 +208,7 @@ describe("Composer & Slash Command Popover", () => {
     expect(screen.getByRole("listbox", { name: "快捷命令列表" })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /\/compact/ })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /\/plan/ })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /\/export/ })).not.toBeInTheDocument();
 
     // 按 Esc 关闭面板
     await user.keyboard("{Escape}");
