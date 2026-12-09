@@ -559,7 +559,16 @@ export function settingsRoutes(options: SettingsOptions): Hono {
     }
     await updateJson<Record<string, unknown>>(join(agentDir, "rspi.json"), {}, (current) => {
       if (!object(current)) throw new HTTPException(409, { message: "全局配置必须是 JSON 对象" });
-      return { ...current, permissions };
+      const next = { ...current, permissions };
+      if (!isValidGlobalConfig(next)) {
+        throw new HTTPException(409, { message: "全局配置中存在无效设置，请修正后再保存" });
+      }
+      return next;
+    }).catch((error: unknown) => {
+      if (error instanceof SyntaxError) {
+        throw new HTTPException(409, { message: "全局配置不是有效的 JSON，请修正后再保存" });
+      }
+      throw error;
     });
     options.notify?.({customType:"rspi-settings",data:{section:"permissions"}});
     return c.json(permissions);

@@ -45,7 +45,7 @@ const FEATURED_PRESET_ORDER = [
 
 const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const PROVIDER_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
-const NO_KEY_SENTINEL = "not-needed";
+export const NO_KEY_SENTINEL = "not-needed";
 
 export interface CustomModelEntry {
   id: string;
@@ -128,7 +128,7 @@ export interface ProviderWriteInput {
   models?: CustomModelEntry[];
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
+export function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
@@ -143,7 +143,7 @@ export function validateProviderId(id: unknown): string {
   return id;
 }
 
-function validateHttpUrl(value: unknown, field = "接口地址"): string {
+export function validateHttpUrl(value: unknown, field = "接口地址"): string {
   if (typeof value !== "string" || !value.trim()) {
     throw new HTTPException(400, { message: `请提供有效的${field}` });
   }
@@ -222,7 +222,7 @@ function normalizeCustomModels(raw: unknown): CustomModelEntry[] {
   return result;
 }
 
-function mergeSecretMap(
+export function mergeSecretMap(
   existing: Record<string, string> | undefined,
   incoming: Record<string, string | null> | undefined,
 ): Record<string, string> | undefined {
@@ -244,7 +244,7 @@ function mergeSecretMap(
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
-async function readModelsFile(modelsPath: string): Promise<RawModelsFile> {
+export async function readModelsFile(modelsPath: string): Promise<RawModelsFile> {
   try {
     const raw = await readJson<unknown>(modelsPath, {});
     if (!isObject(raw)) return {};
@@ -267,7 +267,7 @@ async function loadRuntimeAndSettings(agentDir: string, cwd: string) {
   return { runtime, settings, authPath, modelsPath };
 }
 
-async function builtinProviderCatalog(agentDir: string) {
+export async function builtinProviderCatalog(agentDir: string) {
   const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
   const bare = await ModelRuntime.create({
     authPath: join(agentDir, ".__empty_auth__.json"),
@@ -306,9 +306,11 @@ export async function getModelSettingsPayload(agentDir: string, cwd: string): Pr
     const rawCred = auth.readRaw(id);
     const runtimeModels = runtime.getModels(id);
     const builtinModels = builtin?.getModels() ?? [];
+    const builtinModelIds = new Set(builtinModels.map((m) => m.id));
     const customModels: CustomModelEntry[] = Array.isArray(rawCfg?.models)
       ? rawCfg.models
           .filter((m): m is CustomModelEntry => isObject(m) && typeof m.id === "string" && m.id.length > 0)
+          .filter((m) => !builtinModelIds.has(m.id))
           .map((m) => ({
             id: m.id,
             ...(m.name ? { name: m.name } : {}),
@@ -401,6 +403,21 @@ export async function getModelSettingsPayload(agentDir: string, cwd: string): Pr
   };
 }
 
+function hasValidPresetOverlay(config: RawProviderConfig): boolean {
+  const hasModelOverrides =
+    isObject(config.modelOverrides) && Object.keys(config.modelOverrides).length > 0;
+  return Boolean(
+    (Array.isArray(config.models) && config.models.length > 0) ||
+      config.baseUrl ||
+      config.headers ||
+      config.compat ||
+      hasModelOverrides ||
+      config.apiKey ||
+      config.oauth ||
+      config.authHeader !== undefined,
+  );
+}
+
 export async function saveModelProvider(
   agentDir: string,
   cwd: string,
@@ -445,13 +462,24 @@ export async function saveModelProvider(
       throw new HTTPException(400, { message: "添加预设模型提供商需要填写 API Key" });
     }
 
+    const catalogIds = new Set(builtins.get(id)!.getModels().map((m) => m.id));
+    if (parsedModels?.some((m) => catalogIds.has(m.id))) {
+      throw new HTTPException(400, { message: "该模型的能力由提供商自动提供，无需手动配置" });
+    }
+
     const nextBaseUrl =
       input.baseUrl !== undefined
         ? input.baseUrl.trim()
           ? validateHttpUrl(input.baseUrl, "接口地址")
           : undefined
         : existingCfg?.baseUrl;
-    const nextModels = parsedModels !== undefined ? parsedModels : existingCfg?.models;
+    const rawNextModels =
+      parsedModels !== undefined
+        ? parsedModels
+        : Array.isArray(existingCfg?.models)
+          ? existingCfg.models.filter((m): m is CustomModelEntry => isObject(m) && typeof m.id === "string" && m.id.length > 0)
+          : undefined;
+    const nextModels = rawNextModels?.filter((m) => !catalogIds.has(m.id));
     const nextName = input.name !== undefined ? trimmedName : existingCfg?.name;
     const nextApi =
       input.api !== undefined
@@ -477,9 +505,7 @@ export async function saveModelProvider(
     else delete nextOverlay.models;
     if (trimmedKey) delete nextOverlay.apiKey;
 
-    const hasOverlayFields = Object.keys(nextOverlay).some(
-      (k) => k !== "name" && nextOverlay[k] !== undefined,
-    );
+    const hasOverlayFields = hasValidPresetOverlay(nextOverlay);
     const savedOverlay = hasOverlayFields ? nextOverlay : undefined;
     const shouldWriteOverlay = Boolean(savedOverlay || existingCfg);
     let previousOverlay: RawProviderConfig | undefined;
@@ -616,141 +642,9 @@ export async function deleteModelProvider(
   return getModelSettingsPayload(agentDir, cwd);
 }
 
-function guessModelCapabilities(id: string): { reasoning: boolean; input: ("text" | "image")[] } {
-  const lower = id.toLowerCase();
-  const reasoning = /(?:^|[-_/])(r1|o1|o3|o4|thinking|reasoner|qwq|qwen3|claude-3-7|claude-4|claude-sonnet-4|claude-opus-4|gemini-2\.5|gemini-3)/.test(lower);
-  const vision = /(?:vl|vision|gpt-4o|gpt-4\.1|gpt-5|claude-3|claude-4|claude-sonnet|claude-opus|gemini|pixtral|qvq|qwen2\.5-vl|qwen3-vl)/.test(lower);
-  return { reasoning, input: vision ? ["text", "image"] : ["text"] };
-}
-
-export async function discoverRemoteModels(
-  agentDir: string,
-  body: Record<string, unknown>,
-  signal?: AbortSignal,
-  fetchImpl: typeof fetch = globalThis.fetch,
-): Promise<{ models: CustomModelEntry[] }> {
-  const baseUrl = validateHttpUrl(body.baseUrl, "接口地址");
-  const api = typeof body.api === "string" && body.api.trim() ? body.api.trim() : "openai-completions";
-  if (!(ALLOWED_PROVIDER_APIS as readonly string[]).includes(api)) {
-    throw new HTTPException(400, { message: `不支持的接口协议：${api}` });
-  }
-
-  let apiKey = typeof body.apiKey === "string" && body.apiKey.trim() ? body.apiKey.trim() : undefined;
-  let storedHeaders: Record<string, string> | undefined;
-  if (typeof body.providerId === "string" && body.providerId.trim()) {
-    const pid = validateProviderId(body.providerId.trim());
-    const modelsFile = await readModelsFile(join(agentDir, "models.json"));
-    const existing = isObject(modelsFile.providers) && Object.hasOwn(modelsFile.providers, pid)
-      ? modelsFile.providers[pid]
-      : undefined;
-    if (isObject(existing)) {
-      if (!apiKey && typeof existing.apiKey === "string" && existing.apiKey !== NO_KEY_SENTINEL) {
-        apiKey = existing.apiKey;
-      }
-      if (isObject(existing.headers)) storedHeaders = existing.headers as Record<string, string>;
-    }
-    if (!apiKey) {
-      const auth = await openAuthStorage(join(agentDir, "auth.json"));
-      const cred = await auth.storage.read(pid);
-      if (cred?.key) apiKey = cred.key;
-    }
-  }
-
-  // Resolve $ENV references if user entered one
-  if (apiKey && /^\$[A-Z_][A-Z0-9_]*$/.test(apiKey)) {
-    apiKey = process.env[apiKey.slice(1)];
-  }
-
-  const headers: Record<string, string> = { Accept: "application/json" };
-  const extraHeaders = mergeSecretMap(
-    storedHeaders,
-    isObject(body.headers) ? (body.headers as Record<string, string | null>) : undefined,
-  );
-  if (extraHeaders) Object.assign(headers, extraHeaders);
-  if (apiKey && apiKey !== NO_KEY_SENTINEL) {
-    if (api === "anthropic-messages") {
-      headers["x-api-key"] ??= apiKey;
-      headers["anthropic-version"] ??= "2023-06-01";
-    } else if (api !== "google-generative-ai") {
-      headers.Authorization ??= `Bearer ${apiKey}`;
-    }
-  }
-
-  const trimmedBase = baseUrl.replace(/\/+$/, "");
-  const endpoint =
-    api === "google-generative-ai" && apiKey
-      ? `${trimmedBase}/models?key=${encodeURIComponent(apiKey)}`
-      : `${trimmedBase}/models`;
-
-  const timeoutSignal = AbortSignal.timeout(10_000);
-  const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-
-  let response: Response;
-  try {
-    response = await fetchImpl(endpoint, { method: "GET", headers, signal: combinedSignal });
-  } catch (error) {
-    throw new HTTPException(502, {
-      message: error instanceof Error && error.name === "TimeoutError" ? "获取模型列表超时" : "无法连接到模型服务接口",
-    });
-  }
-
-  if (!response.ok) {
-    throw new HTTPException(502, { message: `模型服务返回异常状态 (${response.status})` });
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = await response.json();
-  } catch {
-    throw new HTTPException(502, { message: "模型列表响应不是有效的 JSON" });
-  }
-
-  const rawList: unknown[] =
-    isObject(parsed) && Array.isArray(parsed.data)
-      ? parsed.data
-      : isObject(parsed) && Array.isArray(parsed.models)
-        ? parsed.models
-        : Array.isArray(parsed)
-          ? parsed
-          : [];
-
-  const seen = new Set<string>();
-  const models: CustomModelEntry[] = [];
-  for (const item of rawList) {
-    let id: string | undefined;
-    let name: string | undefined;
-    let contextWindow: number | undefined;
-    if (typeof item === "string") {
-      id = item.trim();
-    } else if (isObject(item)) {
-      const rawId = typeof item.id === "string" ? item.id : typeof item.name === "string" ? item.name : undefined;
-      id = rawId?.replace(/^models\//, "").trim();
-      name = typeof item.display_name === "string"
-        ? item.display_name.trim()
-        : typeof item.displayName === "string"
-          ? item.displayName.trim()
-          : undefined;
-      const rawCtx = typeof item.max_model_len === "number"
-        ? item.max_model_len
-        : typeof item.context_length === "number"
-          ? item.context_length
-          : typeof item.inputTokenLimit === "number"
-            ? item.inputTokenLimit
-            : undefined;
-      if (rawCtx && Number.isFinite(rawCtx) && rawCtx > 0) contextWindow = Math.round(rawCtx);
-    }
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    const caps = guessModelCapabilities(id);
-    models.push({
-      id,
-      ...(name && name !== id ? { name } : {}),
-      reasoning: caps.reasoning,
-      input: caps.input,
-      ...(contextWindow ? { contextWindow } : {}),
-    });
-  }
-
-  models.sort((a, b) => a.id.localeCompare(b.id));
-  return { models };
-}
+export {
+  discoverRemoteModels,
+  resolveDiscoveredCapabilities,
+  type CatalogCapabilities,
+  type ModelCapabilityCatalog,
+} from "./model-discovery.js";

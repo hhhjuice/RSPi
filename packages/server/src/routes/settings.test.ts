@@ -1,11 +1,11 @@
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime, ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { HTTPException } from "hono/http-exception";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { updateJson } from "./json-store.js";
-import { saveModelProvider } from "./model-providers.js";
+import { resolveDiscoveredCapabilities, saveModelProvider } from "./model-providers.js";
 import { settingsRoutes } from "./settings.js";
 
 let agentDir: string;
@@ -52,10 +52,11 @@ it("reads effective global permissions and validates a complete replacement whil
   const path = join(agentDir, "rspi.json");
   await writeFile(path, JSON.stringify({ language: "en", permissions: { bashAllowlist: ["global"] } }));
   const effective = await (await app.request("/api/settings/permissions")).json();
-  expect(effective).toEqual({ rules: [], bashAllowlist: ["global"], uploadConfirmBytes: 524288000 });
-  const replacement = { bashAllowlist: ["ls"], rules: [{ tool: "write", action: "ask" }], uploadConfirmBytes: 0 };
+  expect(effective).toEqual({ rules: [], bashAllowlist: ["global"] });
+  const replacement = { bashAllowlist: ["ls"], rules: [{ tool: "write", action: "ask" }] };
   expect((await put("permissions", { rules: [] })).status).toBe(400);
   expect((await put("permissions", { ...replacement, extra: true })).status).toBe(400);
+  expect((await put("permissions", { ...replacement, uploadConfirmBytes: 0 })).status).toBe(400);
   expect((await put("permissions", replacement)).status).toBe(200);
   expect(JSON.parse(await readFile(path, "utf8"))).toEqual({ language: "en", permissions: replacement });
 });
@@ -373,8 +374,8 @@ it("manages model providers (preset and custom), filters models strictly to adde
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      id: "h100",
-      name: "H100 本地",
+      id: "local-vllm",
+      name: "本地 vLLM",
       api: "openai-completions",
       baseUrl: "http://127.0.0.1:8000/v1",
       apiKey: "super-secret-token-123",
@@ -388,35 +389,35 @@ it("manages model providers (preset and custom), filters models strictly to adde
     providers: Array<{ id: string; hasApiKey: boolean; headerKeys: string[] }>;
   };
   expect(customBody.models).toEqual([
-    expect.objectContaining({ provider: "h100", id: "qwen3-32b", reasoning: true }),
+    expect.objectContaining({ provider: "local-vllm", id: "qwen3-32b", reasoning: true }),
   ]);
-  expect(customBody.providers[0]).toMatchObject({ id: "h100", hasApiKey: true, headerKeys: ["X-Custom"] });
+  expect(customBody.providers[0]).toMatchObject({ id: "local-vllm", hasApiKey: true, headerKeys: ["X-Custom"] });
   expect(JSON.stringify(customBody)).not.toContain("super-secret-token-123");
   expect(JSON.stringify(customBody)).not.toContain("secret-header-val");
 
   // 设为默认模型与思考强度
-  expect((await put("models", { provider: "h100", modelId: "qwen3-32b", thinkingLevel: "high" })).status).toBe(200);
+  expect((await put("models", { provider: "local-vllm", modelId: "qwen3-32b", thinkingLevel: "high" })).status).toBe(200);
   const afterDefault = await (await app.request("/api/settings/models")).json() as {
     defaultModel: { provider: string; modelId: string };
     defaultThinkingLevel: string;
   };
-  expect(afterDefault.defaultModel).toEqual({ provider: "h100", modelId: "qwen3-32b" });
+  expect(afterDefault.defaultModel).toEqual({ provider: "local-vllm", modelId: "qwen3-32b" });
   expect(afterDefault.defaultThinkingLevel).toBe("high");
 
   // 编辑时留空密钥与请求头值应保留原值
-  const edited = await app.request("/api/settings/models/providers/h100", {
+  const edited = await app.request("/api/settings/models/providers/local-vllm", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      name: "H100 更新",
+      name: "本地 vLLM 更新",
       headers: { "X-Custom": "" },
       models: [{ id: "qwen3-32b", name: "Qwen3 32B", reasoning: true }],
     }),
   });
   expect(edited.status).toBe(200);
   const savedModelsJson = JSON.parse(await readFile(join(agentDir, "models.json"), "utf8"));
-  expect(savedModelsJson.providers.h100.apiKey).toBe("super-secret-token-123");
-  expect(savedModelsJson.providers.h100.headers).toEqual({ "X-Custom": "secret-header-val" });
+  expect(savedModelsJson.providers["local-vllm"].apiKey).toBe("super-secret-token-123");
+  expect(savedModelsJson.providers["local-vllm"].headers).toEqual({ "X-Custom": "secret-header-val" });
 
   // 添加预设厂商并写入 auth.json
   const createdPreset = await app.request("/api/settings/models/providers", {
@@ -429,11 +430,11 @@ it("manages model providers (preset and custom), filters models strictly to adde
     models: Array<{ provider: string }>;
     providers: Array<{ id: string }>;
   };
-  expect(new Set(withPreset.models.map((m) => m.provider))).toEqual(new Set(["h100", "deepseek"]));
+  expect(new Set(withPreset.models.map((m) => m.provider))).toEqual(new Set(["local-vllm", "deepseek"]));
   expect(JSON.stringify(withPreset)).not.toContain("sk-deepseek-secret-999");
 
-  // 删除 h100 后默认模型应自动迁移到剩余提供商并清理 h100
-  const deleted = await app.request("/api/settings/models/providers/h100", { method: "DELETE" });
+  // 删除 local-vllm 后默认模型应自动迁移到剩余提供商并清理 local-vllm
+  const deleted = await app.request("/api/settings/models/providers/local-vllm", { method: "DELETE" });
   expect(deleted.status).toBe(200);
   const afterDelete = await deleted.json() as {
     models: Array<{ provider: string }>;
@@ -442,6 +443,396 @@ it("manages model providers (preset and custom), filters models strictly to adde
   expect(afterDelete.models.every((m) => m.provider === "deepseek")).toBe(true);
   expect(afterDelete.defaultModel?.provider).toBe("deepseek");
   expect(changed.filter((s) => s === "models").length).toBeGreaterThanOrEqual(4);
+});
+
+it("rejects builtin same-ID model overrides, cleans legacy overrides while keeping extra models, and excludes catalog models on discovery", async () => {
+  const modelsPath = join(agentDir, "models.json");
+  const authPath = join(agentDir, "auth.json");
+
+  // 1. 创建预设厂商时传入目录同 ID 模型 -> 400 且不写入凭据
+  const badCreate = await app.request("/api/settings/models/providers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      id: "deepseek",
+      apiKey: "sk-deepseek-1",
+      models: [{ id: "deepseek-flash", reasoning: false, input: ["text"] }],
+    }),
+  });
+  expect(badCreate.status).toBe(400);
+  expect(await badCreate.text()).toContain("该模型的能力由提供商自动提供，无需手动配置");
+  expect(JSON.parse(await readFile(authPath, "utf8"))).toEqual({});
+  await expect(readFile(modelsPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+  // 2. 创建预设厂商并附加目录外模型 -> 201
+  const createdWithExtra = await app.request("/api/settings/models/providers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      id: "deepseek",
+      apiKey: "sk-deepseek-1",
+      models: [{ id: "deepseek-v5-preview", reasoning: true, input: ["text", "image"] }],
+    }),
+  });
+  expect(createdWithExtra.status).toBe(201);
+  expect(JSON.parse(await readFile(modelsPath, "utf8")).providers.deepseek.models).toEqual([
+    { id: "deepseek-v5-preview", reasoning: true, input: ["text", "image"] },
+  ]);
+
+  // 3. 编辑预设厂商时传入目录同 ID 模型 -> 400 且保留原凭据与配置
+  const badUpdate = await put("models/providers/deepseek", {
+    apiKey: "sk-deepseek-replaced",
+    models: [{ id: "deepseek-v4-pro", reasoning: false }],
+  });
+  expect(badUpdate.status).toBe(400);
+  expect(await badUpdate.text()).toContain("该模型的能力由提供商自动提供，无需手动配置");
+  expect(JSON.parse(await readFile(authPath, "utf8")).deepseek.key).toBe("sk-deepseek-1");
+
+  // 4. 历史 models.json 中含同 ID 覆盖与目录外附加模型：读取时不暴露同 ID 覆盖，保存时清理同 ID 覆盖并保留附加模型
+  await writeFile(
+    modelsPath,
+    JSON.stringify({
+      providers: {
+        deepseek: {
+          baseUrl: "https://proxy.example/v1",
+          models: [
+            { id: "deepseek-flash", reasoning: false, input: ["text"] },
+            { id: "deepseek-extra-1", reasoning: true, input: ["text"] },
+          ],
+        },
+      },
+    }),
+  );
+  const beforeSave = await (await app.request("/api/settings/models")).json() as {
+    providers: Array<{ id: string; customModels: Array<{ id: string }> }>;
+  };
+  expect(beforeSave.providers.find((p) => p.id === "deepseek")?.customModels.map((m) => m.id)).toEqual([
+    "deepseek-extra-1",
+  ]);
+
+  const savedKeepingExtra = await put("models/providers/deepseek", {
+    baseUrl: "https://proxy2.example/v1",
+  });
+  expect(savedKeepingExtra.status).toBe(200);
+  expect(JSON.parse(await readFile(modelsPath, "utf8")).providers.deepseek).toEqual({
+    baseUrl: "https://proxy2.example/v1",
+    models: [{ id: "deepseek-extra-1", reasoning: true, input: ["text"] }],
+  });
+
+  // 5. 历史 models.json 仅含同 ID 覆盖项时，保存后删除 models 键
+  await writeFile(
+    modelsPath,
+    JSON.stringify({
+      providers: {
+        deepseek: {
+          baseUrl: "https://proxy2.example/v1",
+          models: [{ id: "deepseek-flash", reasoning: false }],
+        },
+      },
+    }),
+  );
+  const savedCleanOverlay = await put("models/providers/deepseek", {
+    baseUrl: "https://proxy3.example/v1",
+  });
+  expect(savedCleanOverlay.status).toBe(200);
+  const cleanedOverlay = JSON.parse(await readFile(modelsPath, "utf8")).providers.deepseek;
+  expect(cleanedOverlay).toEqual({ baseUrl: "https://proxy3.example/v1" });
+  expect("models" in cleanedOverlay).toBe(false);
+
+  // 5b. 历史 models.json 仅含 { api, models: [<catalogId>] } 时，保存后整条 overlay 清除且 Pi 运行时零错误
+  await writeFile(
+    modelsPath,
+    JSON.stringify({
+      providers: {
+        deepseek: {
+          api: "openai-completions",
+          models: [{ id: "deepseek-flash", reasoning: false }],
+        },
+      },
+    }),
+  );
+  const savedDropInvalidOverlay = await put("models/providers/deepseek", {
+    apiKey: "sk-deepseek-2",
+  });
+  expect(savedDropInvalidOverlay.status).toBe(200);
+  const afterDropModelsJson = JSON.parse(await readFile(modelsPath, "utf8"));
+  expect(afterDropModelsJson.providers.deepseek).toBeUndefined();
+  const runtimeAfterDrop = await ModelRuntime.create({
+    authPath,
+    modelsPath,
+    allowModelNetwork: false,
+  });
+  expect(runtimeAfterDrop.getError()).toBeUndefined();
+  expect(runtimeAfterDrop.getModels("deepseek").length).toBeGreaterThan(0);
+
+  // 6. 预设厂商发现模型时排除其目录已收录 ID，仅返回可附加的新模型
+  const discoverApp = settingsRoutes({
+    agentDir,
+    cwd,
+    cliPath,
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify({
+          data: [
+            { id: "deepseek-flash" },
+            { id: "deepseek-v4-pro" },
+            { id: "deepseek-v5-preview" },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      )) as typeof fetch,
+  });
+  const builtinDiscovered = await discoverApp.request("/api/settings/models/providers/discover", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      providerId: "deepseek",
+      baseUrl: "https://api.deepseek.com/v1",
+      api: "openai-completions",
+    }),
+  });
+  expect(builtinDiscovered.status).toBe(200);
+  expect(await builtinDiscovered.json()).toEqual({
+    models: [{ id: "deepseek-v5-preview", reasoning: false, input: ["text"] }],
+  });
+});
+
+it("resolves discovered model capabilities via OpenRouter fields, Pi catalog (including models-store.json), and heuristic fallback", async () => {
+  await writeFile(
+    join(agentDir, "models-store.json"),
+    JSON.stringify({
+      openai: {
+        checkedAt: Date.now(),
+        models: [
+          {
+            id: "cached-store-model",
+            provider: "openai",
+            reasoning: true,
+            input: ["text", "image"],
+          },
+          {
+            id: "cached-image-gen",
+            type: "image",
+            provider: "openai",
+            reasoning: false,
+            input: ["text"],
+          },
+        ],
+      },
+    }),
+  );
+
+  const discoverApp = settingsRoutes({
+    agentDir,
+    cwd,
+    cliPath,
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify({
+          data: [
+            // 1. OpenRouter 原生字段优先（覆盖名称猜测和目录）
+            {
+              id: "openrouter-override",
+              architecture: { input_modalities: ["text", "image"] },
+              supported_parameters: ["temperature", "reasoning"],
+            },
+            {
+              id: "openai/gpt-4.1",
+              architecture: { input_modalities: ["text"] },
+              supported_parameters: ["temperature"],
+            },
+            // 1b. 仅部分 OpenRouter 原生字段：vision 由原生字段判定，reasoning 回退 Pi 目录
+            {
+              id: "deepseek-v4-pro",
+              architecture: { input_modalities: ["text", "image"] },
+            },
+            // 2. 去除 vendor/ 前缀匹配 Pi 内置目录（忽略未核实的第三方能力字段）
+            {
+              id: "my-proxy/deepseek-flash",
+              supports_vision: false,
+              thinking: false,
+            },
+            {
+              id: "custom-vendor/gpt-4.1",
+              capabilities: { reasoning: true },
+            },
+            // 2b. 命中 Pi 本地缓存的 models-store.json
+            { id: "proxy/cached-store-model" },
+            // 3. 未知模型回退 guessModelCapabilities（且忽略未核实厂商字段）
+            { id: "unknown-plain-7b", supports_vision: true, supports_reasoning: true },
+            { id: "unknown-qwen3-vl-8b" },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      )) as typeof fetch,
+  });
+
+  const res = await discoverApp.request("/api/settings/models/providers/discover", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      baseUrl: "https://openrouter.ai/api/v1",
+      api: "openai-completions",
+    }),
+  });
+  expect(res.status).toBe(200);
+  const payload = await res.json() as { models: Array<{ id: string; reasoning?: boolean; input?: string[] }> };
+  const byId = new Map(payload.models.map((m) => [m.id, m]));
+
+  expect(byId.get("openrouter-override")).toMatchObject({ reasoning: true, input: ["text", "image"] });
+  expect(byId.get("openai/gpt-4.1")).toMatchObject({ reasoning: false, input: ["text"] });
+  expect(byId.get("deepseek-v4-pro")).toMatchObject({ reasoning: true, input: ["text", "image"] });
+  expect(byId.get("my-proxy/deepseek-flash")).toMatchObject({ reasoning: true, input: ["text", "image"] });
+  expect(byId.get("custom-vendor/gpt-4.1")).toMatchObject({ reasoning: false, input: ["text", "image"] });
+  expect(byId.get("proxy/cached-store-model")).toMatchObject({ reasoning: true, input: ["text", "image"] });
+  expect(byId.get("unknown-plain-7b")).toMatchObject({ reasoning: false, input: ["text"] });
+  expect(byId.get("unknown-qwen3-vl-8b")).toMatchObject({ reasoning: true, input: ["text", "image"] });
+
+  // 损坏的 models-store.json 应安全回退内置目录
+  await writeFile(join(agentDir, "models-store.json"), "{corrupt-json");
+  const fallbackRes = await discoverApp.request("/api/settings/models/providers/discover", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      baseUrl: "https://openrouter.ai/api/v1",
+      api: "openai-completions",
+    }),
+  });
+  expect(fallbackRes.status).toBe(200);
+  const fallbackModels = (await fallbackRes.json() as { models: Array<{ id: string; reasoning?: boolean; input?: string[] }> }).models;
+  expect(fallbackModels.find((m) => m.id === "my-proxy/deepseek-flash")).toMatchObject({
+    reasoning: true,
+    input: ["text", "image"],
+  });
+
+  // 直接校验 resolveDiscoveredCapabilities 忽略非 OpenRouter 未核实字段
+  const emptyCatalog = { exact: new Map(), bare: new Map() };
+  expect(
+    resolveDiscoveredCapabilities(
+      { id: "plain-model", supports_vision: true, capabilities: { vision: true, reasoning: true } },
+      "plain-model",
+      emptyCatalog,
+    ),
+  ).toEqual({ reasoning: false, input: ["text"] });
+});
+
+it("handles empty/non-string/cased OpenRouter capability fields, preserves builtin catalog over stale models-store.json, and normalizes remote /models fields", async () => {
+  const catalog = {
+    exact: new Map([
+      ["catalog-vision-reasoner", { reasoning: true, input: ["text" as const, "image" as const] }],
+    ]),
+    bare: new Map([
+      ["catalog-vision-reasoner", { reasoning: true, input: ["text" as const, "image" as const] }],
+    ]),
+  };
+
+  // 1. 空数组与非字符串数组应回退到目录/启发式，不得误判为无推理/纯文本
+  expect(
+    resolveDiscoveredCapabilities(
+      { architecture: { input_modalities: [] }, supported_parameters: [] },
+      "catalog-vision-reasoner",
+      catalog,
+    ),
+  ).toEqual({ reasoning: true, input: ["text", "image"] });
+  expect(
+    resolveDiscoveredCapabilities(
+      { architecture: { input_modalities: [null, 123, "  "] }, supported_parameters: [null, 42, ""] },
+      "catalog-vision-reasoner",
+      catalog,
+    ),
+  ).toEqual({ reasoning: true, input: ["text", "image"] });
+  expect(
+    resolveDiscoveredCapabilities(
+      { architecture: { input_modalities: [] }, supported_parameters: [] },
+      "qwen3-vl-32b",
+      { exact: new Map(), bare: new Map() },
+    ),
+  ).toEqual({ reasoning: true, input: ["text", "image"] });
+
+  // 2. 大小写与前后空白归一化
+  expect(
+    resolveDiscoveredCapabilities(
+      { architecture: { input_modalities: [" TEXT ", "IMAGE"] }, supported_parameters: [" Reasoning "] },
+      "plain-model",
+      { exact: new Map(), bare: new Map() },
+    ),
+  ).toEqual({ reasoning: true, input: ["text", "image"] });
+  expect(
+    resolveDiscoveredCapabilities(
+      { architecture: { input_modalities: ["TEXT"] }, supported_parameters: ["TEMPERATURE"] },
+      "catalog-vision-reasoner",
+      catalog,
+    ),
+  ).toEqual({ reasoning: false, input: ["text"] });
+
+  // 3. models-store.json 含过期条目与单维度条目时：不覆盖/不抹除内置目录已有能力，可按维度合并目录外新模型
+  await writeFile(
+    join(agentDir, "models-store.json"),
+    JSON.stringify({
+      stale: {
+        checkedAt: Date.now() - 86_400_000,
+        models: [
+          { id: "deepseek-flash", reasoning: false },
+          { id: "gpt-4.1", reasoning: true, input: ["text"] },
+          { id: "cached-partial-model", reasoning: true },
+          { id: "cached-partial-model", input: ["text", "image"] },
+        ],
+      },
+    }),
+  );
+
+  const discoverApp = settingsRoutes({
+    agentDir,
+    cwd,
+    cliPath,
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify({
+          data: [
+            { id: "proxy/deepseek-flash" },
+            { id: "proxy/gpt-4.1" },
+            { id: "cached-partial-model" },
+            { id: "", name: " models/gemini-2.5-pro ", display_name: "", displayName: "Gemini 2.5 Pro" },
+            "  models/gemini-2.5-flash  ",
+            { id: "   ", name: "   " },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      )) as typeof fetch,
+  });
+
+  const res = await discoverApp.request("/api/settings/models/providers/discover", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      baseUrl: "https://proxy.example/v1",
+      api: "openai-completions",
+    }),
+  });
+  expect(res.status).toBe(200);
+  const payload = await res.json() as {
+    models: Array<{ id: string; name?: string; reasoning?: boolean; input?: string[] }>;
+  };
+  const byId = new Map(payload.models.map((m) => [m.id, m]));
+
+  // 内置目录能力不受过期 models-store.json 覆盖或抹除
+  expect(byId.get("proxy/deepseek-flash")).toMatchObject({ reasoning: true, input: ["text", "image"] });
+  expect(byId.get("proxy/gpt-4.1")).toMatchObject({ reasoning: false, input: ["text", "image"] });
+  // 目录外新模型的多条单维度缓存条目按维度合并
+  expect(byId.get("cached-partial-model")).toMatchObject({ reasoning: true, input: ["text", "image"] });
+  // 远端 /models 字段归一化与回退
+  expect(byId.get("gemini-2.5-pro")).toMatchObject({
+    id: "gemini-2.5-pro",
+    name: "Gemini 2.5 Pro",
+    reasoning: true,
+    input: ["text", "image"],
+  });
+  expect(byId.get("gemini-2.5-flash")).toMatchObject({
+    id: "gemini-2.5-flash",
+    reasoning: true,
+    input: ["text", "image"],
+  });
+  expect(payload.models).toHaveLength(5);
 });
 
 it.each([
@@ -697,13 +1088,30 @@ it("applies map settings saved in a global config with a UTF-8 BOM", async () =>
   });
 });
 
-it.each(['{"language":false}', "{"])("rejects a map save that cannot take effect with global config %s", async (original) => {
+it.each([
+  '{"language":false}',
+  "{",
+  '{"transfer":{"servers":{}}}',
+  '{"permissions":{"rules":[],"bashAllowlist":[],"uploadConfirmBytes":10}}',
+])("rejects global config saves with 409 when global rspi.json is invalid or has legacy fields: %s", async (original) => {
   const path = join(agentDir, "rspi.json");
   await writeFile(path, original);
 
-  const response = await put("map", { tiandituToken: "new-key", tiandituStyle: "vec" });
-  expect(response.status).toBe(409);
-  expect(await response.text()).toContain("全局配置");
+  const mapRes = await put("map", { tiandituToken: "new-key", tiandituStyle: "vec" });
+  expect(mapRes.status).toBe(409);
+  expect(await mapRes.text()).toContain("全局配置");
+
+  const agentRes = await put("agent", { memory: { reflectOnSessionEnd: true } });
+  expect(agentRes.status).toBe(409);
+  expect(await agentRes.text()).toContain("全局配置");
+
+  // Saving permissions replaces `permissions` key, so legacy `transfer` / malformed JSON / invalid `language` still returns 409.
+  if (!original.includes("uploadConfirmBytes")) {
+    const permRes = await put("permissions", { rules: [], bashAllowlist: ["ls"] });
+    expect(permRes.status).toBe(409);
+    expect(await permRes.text()).toContain("全局配置");
+  }
+
   expect(await readFile(path, "utf8")).toBe(original);
 });
 
