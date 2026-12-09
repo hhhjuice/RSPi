@@ -21,7 +21,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useUiRequestStore } from "@/stores/ui-request-store";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import type { Stage } from "./use-stage";
-import { WelcomeHeader, WelcomeStarters } from "./welcome-stage";
+import { WelcomeHeader } from "./welcome-stage";
 
 export interface ChatPaneProps {
   stage: Stage;
@@ -81,15 +81,6 @@ export function ChatPane({ stage }: ChatPaneProps) {
     (connectionStatus === "connecting" ||
       connectionStatus === "reconnecting" ||
       connectionStatus === "closed");
-
-  const handlePrefillPrompt = (text: string) => {
-    useUiRequestStore.getState().receiveRequest({
-      type: "extension_ui_request",
-      id: `starter-${Date.now()}`,
-      method: "set_editor_text",
-      text,
-    });
-  };
 
   return (
     <GlassPanel
@@ -161,10 +152,7 @@ export function ChatPane({ stage }: ChatPaneProps) {
       )}
 
       {!isWelcome && (
-        <MessageList
-          readOnly={isArchived}
-          onStarterSelect={isArchived ? undefined : handlePrefillPrompt}
-        >
+        <MessageList readOnly={isArchived}>
           {!isArchived && pendingDialogs.length > 0 ? <InlineUiRequestList onRespond={respondUi} /> : null}
         </MessageList>
       )}
@@ -282,8 +270,6 @@ export function ChatPane({ stage }: ChatPaneProps) {
             onAbort={abortRun}
           />
         )}
-
-        {isWelcome && <WelcomeStarters disabled={!activeProjectId} onSelect={handlePrefillPrompt} />}
       </div>
     </GlassPanel>
   );

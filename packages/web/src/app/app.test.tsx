@@ -110,17 +110,16 @@ describe("App Apple-style resizable workbench", () => {
 
     render(<App autoBootstrap={false} />);
 
-    // 欢迎态展示问候主标题、漂浮输入框、3 个快捷提示与左上角项目/历史胶囊，工作面板隐藏
+    // 欢迎态展示问候主标题、漂浮输入框与左上角项目/历史胶囊，不展示提示词快捷按钮，工作面板隐藏
     expect(screen.getByRole("heading", { name: "今天想分析哪片区域？" })).toBeVisible();
-    expect(screen.getByPlaceholderText(/输入遥感分析指令/i)).toBeEnabled();
-    expect(screen.getByRole("button", { name: "勘查项目影像" })).toBeVisible();
+    const input = screen.getByPlaceholderText(/输入遥感分析指令/i);
+    expect(input).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "勘查项目影像" })).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: /地图/ })).not.toBeInTheDocument();
 
-    // 点击快捷提示预填指令
-    await user.click(screen.getByRole("button", { name: "勘查项目影像" }));
-    expect(screen.getByPlaceholderText(/输入遥感分析指令/i)).toHaveValue(
-      "请勘查当前工作区里的影像文件，汇总坐标系、波段与尺寸信息。",
-    );
+    // 在欢迎态输入草稿
+    await user.type(input, "查看工作区影像");
+    expect(input).toHaveValue("查看工作区影像");
 
     // 打开左上角胶囊抽屉并选择历史会话 -> 浮起三栏
     await user.click(screen.getByRole("button", { name: "项目与历史对话" }));

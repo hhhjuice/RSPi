@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { STARTERS } from "@/chat/starters";
 import { Earth, PanelLeftOpen } from "@/components/icons";
 import { GlassPanel } from "@/components/ui/glass-panel";
 import { cn } from "@/lib/utils";
@@ -53,31 +52,5 @@ export function WelcomeHeader() {
 
       <SessionDrawer open={drawerOpen} onOpenChange={setDrawerOpen} />
     </>
-  );
-}
-
-export function WelcomeStarters({
-  disabled,
-  onSelect,
-}: {
-  disabled: boolean;
-  onSelect: (prompt: string) => void;
-}) {
-  return (
-    <div className="flex flex-wrap items-center justify-center gap-3">
-      {STARTERS.map(({ icon: Icon, title, prompt }) => (
-        <button
-          key={title}
-          type="button"
-          data-glass=""
-          disabled={disabled}
-          onClick={() => onSelect(prompt)}
-          className="glass starter-pill pointer-events-auto inline-flex h-11 items-center gap-2 rounded-full px-5 text-sm font-medium text-foreground hover:bg-surface-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:pointer-events-none disabled:opacity-40 cursor-pointer"
-        >
-          <Icon className="text-primary" />
-          <span>{title}</span>
-        </button>
-      ))}
-    </div>
   );
 }

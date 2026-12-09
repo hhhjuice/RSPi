@@ -25,13 +25,11 @@ import {
   type ToolCallState,
   useChatStore,
 } from "@/stores/chat-store";
-import { STARTERS } from "./starters";
 import { ToolCardHost } from "./tool-registry";
 
 export interface MessageListProps {
   children?: ReactNode;
   readOnly?: boolean;
-  onStarterSelect?: (prompt: string) => void;
 }
 
 function ThinkingBlock({ thinking }: { thinking: string; redacted?: boolean }) {
@@ -216,7 +214,7 @@ function ChatItemView({
   return <NoticeView item={item} />;
 }
 
-export function MessageList({ children, readOnly = false, onStarterSelect }: MessageListProps) {
+export function MessageList({ children, readOnly = false }: MessageListProps) {
   const items = useChatStore((s) => s.items);
   const toolCalls = useChatStore((s) => s.toolCalls);
   const isCompacting = useChatStore((s) => s.isCompacting);
@@ -266,22 +264,6 @@ export function MessageList({ children, readOnly = false, onStarterSelect }: Mes
                 <h2 className="mt-4 text-lg font-semibold tracking-tight text-foreground">
                   开始遥感分析
                 </h2>
-
-                {onStarterSelect && (
-                  <div className="mt-6 flex w-full max-w-sm flex-col gap-1 text-left">
-                    {STARTERS.map(({ icon: Icon, title, prompt }) => (
-                      <button
-                        key={title}
-                        type="button"
-                        onClick={() => onStarterSelect(prompt)}
-                        className="flex h-12 items-center gap-3 rounded-xl px-4 text-left text-sm font-medium text-foreground transition-colors hover:bg-fill cursor-pointer"
-                      >
-                        <Icon className="text-muted-foreground" />
-                        <span>{title}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
               </div>
             )
           )}

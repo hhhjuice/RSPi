@@ -223,16 +223,6 @@ body,
     }
   }
 
-  /* 欢迎态快捷提示玻璃胶囊：悬停微幅上浮 2px */
-  .starter-pill {
-    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
-      background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
-      color 180ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-  .starter-pill:hover {
-    transform: translateY(-2px);
-  }
-
   /* 侧栏当前会话的左侧 2px 强调色指示条 */
   .active-session-row {
     background-color: var(--accent);
