@@ -124,7 +124,7 @@ function StatusIcon({ status }: { status: ToolCallState["status"] }) {
     case "error":
       return <AlertCircle className="scale-90 text-destructive" />;
     case "done":
-      return <Check className="scale-90 text-muted-foreground" />;
+      return <Check className="scale-90 text-success" />;
   }
 }
 

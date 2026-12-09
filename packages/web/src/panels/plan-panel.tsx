@@ -30,7 +30,7 @@ function nodeColors(status: string): { fill: string; stroke: string; text: strin
     case "running":
       return { fill: "var(--surface)", stroke: "var(--primary)", text: "var(--primary)" };
     case "done":
-      return { fill: "var(--fill)", stroke: "var(--border-strong)", text: "var(--muted-foreground)" };
+      return { fill: "var(--surface)", stroke: "var(--success)", text: "var(--success)" };
     case "failed":
       return { fill: "var(--surface)", stroke: "var(--destructive)", text: "var(--destructive)" };
     default:
@@ -56,7 +56,7 @@ function StepStatus({ status }: { status: string }) {
       <Check
         aria-label={statusLabels.done}
         title={statusLabels.done}
-        className="text-muted-foreground"
+        className="text-success"
       />
     );
   }
@@ -195,7 +195,15 @@ export function PlanPanel({ projectId }: { projectId: string }) {
           {statusLabels.failed}
         </span>
       ) : (
-        <Badge variant={effectivePlanStatus === "running" ? "default" : "secondary"}>
+        <Badge
+          variant={
+            effectivePlanStatus === "running"
+              ? "default"
+              : effectivePlanStatus === "done"
+                ? "success"
+                : "secondary"
+          }
+        >
           {statusLabels[effectivePlanStatus] ?? effectivePlanStatus}
         </Badge>
       )

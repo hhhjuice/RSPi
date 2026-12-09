@@ -127,7 +127,9 @@ export function DispatchCard({ toolCall }: ToolCardProps) {
                   className={
                     r.status === "running"
                       ? "font-medium text-primary"
-                      : "inline-flex items-center gap-1 text-muted-foreground"
+                      : r.status === "done"
+                        ? "font-medium text-success"
+                        : "inline-flex items-center gap-1 text-muted-foreground"
                   }
                 >
                   {r.status === "failed" && <AlertCircle className="scale-90 text-destructive" />}

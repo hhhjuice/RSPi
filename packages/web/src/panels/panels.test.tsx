@@ -243,13 +243,17 @@ test("专用工具卡展示调度进度与地图视图并打开图层（已移�
         name: "dispatch",
         partialResult: {
           details: {
-            tasks: [{ agent: "rs-analyst", stepId: "s1", status: "running", summary: "已完成 3 个窗口" }],
+            tasks: [
+              { agent: "rs-analyst", stepId: "s1", status: "running", summary: "已完成 3 个窗口" },
+              { agent: "data-inspector", stepId: "s0", status: "done", summary: "元数据核验通过" },
+            ],
           },
         },
       }}
     />,
   );
   expect(screen.getByText("已完成 3 个窗口")).toBeVisible();
+  expect(screen.getByText("完成")).toHaveClass("text-success");
   const details = {
     viewId: "v1",
     assetId: "a2",

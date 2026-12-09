@@ -37,6 +37,7 @@
   --color-accent-foreground: var(--primary);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
   --color-scrim: var(--scrim);
   --font-sans: "Geist Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
   --font-mono: "Geist Mono Variable", "SF Mono", ui-monospace, Menlo, monospace;
@@ -65,7 +66,8 @@
 
   --foreground: #18181b;
   --muted-foreground: #52525b;
-  --placeholder: #858891;
+  /* 占位符对白色表面 ≥ 4.5:1（AA），此前 #858891 仅约 3.5:1 */
+  --placeholder: #6b6f78;
 
   --primary: #2563eb;
   --primary-hover: #1d4ed8;
@@ -74,6 +76,8 @@
 
   --destructive: #c92434;
   --destructive-foreground: #ffffff;
+  /* 低饱和成功态：仅用于状态图标与状态徽标，不进入大面积着色 */
+  --success: #15803d;
 
   --glass-highlight: rgba(255, 255, 255, 0.92);
   --glass-border: rgba(255, 255, 255, 0.56);
@@ -106,7 +110,8 @@
 
   --foreground: #eaf0f5;
   --muted-foreground: #93a2b0;
-  --placeholder: #667685;
+  /* 占位符对深色表面 ≥ 4.5:1（AA），此前 #667685 仅约 4.0:1 */
+  --placeholder: #7d8c9a;
 
   --primary: #60a5fa;
   --primary-hover: #93c5fd;
@@ -115,6 +120,7 @@
 
   --destructive: #f05a67;
   --destructive-foreground: #1f0407;
+  --success: #52c47c;
 
   --glass-highlight: rgba(220, 242, 255, 0.18);
   --glass-border: rgba(220, 242, 255, 0.1);
@@ -637,6 +643,8 @@ body {
   padding: 6px 12px 6px 0;
   text-align: left;
   vertical-align: top;
+  /* 覆盖正文继承的 overflow-wrap: anywhere，避免窄列被压成逐字断行；宽表交由外层横向滚动容器处理 */
+  overflow-wrap: break-word;
 }
 .report-markdown th,
 .chat-markdown th {

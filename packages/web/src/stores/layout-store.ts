@@ -6,7 +6,7 @@ export const DEFAULT_SIDEBAR_WIDTH = 256;
 export const MIN_SIDEBAR_WIDTH = 216;
 export const MAX_SIDEBAR_WIDTH = 360;
 
-export const DEFAULT_WORKSPACE_WIDTH = 440;
+export const DEFAULT_WORKSPACE_WIDTH = 480;
 export const MIN_WORKSPACE_WIDTH = 320;
 export const MIN_CHAT_WIDTH = 400;
 /** 窗口外边距（左右各 12px）与两条 12px 水面缝隙占用的宽度。 */

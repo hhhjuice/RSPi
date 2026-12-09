@@ -41,7 +41,7 @@ const rules: Rule[] = [
   },
   {
     id: "saturated-color",
-    description: "禁止高饱和/多余语义色（仅允许中性色、primary 强调色与 destructive）",
+    description: "禁止高饱和/多余语义色（仅允许中性色、primary 强调色、低饱和 success 与 destructive）",
     pattern:
       /\b(?:amber|emerald|red|green|yellow|orange|rose|teal|cyan|sky|slate|lime|indigo|violet|purple|pink|fuchsia|blue)-\d{2,3}\b/g,
     css: true,
