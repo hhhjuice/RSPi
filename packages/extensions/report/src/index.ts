@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { relative, join, dirname, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { getAsset, getAssetFiles, getTransferUsage, listProjectAssets, resolveAssetFile, upsertAsset } from "@rspi/core";
+import { getAsset, getAssetFiles, listProjectAssets, resolveAssetFile, upsertAsset } from "@rspi/core";
 import { getTaskDir, writeProjectFile } from "@rspi/core/paths";
 import { currentPlan, ensureTask, readPlan, savePlan } from "@rspi/core/tasks";
 import { mainUsage } from "./usage.js";
@@ -111,7 +111,6 @@ export function exportManifest(
         ? priorUsage.models
         : [...new Set([...parent.models, ...parent.retiredChildModels, ...metrics.flatMap((m) => (m.model ? [m.model] : []))])],
       tokens: typeof priorUsage?.tokens === "number" ? priorUsage.tokens : totalTokens,
-      ...getTransferUsage(cwd, plan.taskId),
     },
   };
   writeProjectFile(cwd, path, JSON.stringify(manifest, null, 2));

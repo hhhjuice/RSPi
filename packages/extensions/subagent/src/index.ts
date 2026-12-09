@@ -7,7 +7,6 @@ import {
   BUILTIN_SUBAGENT_NAMES,
   getAgentDir,
   getAsset,
-  getTransferUsage,
   isBuiltinSubagentName,
   loadConfig,
   parseSubagentMarkdown,
@@ -178,13 +177,6 @@ export default function subagentExtension(pi: ExtensionAPI) {
           throw new Error("步骤未就绪、执行者不匹配或步骤重复 " + t.stepId);
         }
         assigned.add(step.id);
-        if (step.server) {
-          const assets = step.inputs ?? plan.inputs;
-          if (assets.length) {
-            const staged = await ctx.executeTool("asset_stage", { assets, server: step.server });
-            if (staged.isError) throw new Error("步骤预暂存失败");
-          }
-        }
       }
       const items: TaskProgress[] = args.tasks.map((t, i) => ({
         agent: t.agent,
@@ -212,8 +204,6 @@ export default function subagentExtension(pi: ExtensionAPI) {
         const fresh = currentPlan(ctx);
         const batchActive = items.some((s) => s.status === "running" || s.status === "pending");
         if (fresh && fresh.taskId === id && finishStep(fresh, item, batchActive, model)) {
-          const step = fresh.steps.find((s) => s.id === item.stepId)!;
-          Object.assign(step.metrics!, getTransferUsage(ctx.cwd, id, item.stepId));
           savePlan(pi, ctx, fresh);
         }
         update();

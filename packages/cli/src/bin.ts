@@ -1,12 +1,20 @@
 #!/usr/bin/env node
 import { getAgentDir } from "@rspi/core/paths";
+import { migrateLegacyPrompt, runInit } from "./init.js";
 
 const args = process.argv.slice(2);
 const agentDir = getAgentDir();
 process.env.PI_CODING_AGENT_DIR = agentDir;
 
+try {
+  await migrateLegacyPrompt(agentDir);
+} catch (error) {
+  console.error(
+    `警告：迁移遗留 APPEND_SYSTEM.md 失败：${error instanceof Error ? error.message : String(error)}`,
+  );
+}
+
 if (args[0] === "init") {
-  const { runInit } = await import("./init.js");
   await runInit(agentDir);
   console.log(`RSPi 配置目录已就绪 ${agentDir}`);
 } else if (args[0] === "doctor") {

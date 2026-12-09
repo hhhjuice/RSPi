@@ -12,7 +12,6 @@ const stepSchema = Type.Object({
   title: text,
   executor: text,
   dependsOn: ids,
-  server: Type.Optional(text),
   inputs: Type.Optional(ids),
   tools: Type.Optional(ids),
 });
@@ -74,7 +73,7 @@ function restoreStepProgress(plan: Plan, steps: PlanStep[]) {
     const previous = prior.get(id);
     const step = next.get(id)!;
     const unchanged = previous !== undefined &&
-      previous.title === step.title && previous.executor === step.executor && previous.server === step.server &&
+      previous.title === step.title && previous.executor === step.executor &&
       sameList(previous.inputs ?? plan.inputs, step.inputs ?? plan.inputs) &&
       sameSet(previous.tools ?? [], step.tools ?? []) && sameSet(previous.dependsOn, step.dependsOn) &&
       step.dependsOn.every(canReuse);
@@ -106,22 +105,6 @@ async function approve(
     return savePlan(pi, ctx, plan);
   }
   exitPlanning();
-  const pending = plan.steps.filter((s) => s.status === "pending");
-  for (const server of new Set(pending.map((s) => s.server).filter((s): s is string => !!s))) {
-    const assets = [
-      ...new Set(pending.filter((s) => s.server === server).flatMap((s) => s.inputs ?? plan.inputs)),
-    ];
-    if (!assets.length) continue;
-    const staged = await ctx.executeTool("asset_stage", { server, assets });
-    if (staged.isError)
-      throw new Error(
-        "计划预暂存失败：" +
-          staged.result.content
-            .filter((c) => c.type === "text")
-            .map((c) => c.text)
-            .join(" "),
-      );
-  }
   plan.status = plan.steps.every((step) => step.status === "done" || step.status === "skipped") ? "done" : "approved";
   return savePlan(pi, ctx, plan);
 }
@@ -205,16 +188,6 @@ export default function planExtension(pi: ExtensionAPI) {
         ctx.ui.notify("已进入只读规划", "info");
       }
       pi.sendUserMessage(trimmed, ctx.isIdle() ? undefined : { deliverAs: "followUp" });
-    },
-  });
-  pi.registerCommand("todos", {
-    description: "查看当前计划进度",
-    handler: async (_args, ctx) => {
-      const plan = currentPlan(ctx);
-      ctx.ui.notify(
-        plan?.steps.map((s) => s.id + " " + s.status + " " + s.title).join("\n") || "没有活动计划",
-        "info",
-      );
     },
   });
   pi.on("session_start", (_, ctx) => {

@@ -111,7 +111,8 @@ test("writes a report and manifest for an implicit task and records the evidence
     expect(readFileSync(join(cwd, result.path), "utf8")).toContain("insufficient_evidence");
     const manifest = JSON.parse(readFileSync(join(cwd, "outputs", result.taskId, "manifest.json"), "utf8"));
     expect(manifest.assets[0].sha256).toMatch(/^[a-f0-9]{64}$/);
-    expect(manifest.metrics).toMatchObject({ bytesUp: 0, bytesDown: 0 });
+    expect(manifest.metrics).not.toHaveProperty("bytesUp");
+    expect(manifest.metrics).not.toHaveProperty("bytesDown");
     expect(manifest).toMatchObject({
       taskId: result.taskId,
       report: { path: result.path },

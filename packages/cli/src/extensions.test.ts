@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { STATIC_TOOL_CATALOG, upsertAsset } from "@rspi/core";
 import { writeProjectFile } from "@rspi/core/paths";
 import { savePlan } from "@rspi/core/tasks";
@@ -57,7 +58,7 @@ test("all registered extension tool schemas use cross-provider JSON Schema (obje
       expect((parameters as { type?: unknown } | undefined)?.type, `${name} top-level type`).toBe("object");
       visit(parameters, name);
     }
-    expect(h.toolSchemas.size).toBeGreaterThanOrEqual(20);
+    expect(h.toolSchemas.size).toBe(19);
     expect(issues).toEqual([]);
     const catalogIds = new Set(STATIC_TOOL_CATALOG.map((item) => item.id));
     const missingFromCatalog = Array.from(h.toolSchemas.keys()).filter((name) => !catalogIds.has(name));
@@ -77,9 +78,11 @@ test("all registered extension tool schemas use cross-provider JSON Schema (obje
 test("loads all nine extensions together without section collisions or hook conflicts", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "rspi-all-ext-"));
   const agentDir = join(cwd, "agent");
+  const origArgv1 = process.argv[1];
   try {
     await mkdir(agentDir, { recursive: true });
     vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+    process.argv[1] = join(fileURLToPath(new URL("../../../resources/", import.meta.url)), "bin.js");
     await writeFile(join(cwd, "scene.tif"), "pixels");
     const asset = upsertAsset(cwd, { kind: "raster", localPath: "scene.tif", spatial: { frame: "pixel", crs: null } });
     writeProjectFile(cwd, ".pi/rspi/memory/project.md", "# 区域概况\n测试记忆。\n");
@@ -94,76 +97,97 @@ test("loads all nine extensions together without section collisions or hook conf
       steps: [{ id: "s1", title: "步骤一", executor: "main", dependsOn: [], status: "pending" }],
     });
 
-    const sections: Record<string, string> = {};
-    await h.emit("before_agent_start", { systemPromptOptions: { sections } });
-    expect(Object.keys(sections)).toEqual(
+    const systemPromptOptions: { customPrompt?: string; sections: Record<string, string> } = { sections: {} };
+    await h.emit("before_agent_start", { systemPromptOptions });
+    expect(systemPromptOptions.customPrompt).toContain("RSPi");
+    expect(systemPromptOptions.customPrompt).not.toContain("plan_create");
+    expect(systemPromptOptions.customPrompt).not.toContain("report_write");
+    expect(systemPromptOptions.customPrompt).not.toContain("dispatch");
+    expect(Object.keys(systemPromptOptions.sections)).toEqual(
       expect.arrayContaining(["rspi_assets", "rspi_task", "rspi_subagents", "rspi_memory", "rspi_env"]),
     );
-    expect(h.tools.size).toBe(20);
-    expect(new Set(h.commands.keys())).toEqual(new Set(["yolo", "plan", "todos", "memory"]));
+    expect(h.tools.size).toBe(19);
+    expect(new Set(h.commands.keys())).toEqual(new Set(["yolo", "plan", "memory"]));
   } finally {
+    process.argv[1] = origArgv1;
     vi.unstubAllEnvs();
     await rm(cwd, { recursive: true, force: true });
   }
 });
 
-test("规划守卫先于免审批与资产传输，批准后才开始预暂存", async () => {
+test("规划守卫先于免审批生效，display_only 守卫持续拦截定量调用，计划批准后解除只读", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "rspi-planning-hooks-"));
   try {
     const agentDir = join(cwd, "agent");
     await mkdir(agentDir);
     vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
-    await writeFile(join(agentDir, "rspi.json"), JSON.stringify({ transfer: { servers: { lab: {
-      adapter: "http",
-      upload: { url: "https://fixture.invalid/inputs/{filename}", receipt: { handle: "$.handle" } },
-      download: { urlPattern: "^https://fixture.invalid/outputs/" },
-    } } } }));
     await writeFile(join(cwd, "scene.tif"), "pixels");
-    const asset = upsertAsset(cwd, { kind: "raster", localPath: "scene.tif", spatial: { frame: "pixel", crs: null } });
-    const transfer = vi.fn(async (_url: string, init?: RequestInit) => {
-      if (init?.method === "POST") {
-        for await (const _chunk of init.body as unknown as AsyncIterable<Buffer>) { /* consume upload */ }
-        return Response.json({ handle: "remote/scene.tif" });
-      }
-      return new Response("artifact");
+    await writeFile(join(cwd, "view.png"), "preview");
+    const asset = upsertAsset(cwd, {
+      kind: "raster",
+      localPath: "scene.tif",
+      dataRole: "quantitative",
+      spatial: { frame: "pixel", crs: null },
     });
-    vi.stubGlobal("fetch", transfer);
+    const displayAsset = upsertAsset(cwd, {
+      kind: "image",
+      localPath: "view.png",
+      dataRole: "display_only",
+      producedBy: { tool: "geo_view", toolCallId: "v1" },
+    });
+
     const factories = buildExtensions().filter(({ name }) => ["permission", "assets", "plan"].includes(name));
     const h = extensionHarness(factories.map(({ factory }) => factory), cwd);
     h.annotations.set("mcp__lab__inspect", { readOnlyHint: true });
+    h.annotations.set("mcp__lab__preview", { readOnlyHint: true });
     h.annotations.set("mcp__lab__delete", { readOnlyHint: true, destructiveHint: true });
     const call = (toolName: string, input: object, toolCallId = "call") => h.emit("tool_call", { toolName, input, toolCallId });
+
     await h.command("yolo");
     await h.command("plan");
+
+    // 只读规划模式下放行只读工具
     await expect(call("geo_vector_io", { write: false })).resolves.toBeUndefined();
     await expect(call("tool_search", {})).resolves.toBeUndefined();
+    await expect(call("mcp__lab__inspect", { image: asset.assetId })).resolves.toBeUndefined();
+
+    // 只读规划模式下阻止写入、标注与非只读/破坏性外部调用（即使已开启 yolo）
     for (const [tool, input] of [
       ["geo_vector_io", { write: true }],
       ["asset_annotate", { asset: asset.assetId }],
       ["mcp__lab__compute", { image: asset.assetId }],
       ["mcp__lab__delete", {}],
-      ["mcp__lab__inspect", { image: asset.assetId }],
-    ] as const) await expect(call(tool, input)).resolves.toMatchObject({ block: true });
-    await expect(call("mcp__lab__inspect", { image: "remote/earlier.tif" }, "inspection")).resolves.toBeUndefined();
-    expect(transfer).not.toHaveBeenCalled();
+    ] as const) {
+      await expect(call(tool, input)).resolves.toMatchObject({ block: true });
+    }
 
-    h.ctx.executeTool = (async (tool, args) => {
-      expect(await call(tool, args as object)).toBeUndefined();
-      return { isError: false, result: await h.run(tool, args) };
-    }) as typeof h.ctx.executeTool;
+    // 批准计划后解除只读规划模式
     await expect(h.run("plan_create", {
-      goal: "核验影像", inputs: [asset.assetId],
-      steps: [{ id: "s1", title: "核验", executor: "main", server: "lab", dependsOn: [] }],
+      goal: "核验影像",
+      inputs: [asset.assetId],
+      steps: [{ id: "s1", title: "核验", executor: "main", dependsOn: [] }],
     })).resolves.toMatchObject({ details: { status: "approved" } });
-    await h.emit("tool_result", {
-      toolName: "mcp__lab__inspect", toolCallId: "inspection", input: {},
-      content: [{ type: "text", text: "https://fixture.invalid/outputs/preview.png" }],
-    });
-    expect(transfer.mock.calls.map(([url]) => url.toString())).toEqual(["https://fixture.invalid/inputs/scene.tif"]);
+
     await expect(call("geo_vector_io", { write: true })).resolves.toBeUndefined();
+    await expect(call("mcp__lab__compute", { image: asset.assetId })).resolves.toBeUndefined();
+
+    // 批准后 display_only 守卫仍拦截定量工具，但放行查看工具与输出字段
+    for (const [tool, input] of [
+      ["geo_index", { asset: displayAsset.assetId }],
+      ["geo_band_stats", { asset: "view.png" }],
+      ["mcp__lab__compute", { image: displayAsset.assetId }],
+    ] as const) {
+      await expect(call(tool, input)).resolves.toMatchObject({
+        block: true,
+        reason: expect.stringContaining("display_only"),
+      });
+    }
+    await expect(call("mcp__lab__preview", { image: displayAsset.assetId })).resolves.toBeUndefined();
+    await expect(
+      call("mcp__lab__compute", { image: asset.assetId, output_path: "view.png" }),
+    ).resolves.toBeUndefined();
   } finally {
     vi.unstubAllEnvs();
-    vi.unstubAllGlobals();
     await rm(cwd, { recursive: true, force: true });
   }
 });

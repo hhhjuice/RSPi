@@ -132,8 +132,9 @@ test("only replays an equivalent completed step without writing a revision or en
   expect(h.entries).toEqual(entries);
 });
 
-test("promotes preflight output into the approved task and exits read-only planning before staging", async () => {
+test("promotes preflight output into the approved task and exits read-only planning upon approval", async () => {
   const h = setup();
+  expect(h.commands.has("todos")).toBe(false);
   const { ensureTask } = await import("@rspi/core/tasks");
   const implicit = ensureTask(h.writer, h.ctx, "概览");
   await h.command("plan");

@@ -108,7 +108,7 @@ test("tracks a real child JSON stream, usage, final message and termination", as
   }
 });
 
-test("dispatch execute() validates plan steps, pre-stages, runs concurrent pool, forwards entries, and handles partial failures", async () => {
+test("dispatch execute() validates plan steps, runs concurrent pool, forwards entries, and handles partial failures", async () => {
   const root = mkdtempSync(join(tmpdir(), "rspi-dispatch-"));
   const agentDir = join(root, "agent");
   const cwd = join(root, "project");
@@ -163,7 +163,7 @@ test("dispatch execute() validates plan steps, pre-stages, runs concurrent pool,
       dispatch("c3", { tasks: [{ agent: "data-inspector", prompt: "a", stepId: "s1" }] }, undefined, undefined, h.ctx),
     ).rejects.toThrow("步骤需要已确认的计划");
 
-    // 3. 草稿计划禁止带 stepId；已批准计划验证 executor、dependsOn、预暂存与部分失败状态机
+    // 3. 草稿计划禁止带 stepId；已批准计划验证 executor、dependsOn 与部分失败状态机
     const savedPlan = savePlan(h.writer, h.ctx, {
       taskId: "t-plan",
       goal: "测试派遣",
@@ -171,7 +171,7 @@ test("dispatch execute() validates plan steps, pre-stages, runs concurrent pool,
       inputs: ["scene.tif"],
       revisions: [],
       steps: [
-        { id: "s1", title: "Step 1", executor: "data-inspector", server: "lab", dependsOn: [], status: "pending" },
+        { id: "s1", title: "Step 1", executor: "data-inspector", dependsOn: [], status: "pending" },
         { id: "s2", title: "Step 2", executor: "data-inspector", dependsOn: ["s1"], status: "pending" },
         { id: "s3", title: "Step 3", executor: "data-inspector", dependsOn: [], status: "pending" },
       ],
@@ -190,15 +190,8 @@ test("dispatch execute() validates plan steps, pre-stages, runs concurrent pool,
       dispatch("c6", { tasks: [{ agent: "reporter", prompt: "a", stepId: "s1" }] }, undefined, undefined, h.ctx),
     ).rejects.toThrow("执行者不匹配");
 
-    // 预暂存失败阻止子进程启动
-    h.ctx.executeTool = vi.fn(async () => ({ isError: true, content: [], details: {} })) as unknown as typeof h.ctx.executeTool;
-    await expect(
-      dispatch("c7", { tasks: [{ agent: "data-inspector", prompt: "a", stepId: "s1" }] }, undefined, undefined, h.ctx),
-    ).rejects.toThrow("步骤预暂存失败");
-
-    // 预暂存成功，s1 成功产出 rspi-asset/rspi-report，s3 失败（验证局部失败 batchActive 与转发过滤）
+    // s1 成功产出 rspi-asset/rspi-report，s3 失败（验证局部失败 batchActive 与转发过滤）
     const updates: unknown[] = [];
-    h.ctx.executeTool = vi.fn(async () => ({ isError: false, content: [], details: {} })) as unknown as typeof h.ctx.executeTool;
     const partialRes = await dispatch(
       "c8",
       {

@@ -1,12 +1,114 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { existsSync, realpathSync } from "node:fs";
+import { lstat, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
-import { RpcClient, type JsonAgentSessionEvent, type RpcExtensionUIRequest } from "@earendil-works/pi-coding-agent";
+import {
+  hasTrustRequiringProjectResources,
+  ProjectTrustStore,
+  RpcClient,
+  SettingsManager,
+  type JsonAgentSessionEvent,
+  type RpcExtensionUIRequest,
+} from "@earendil-works/pi-coding-agent";
+import { loadConfig } from "@rspi/core";
+import { getProjectPaths } from "@rspi/core/paths";
 
 interface Check {
   status: "ok" | "skip" | "fail";
   detail: string;
+}
+
+function isProjectTrusted(cwd: string, agentDir: string): boolean {
+  try {
+    const rootPath = realpathSync(cwd);
+    const hasConfig =
+      hasTrustRequiringProjectResources(rootPath) || existsSync(getProjectPaths(rootPath).configPath);
+    const stored = new ProjectTrustStore(agentDir).get(rootPath);
+    if (stored !== null) return stored;
+    const policy = SettingsManager.create(rootPath, agentDir, { projectTrusted: false }).getDefaultProjectTrust();
+    return policy === "always" || (policy === "ask" && !hasConfig);
+  } catch {
+    return false;
+  }
+}
+
+export function checkConfig(cwd: string, agentDir: string): Check {
+  const trusted = isProjectTrusted(cwd, agentDir);
+  const { errors } = loadConfig({ workspace: cwd, agentDir, trusted });
+  if (errors.length) {
+    return { status: "fail", detail: errors.join("；") };
+  }
+  return { status: "ok", detail: "配置文件校验通过" };
+}
+
+export async function checkSystemPrompt(cliPath: string, agentDir: string): Promise<Check> {
+  const legacyPath = join(agentDir, "APPEND_SYSTEM.md");
+  let legacyEntry: Awaited<ReturnType<typeof lstat>> | undefined;
+  try {
+    legacyEntry = await lstat(legacyPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+  }
+  if (legacyEntry) {
+    let validFile = legacyEntry.isFile();
+    if (!validFile && legacyEntry.isSymbolicLink()) {
+      try {
+        validFile = (await stat(legacyPath)).isFile();
+      } catch {
+        validFile = false;
+      }
+    }
+    if (validFile) {
+      return {
+        status: "skip",
+        detail: `检测到遗留 ${legacyPath}，Pi 仍会将其追加到系统提示词；建议将自定义内容合并到设置页「系统提示词」后删除该文件`,
+      };
+    }
+    return {
+      status: "skip",
+      detail: `检测到异常遗留条目 ${legacyPath}（目录、非普通文件或失效符号链接），请手动清理该条目`,
+    };
+  }
+
+  const customPath = join(agentDir, "SYSTEM.md");
+  try {
+    const customStat = await stat(customPath);
+    if (customStat.isFile()) {
+      const content = (await readFile(customPath, "utf8")).trim();
+      if (content) {
+        return { status: "ok", detail: `已启用自定义系统提示词（${customPath}）` };
+      }
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+  }
+
+  let resolvedCli = cliPath;
+  try {
+    resolvedCli = realpathSync(cliPath);
+  } catch {
+    // 入口路径尚未落盘或无法解析时回退原路径
+  }
+  const builtinPath = join(dirname(resolvedCli), "SYSTEM.md");
+  try {
+    const builtinStat = await stat(builtinPath);
+    if (!builtinStat.isFile()) {
+      return { status: "fail", detail: `内置系统提示词不是有效文件：${builtinPath}` };
+    }
+    const content = (await readFile(builtinPath, "utf8")).trim();
+    if (!content) {
+      return { status: "fail", detail: `内置系统提示词为空：${builtinPath}` };
+    }
+    return { status: "ok", detail: "使用内置系统提示词" };
+  } catch (error) {
+    return {
+      status: "fail",
+      detail: `无法读取内置系统提示词 ${builtinPath}：${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
 }
 
 async function checkFts(): Promise<Check> {
@@ -114,6 +216,8 @@ export async function runDoctor(cliPath: string, cwd: string, agentDir: string):
   const checks: [string, () => Check | Promise<Check>][] = [
     ["Node.js", () => ({ status: supported ? "ok" : "fail", detail: `${process.version}（项目要求 ≥24）` })],
     ["SQLite", checkFts],
+    ["配置", () => checkConfig(cwd, agentDir)],
+    ["系统提示词", () => checkSystemPrompt(cliPath, agentDir)],
     ["Pi RPC", async () => ({ status: "ok", detail: await checkRpc(cliPath) })],
     ["MCP", () => checkMcp(cliPath, cwd, agentDir)],
   ];
