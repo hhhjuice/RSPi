@@ -6,17 +6,12 @@ import type { SubsolarPoint } from "./solar";
 export interface BackdropPalette {
   land: [number, number, number];
   ocean: [number, number, number];
-  primary: [number, number, number];
-  ripple: [number, number, number];
   isDark: boolean;
 }
 
 export interface RenderFrameState {
-  timeSec: number;
   driftDeg: number;
-  breath: number;
   subsolar: SubsolarPoint;
-  ripples: Float32Array;
   fit: ViewportFit;
   dpr: number;
   palette: BackdropPalette;
@@ -50,18 +45,14 @@ export function parseCssColor(input: string, fallback: [number, number, number])
 export function readPaletteFromDocument(isDark: boolean): BackdropPalette {
   const fallbackLand: [number, number, number] = isDark ? [0.8, 0.9, 0.94] : [0.18, 0.24, 0.31];
   const fallbackOcean: [number, number, number] = isDark ? [0.14, 0.28, 0.37] : [0.55, 0.62, 0.68];
-  const fallbackPrimary: [number, number, number] = isDark ? [0.37, 0.83, 0.88] : [0.055, 0.486, 0.604];
-  const ripple: [number, number, number] = isDark ? [0.68, 0.94, 0.98] : [0.055, 0.486, 0.604];
 
   if (typeof window === "undefined" || typeof document === "undefined") {
-    return { land: fallbackLand, ocean: fallbackOcean, primary: fallbackPrimary, ripple, isDark };
+    return { land: fallbackLand, ocean: fallbackOcean, isDark };
   }
   const style = window.getComputedStyle(document.documentElement);
   return {
     land: parseCssColor(style.getPropertyValue("--particle-land"), fallbackLand),
     ocean: parseCssColor(style.getPropertyValue("--particle-ocean"), fallbackOcean),
-    primary: parseCssColor(style.getPropertyValue("--primary"), fallbackPrimary),
-    ripple,
     isDark,
   };
 }
@@ -120,14 +111,9 @@ function resolveUniforms(gl: WebGL2RenderingContext, program: WebGLProgram) {
     scale: gl.getUniformLocation(program, "uScale"),
     yCenter: gl.getUniformLocation(program, "uYCenter"),
     driftDeg: gl.getUniformLocation(program, "uDriftDeg"),
-    time: gl.getUniformLocation(program, "uTime"),
-    breath: gl.getUniformLocation(program, "uBreath"),
     subsolar: gl.getUniformLocation(program, "uSubsolar"),
-    ripples: gl.getUniformLocation(program, "uRipples"),
     landColor: gl.getUniformLocation(program, "uLandColor"),
     oceanColor: gl.getUniformLocation(program, "uOceanColor"),
-    primaryColor: gl.getUniformLocation(program, "uPrimaryColor"),
-    rippleColor: gl.getUniformLocation(program, "uRippleColor"),
     isDark: gl.getUniformLocation(program, "uIsDark"),
   };
 }
@@ -158,13 +144,11 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, gl: WebGL2RenderingConte
 
     gl.bindVertexArray(nextVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, nextVbo);
-    const stride = 4 * Float32Array.BYTES_PER_ELEMENT;
+    const stride = 3 * Float32Array.BYTES_PER_ELEMENT;
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, stride, 0);
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 1, gl.FLOAT, false, stride, 2 * Float32Array.BYTES_PER_ELEMENT);
-    gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, stride, 3 * Float32Array.BYTES_PER_ELEMENT);
     gl.bindVertexArray(null);
 
     program = nextProgram;
@@ -251,15 +235,10 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, gl: WebGL2RenderingConte
       gl.uniform1f(u.scale, frame.fit.scale);
       gl.uniform1f(u.yCenter, frame.fit.yCenter);
       gl.uniform1f(u.driftDeg, frame.driftDeg);
-      gl.uniform1f(u.time, frame.timeSec);
-      gl.uniform1f(u.breath, frame.breath);
       gl.uniform2f(u.subsolar, frame.subsolar.lonDeg, frame.subsolar.latDeg);
-      gl.uniform4fv(u.ripples, frame.ripples);
 
       gl.uniform3fv(u.landColor, frame.palette.land);
       gl.uniform3fv(u.oceanColor, frame.palette.ocean);
-      gl.uniform3fv(u.primaryColor, frame.palette.primary);
-      gl.uniform3fv(u.rippleColor, frame.palette.ripple);
       gl.uniform1f(u.isDark, frame.palette.isDark ? 1 : 0);
 
       gl.drawArrays(gl.POINTS, 0, particleCount);
@@ -326,7 +305,7 @@ function createCanvas2DFallback(canvas: HTMLCanvasElement): OceanRenderer | null
       const oceanStyle = rgbToCss(frame.palette.ocean, 0.3);
 
       for (let i = 0; i < count; i++) {
-        const base = i * 4;
+        const base = i * 3;
         const lon = buffer[base];
         const lat = buffer[base + 1];
         const kind = buffer[base + 2];

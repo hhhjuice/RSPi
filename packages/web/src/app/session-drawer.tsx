@@ -14,7 +14,6 @@ export function SessionDrawer({ open, onOpenChange }: SessionDrawerProps) {
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim animate-fade-in" />
         <DialogPrimitive.Content
-          data-glass=""
           style={{ width: Math.max(DEFAULT_SIDEBAR_WIDTH, 288) }}
           className="glass-strong animate-drawer-in fixed bottom-3 left-3 top-3 z-50 flex max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-3xl text-foreground focus:outline-none"
         >

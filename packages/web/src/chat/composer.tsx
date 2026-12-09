@@ -8,8 +8,6 @@ import {
   useState,
   ViewTransition,
 } from "react";
-import { BACKDROP_CONFIG } from "@/backdrop/config";
-import { emitBackdropRipple } from "@/backdrop/use-backdrop-bridge";
 import {
   ArrowUp,
   File as FileIcon,
@@ -164,7 +162,6 @@ export function Composer({
   const [modelSupportsVision, setModelSupportsVision] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const boxRef = useRef<HTMLElement | null>(null);
 
   const queue = useChatStore((s) => s.queue);
   const editorPrefill = useUiRequestStore((s) => s.editorPrefill);
@@ -264,18 +261,6 @@ export function Composer({
           .map((item) => item.image)
           .filter((img): img is NonNullable<UploadedComposerFile["image"]> => Boolean(img))
       : [];
-
-    // 欢迎态发送首条消息时，从输入框中心向粒子海荡开一圈涟漪
-    if (!sessionId && boxRef.current) {
-      const rect = boxRef.current.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        emitBackdropRipple(
-          rect.left + rect.width * 0.5,
-          rect.top + rect.height * 0.5,
-          BACKDROP_CONFIG.rippleClickAmp,
-        );
-      }
-    }
 
     setSending(true);
     try {
@@ -462,7 +447,6 @@ export function Composer({
 
         <ViewTransition name="composer">
           <GlassPanel
-            ref={boxRef}
             strength="strong"
             onDragOver={(e) => {
               if (disabled || !projectId) return;

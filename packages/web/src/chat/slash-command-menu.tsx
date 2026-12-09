@@ -71,7 +71,6 @@ export function SlashCommandMenu({
       ref={containerRef}
       role="listbox"
       aria-label="快捷命令列表"
-      data-glass=""
       className="glass-strong animate-popover-in absolute inset-x-0 bottom-full z-30 mb-2 rounded-2xl p-2"
     >
       {!onReferenceClick && uploadAction}

@@ -187,15 +187,15 @@ body,
 
   .glass {
     background-color: var(--surface);
-    backdrop-filter: blur(28px) saturate(160%);
-    -webkit-backdrop-filter: blur(28px) saturate(160%);
+    backdrop-filter: blur(28px);
+    -webkit-backdrop-filter: blur(28px);
     box-shadow: var(--glass-shadow);
   }
 
   .glass-strong {
     background-color: var(--surface-strong);
-    backdrop-filter: blur(36px) saturate(180%);
-    -webkit-backdrop-filter: blur(36px) saturate(180%);
+    backdrop-filter: blur(36px);
+    -webkit-backdrop-filter: blur(36px);
     box-shadow: var(--overlay-shadow);
   }
 
@@ -213,28 +213,6 @@ body,
     mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
     pointer-events: none;
     z-index: 30;
-  }
-
-  /* 跟随光标流过边框的微弱镜面反光 */
-  .glass::after,
-  .glass-strong::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    padding: 1px;
-    background: radial-gradient(
-      180px circle at var(--mx, -999px) var(--my, -999px),
-      var(--primary),
-      transparent 70%
-    );
-    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-    -webkit-mask-composite: xor;
-    mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
-    opacity: var(--sheen, 0);
-    transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
-    pointer-events: none;
-    z-index: 31;
   }
 
   @supports not (backdrop-filter: blur(1px)) {
@@ -409,8 +387,8 @@ body,
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--surface-strong);
-  backdrop-filter: blur(20px) saturate(160%);
-  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
   box-shadow: var(--overlay-shadow);
 }
 .rspi-map-canvas .ol-zoom button {

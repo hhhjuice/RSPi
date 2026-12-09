@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAppearanceStore } from "@/stores/appearance-store";
 import { BACKDROP_CONFIG } from "./config";
 import { buildParticleField, type ParticleField } from "./particle-field";
@@ -10,18 +10,7 @@ import {
   type OceanRenderer,
   readPaletteFromDocument,
 } from "./renderer";
-import { RipplePool } from "./ripple-pool";
 import { getSubsolarPoint, type SubsolarPoint } from "./solar";
-import { useBackdropBridge } from "./use-backdrop-bridge";
-
-const BLOCKED_TARGET_SELECTOR =
-  "[data-glass], [role='dialog'], [data-radix-popper-content-wrapper]";
-
-/** 判断指针事件是否命中裸露背景（未落在任何玻璃面板、弹窗或浮层菜单上）。 */
-export function isExposedBackdropTarget(target: EventTarget | null): boolean {
-  if (!target || typeof (target as Element).closest !== "function") return true;
-  return !(target as Element).closest(BLOCKED_TARGET_SELECTOR);
-}
 
 function getReducedMotion(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
@@ -30,11 +19,9 @@ function getReducedMotion(): boolean {
 
 export interface OceanBackdropProps {
   stage: RenderStage;
-  /** 仅用于测试注入或检查涟漪触发事件。 */
-  onRippleSpawn?: (x: number, y: number, amp: number) => void;
 }
 
-export function OceanBackdrop({ stage, onRippleSpawn }: OceanBackdropProps) {
+export function OceanBackdrop({ stage }: OceanBackdropProps) {
   const motion = useAppearanceStore((s) => s.motion);
   const resolvedTheme = useAppearanceStore((s) => s.resolvedTheme);
   const autoDegraded = useAppearanceStore((s) => s.autoDegraded);
@@ -46,12 +33,7 @@ export function OceanBackdrop({ stage, onRippleSpawn }: OceanBackdropProps) {
   const fitRef = useRef<ViewportFit | null>(null);
   const paletteRef = useRef<BackdropPalette>(readPaletteFromDocument(resolvedTheme === "dark"));
   const subsolarRef = useRef<SubsolarPoint>(getSubsolarPoint());
-  const ripplesRef = useRef(new RipplePool());
-  const clockStartRef = useRef<number>(typeof performance !== "undefined" ? performance.now() : 0);
-  const breathRef = useRef(0);
   const driftDegRef = useRef(0);
-  const onRippleSpawnRef = useRef(onRippleSpawn);
-  onRippleSpawnRef.current = onRippleSpawn;
 
   const [webglSupported, setWebglSupported] = useState(true);
   const [preferCanvas2D, setPreferCanvas2D] = useState(false);
@@ -60,15 +42,6 @@ export function OceanBackdrop({ stage, onRippleSpawn }: OceanBackdropProps) {
   const [pageVisible, setPageVisible] = useState(
     () => typeof document === "undefined" || document.visibilityState !== "hidden",
   );
-
-  const nowSec = () => ((typeof performance !== "undefined" ? performance.now() : 0) - clockStartRef.current) / 1000;
-
-  const spawnRipple = useCallback((x: number, y: number, amp: number) => {
-    ripplesRef.current.spawn(x, y, amp, nowSec());
-    onRippleSpawnRef.current?.(x, y, amp);
-  }, []);
-
-  const signalRef = useBackdropBridge(spawnRipple);
 
   // 监听系统 prefers-reduced-motion 与页面可见性
   useEffect(() => {
@@ -119,17 +92,14 @@ export function OceanBackdrop({ stage, onRippleSpawn }: OceanBackdropProps) {
     if (quality.mode === "static" && rendererRef.current && fitRef.current) {
       const dpr = Math.min(window.devicePixelRatio || 1, BACKDROP_CONFIG.maxDpr);
       rendererRef.current.render({
-        timeSec: nowSec(),
         driftDeg: driftDegRef.current,
-        breath: 0,
         subsolar: subsolarRef.current,
-        ripples: ripplesRef.current.data,
         fit: fitRef.current,
         dpr,
         palette: paletteRef.current,
       });
     }
-  }, [resolvedTheme, quality.mode, signalRef]);
+  }, [resolvedTheme, quality.mode]);
 
   // 初始化渲染器与窗口 resize 监听
   useEffect(() => {
@@ -163,11 +133,8 @@ export function OceanBackdrop({ stage, onRippleSpawn }: OceanBackdropProps) {
         useAppearanceStore.getState().resolvedTheme === "dark",
       );
       renderer.render({
-        timeSec: nowSec(),
         driftDeg: driftDegRef.current,
-        breath: breathRef.current,
         subsolar: subsolarRef.current,
-        ripples: ripplesRef.current.data,
         fit,
         dpr,
         palette: paletteRef.current,
@@ -212,32 +179,7 @@ export function OceanBackdrop({ stage, onRippleSpawn }: OceanBackdropProps) {
       renderer.dispose();
       rendererRef.current = null;
     };
-  }, [motion, signalRef, preferCanvas2D, canvasEpoch]);
-
-  // 裸露背景指针监听（仅在未关闭背景时挂载）
-  useEffect(() => {
-    if (quality.mode !== "animate") return;
-
-    const onPointerDown = (e: PointerEvent) => {
-      if (!isExposedBackdropTarget(e.target)) return;
-      spawnRipple(e.clientX, e.clientY, BACKDROP_CONFIG.rippleClickAmp);
-    };
-
-    const onPointerMove = (e: PointerEvent) => {
-      if (!isExposedBackdropTarget(e.target)) return;
-      const spawned = ripplesRef.current.spawnTrail(e.clientX, e.clientY, nowSec());
-      if (spawned) {
-        onRippleSpawnRef.current?.(e.clientX, e.clientY, BACKDROP_CONFIG.rippleTrailAmp);
-      }
-    };
-
-    window.addEventListener("pointerdown", onPointerDown, { passive: true });
-    window.addEventListener("pointermove", onPointerMove, { passive: true });
-    return () => {
-      window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("pointermove", onPointerMove);
-    };
-  }, [quality.mode, spawnRipple]);
+  }, [motion, preferCanvas2D, canvasEpoch]);
 
   // 主渲染循环（带帧率上限与低帧率自动降级）
   useEffect(() => {
@@ -249,11 +191,8 @@ export function OceanBackdrop({ stage, onRippleSpawn }: OceanBackdropProps) {
     if (quality.mode === "static") {
       const dpr = Math.min(window.devicePixelRatio || 1, BACKDROP_CONFIG.maxDpr);
       renderer.render({
-        timeSec: nowSec(),
         driftDeg: driftDegRef.current,
-        breath: 0,
         subsolar: subsolarRef.current,
-        ripples: ripplesRef.current.data,
         fit,
         dpr,
         palette: paletteRef.current,
@@ -277,11 +216,8 @@ export function OceanBackdrop({ stage, onRippleSpawn }: OceanBackdropProps) {
       const dtSec = lastRafMs === undefined ? 0.016 : Math.min(0.1, (nowMs - lastRafMs) / 1000);
       lastRafMs = nowMs;
 
-      // 连续累积漂移和呼吸平滑值
+      // 连续缓慢向东循环漂移
       driftDegRef.current = (driftDegRef.current + BACKDROP_CONFIG.driftDegPerSec * dtSec) % 360;
-      const targetBreath = signalRef.current.running ? 1 : 0;
-      const breathStep = Math.min(1, dtSec / 0.6);
-      breathRef.current += (targetBreath - breathRef.current) * breathStep;
 
       // 三栏态限帧（30fps）
       if (minFrameMs > 0 && lastDrawMs > 0 && nowMs - lastDrawMs < minFrameMs - 1) {
@@ -293,16 +229,10 @@ export function OceanBackdrop({ stage, onRippleSpawn }: OceanBackdropProps) {
       const currentRenderer = rendererRef.current;
       if (!currentFit || !currentRenderer) return;
 
-      const t = (nowMs - clockStartRef.current) / 1000;
-      ripplesRef.current.prune(t);
       const dpr = Math.min(window.devicePixelRatio || 1, BACKDROP_CONFIG.maxDpr);
-
       currentRenderer.render({
-        timeSec: t,
         driftDeg: driftDegRef.current,
-        breath: breathRef.current,
         subsolar: subsolarRef.current,
-        ripples: ripplesRef.current.data,
         fit: currentFit,
         dpr,
         palette: paletteRef.current,
@@ -313,7 +243,7 @@ export function OceanBackdrop({ stage, onRippleSpawn }: OceanBackdropProps) {
     return () => {
       window.cancelAnimationFrame(rafId);
     };
-  }, [quality.mode, quality.fpsCap, setAutoDegraded, signalRef]);
+  }, [quality.mode, quality.fpsCap, setAutoDegraded]);
 
   if (motion === "off") return null;
 

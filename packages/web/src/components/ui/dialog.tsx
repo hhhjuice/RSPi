@@ -30,7 +30,6 @@ export function DialogContent({
     <DialogPortal>
       <DialogOverlay />
       <DialogPrimitive.Content
-        data-glass=""
         className={cn(
           "glass-strong fixed left-1/2 top-1/2 z-50 grid max-h-[88vh] w-[calc(100%-32px)] max-w-lg -translate-x-1/2 -translate-y-1/2 grid-cols-1 gap-6 overflow-y-auto rounded-4xl p-8 text-foreground animate-popover-in focus:outline-none",
           className,

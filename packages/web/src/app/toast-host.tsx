@@ -32,7 +32,6 @@ export function ToastHost() {
       {notifications.slice(-4).map((item) => (
         <div
           key={item.id}
-          data-glass=""
           className="glass-strong group animate-popover-in pointer-events-auto flex items-start gap-3 rounded-2xl px-4 py-3 text-sm text-foreground"
         >
           {item.level === "error" ? (

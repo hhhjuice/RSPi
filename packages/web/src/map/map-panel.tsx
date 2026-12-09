@@ -365,7 +365,6 @@ export function MapPanel({ projectId }: { projectId: string }) {
         <div
           role="group"
           aria-label="底图切换"
-          data-glass=""
           className="glass-strong pointer-events-auto inline-flex items-center gap-1 rounded-xl p-1"
         >
           {basemapOptions.map((opt) => (
@@ -397,7 +396,6 @@ export function MapPanel({ projectId }: { projectId: string }) {
           <div
             role="group"
             aria-label={state.basemap === "osm" ? "在线地图样式" : "天地图样式"}
-            data-glass=""
             className="glass-strong pointer-events-auto inline-flex items-center gap-1 rounded-xl p-1"
           >
             {mapStyleOptions.map((opt) => (
@@ -482,7 +480,6 @@ export function MapPanel({ projectId }: { projectId: string }) {
 
       {layersOpen && state.layers.length > 0 && (
         <div
-          data-glass=""
           className="glass-strong animate-popover-in absolute bottom-4 left-4 z-10 flex max-h-[52%] w-72 max-w-[calc(100%-96px)] flex-col rounded-2xl p-2"
         >
           <div className="flex h-10 shrink-0 items-center justify-between gap-2 pl-3">

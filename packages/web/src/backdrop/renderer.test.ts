@@ -9,16 +9,14 @@ import {
 } from "./renderer.js";
 
 function makeField(count = 2): ParticleField {
-  const buffer = new Float32Array(count * 4);
+  const buffer = new Float32Array(count * 3);
   buffer[0] = 116.4;
   buffer[1] = 39.9;
   buffer[2] = 1; // land
-  buffer[3] = 0.2;
   if (count > 1) {
-    buffer[4] = -120;
-    buffer[5] = -10;
-    buffer[6] = 0; // ocean
-    buffer[7] = 0.8;
+    buffer[3] = -120;
+    buffer[4] = -10;
+    buffer[5] = 0; // ocean
   }
   return {
     buffer,
@@ -30,18 +28,13 @@ function makeField(count = 2): ParticleField {
 
 function makeFrame(): RenderFrameState {
   return {
-    timeSec: 1.5,
     driftDeg: 2,
-    breath: 0.4,
     subsolar: { lonDeg: 100, latDeg: 15 },
-    ripples: new Float32Array(16),
     fit: fitCover(800, 600),
     dpr: 2,
     palette: {
       land: [0.2, 0.3, 0.4],
       ocean: [0.1, 0.2, 0.3],
-      primary: [0.05, 0.5, 0.6],
-      ripple: [0.05, 0.5, 0.6],
       isDark: false,
     },
   };
@@ -141,19 +134,16 @@ describe("backdrop/renderer", () => {
   test("readPaletteFromDocument 读取自定义 CSS 变量并按主题回退默认值", () => {
     document.documentElement.style.setProperty("--particle-land", "#ff0000");
     document.documentElement.style.setProperty("--particle-ocean", "rgb(0, 255, 0)");
-    document.documentElement.style.setProperty("--primary", "invalid-color");
 
     const light = readPaletteFromDocument(false);
     expect(light.land).toEqual([1, 0, 0]);
     expect(light.ocean).toEqual([0, 1, 0]);
-    expect(light.primary).toEqual([0.055, 0.486, 0.604]);
     expect(light.isDark).toBe(false);
 
     document.documentElement.style.cssText = "";
     const dark = readPaletteFromDocument(true);
     expect(dark.land).toEqual([0.8, 0.9, 0.94]);
     expect(dark.ocean).toEqual([0.14, 0.28, 0.37]);
-    expect(dark.primary).toEqual([0.37, 0.83, 0.88]);
     expect(dark.isDark).toBe(true);
   });
 

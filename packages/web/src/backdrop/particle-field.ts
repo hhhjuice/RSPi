@@ -3,7 +3,7 @@ import { decodeLandMask, LAND_MASK_HEIGHT, LAND_MASK_WIDTH } from "./land-mask";
 import { MILLER_Y_MAX, millerYToLatDeg, type ViewportFit } from "./projection";
 
 export interface ParticleField {
-  /** 每个粒子占 4 个 float：[lonDeg, latDeg, kindAndEdge, seed]。 */
+  /** 每个粒子占 3 个 float：[lonDeg, latDeg, kindAndEdge]。 */
   buffer: Float32Array;
   count: number;
   landCount: number;
@@ -54,13 +54,13 @@ export function buildParticleField(fit: ViewportFit): ParticleField {
   const dLon = 360 / cols;
   const dY = (2 * Math.PI) / cols;
 
-  // 仅生成可视纬度带（上下各留 2 行缓冲，防止涟漪位移露边）
+  // 仅生成可视纬度带（上下各留 2 行缓冲，防止漂移与投影边界露边）
   const yTop = Math.min(MILLER_Y_MAX, fit.yVisibleTop + dY * 2);
   const yBottom = Math.max(-MILLER_Y_MAX, fit.yVisibleBottom - dY * 2);
   const rows = Math.max(24, Math.ceil((yTop - yBottom) / dY));
 
   const maxParticles = cols * rows;
-  const raw = new Float32Array(maxParticles * 4);
+  const raw = new Float32Array(maxParticles * 3);
   let count = 0;
   let landCount = 0;
   let oceanCount = 0;
@@ -73,15 +73,13 @@ export function buildParticleField(fit: ViewportFit): ParticleField {
     for (let c = 0; c < cols; c++) {
       const lonDeg = -180 + (c + 0.5) * dLon;
       const isLand = sampleMask(mask, lonDeg, y) === 1;
-      const seed = hash2d(c, r, 1);
 
       if (isLand) {
         const coast = isCoastline(mask, lonDeg, y, dLon, dY);
-        const base = count * 4;
+        const base = count * 3;
         raw[base] = lonDeg;
         raw[base + 1] = latDeg;
         raw[base + 2] = coast ? 1.0 : 0.75;
-        raw[base + 3] = seed;
         count++;
         landCount++;
       } else {
@@ -89,11 +87,10 @@ export function buildParticleField(fit: ViewportFit): ParticleField {
         if (keep < BACKDROP_CONFIG.oceanKeepRatio) {
           const jx = (hash2d(c, r, 3) - 0.5) * dLon * 0.65;
           const jy = (hash2d(c, r, 4) - 0.5) * dY * 0.65;
-          const base = count * 4;
+          const base = count * 3;
           raw[base] = lonDeg + jx;
           raw[base + 1] = millerYToLatDeg(Math.max(-MILLER_Y_MAX, Math.min(MILLER_Y_MAX, y + jy)));
           raw[base + 2] = 0.0;
-          raw[base + 3] = seed;
           count++;
           oceanCount++;
         }
@@ -102,7 +99,7 @@ export function buildParticleField(fit: ViewportFit): ParticleField {
   }
 
   return {
-    buffer: raw.subarray(0, count * 4),
+    buffer: raw.subarray(0, count * 3),
     count,
     landCount,
     oceanCount,

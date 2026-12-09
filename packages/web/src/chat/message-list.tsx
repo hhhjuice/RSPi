@@ -313,7 +313,6 @@ export function MessageList({ children, readOnly = false, onStarterSelect }: Mes
           <button
             type="button"
             aria-label="回到底部"
-            data-glass=""
             onClick={scrollToBottom}
             className="glass-strong pointer-events-auto flex size-10 items-center justify-center rounded-full text-foreground transition-colors hover:bg-fill cursor-pointer"
           >

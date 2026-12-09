@@ -168,7 +168,6 @@ export function ToolPicker({
         <div
           role="listbox"
           aria-label={`${ariaLabel}候选列表`}
-          data-glass=""
           className="glass-strong absolute left-0 right-0 top-full z-50 mt-2 max-h-72 overflow-y-auto rounded-2xl p-2"
         >
           {showCustomAction && (
@@ -357,7 +356,6 @@ export function ToolMultiPicker({
             role="listbox"
             aria-multiselectable="true"
             aria-label="可选工具列表"
-            data-glass=""
             className="glass-strong absolute left-0 right-0 top-full z-50 mt-2 max-h-60 overflow-y-auto rounded-2xl p-2"
           >
             {trimmed && !items.some((item) => item.id === trimmed) && (

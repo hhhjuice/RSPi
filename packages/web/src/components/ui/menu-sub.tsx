@@ -305,7 +305,6 @@ export function CascadeMenu({
         ref={rootRef}
         role="menu"
         aria-label={ariaLabel}
-        data-glass=""
         onScroll={() => {
           if (openId && submenuAlign === "start") syncSubmenuTop(openId);
         }}
@@ -366,7 +365,6 @@ export function CascadeMenu({
           ref={subRef}
           role="menu"
           aria-label={openItem.submenuLabel ?? (typeof openItem.label === "string" ? openItem.label : undefined)}
-          data-glass=""
           onPointerEnter={() => intent.enterSubmenu()}
           onPointerMove={() => intent.enterSubmenu()}
           style={submenuAlign === "start" ? { top: submenuTop } : undefined}

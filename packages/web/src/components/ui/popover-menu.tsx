@@ -48,7 +48,6 @@ export function PopoverMenu({
     <div
       ref={ref}
       role="menu"
-      data-glass=""
       className={cn(
         "glass-strong animate-popover-in absolute top-full z-40 mt-1 min-w-[176px] rounded-2xl p-2",
         align === "right" ? "right-0" : "left-0",
