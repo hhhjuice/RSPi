@@ -1,12 +1,12 @@
-import { lstat } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, realpath } from "node:fs/promises";
+import { isAbsolute, join, relative, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { getProjectPaths, getTaskDir, listAssets, openDatabase } from "@rspi/core";
+import { getProjectPaths, getTaskDir, openDatabase } from "@rspi/core";
 import type { ViewOptions } from "@rspi/geo/view";
 import type { Project } from "@rspi/protocol";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
-import { openAllowedFile, resolveAllowedFile } from "../files/paths.js";
+import { fileError, openAllowedFile, resolveAllowedFile } from "../files/paths.js";
 import { cachedView } from "../views/cache.js";
 
 const notFound = () => new HTTPException(404, { message: "未找到记录" });
@@ -34,10 +34,16 @@ async function queryLedger<T>(root: string, read: (db: DatabaseSync) => T): Prom
   } finally { db.close(); }
 }
 
-async function getAsset(project: Project, assetId: string) {
-  const asset = await queryLedger(project.rootPath, db => listAssets(db, project.rootPath, { assetId })[0]);
-  if (!asset) throw notFound();
-  return asset;
+async function lookupAssetHash(rootPath: string, path: string, canonical: string): Promise<string | undefined> {
+  const projectRoot = await realpath(rootPath).catch(fileError);
+  const rel = relative(projectRoot, canonical);
+  const stored = !isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep) ? rel : canonical;
+  return queryLedger(rootPath, db => {
+    const row = db
+      .prepare("SELECT composite_hash FROM assets WHERE local_path IN (?, ?, ?) AND composite_hash IS NOT NULL ORDER BY rowid DESC LIMIT 1")
+      .get(path, canonical, stored) as { composite_hash?: string | null } | undefined;
+    return row?.composite_hash ?? undefined;
+  });
 }
 
 async function taskDocument(root: string, dir: string, name: string) {
@@ -75,12 +81,6 @@ function viewOptions(mode: "window" | "overview", query: Record<string, string>)
 
 export function ledgerRoutes(getProject: (id: string) => Promise<Project>, dataRoots: readonly string[], shutdown?: AbortSignal): Hono {
   const app = new Hono().basePath("/api/projects/:pid");
-  app.get("/assets", async c => {
-    const { rootPath } = await getProject(c.req.param("pid"));
-    const { taskId, kind, q } = c.req.query();
-    return c.json(await queryLedger(rootPath, db => listAssets(db, rootPath, { taskId, kind, q })) ?? []);
-  });
-  app.get("/assets/:aid", async c => c.json(await getAsset(await getProject(c.req.param("pid")), c.req.param("aid"))));
   app.get("/tasks", async c => {
     const { rootPath } = await getProject(c.req.param("pid"));
     const status = c.req.query("status");
@@ -106,12 +106,14 @@ export function ledgerRoutes(getProject: (id: string) => Promise<Project>, dataR
   });
   for (const mode of ["overview", "window"] as const) {
     app.get("/views/" + mode, async c => {
+      if (shutdown?.aborted) throw new HTTPException(503, { message: "视图服务正在关闭" });
       const project = await getProject(c.req.param("pid"));
       const query = c.req.query();
-      if (!query.asset) throw new HTTPException(400, { message: "需要 asset 参数" });
+      if (!query.path) throw new HTTPException(400, { message: "需要 path 参数" });
       const options = viewOptions(mode, query);
-      const asset = await getAsset(project, query.asset);
-      return c.json(await cachedView(project, asset, options, dataRoots, shutdown));
+      const canonical = await resolveAllowedFile(project.rootPath, query.path, dataRoots);
+      const compositeHash = await lookupAssetHash(project.rootPath, query.path, canonical);
+      return c.json(await cachedView(project, { localPath: canonical, ...(compositeHash ? { compositeHash } : {}) }, options, dataRoots, shutdown));
     });
   }
   return app;

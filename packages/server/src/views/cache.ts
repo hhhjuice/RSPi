@@ -9,7 +9,6 @@ import { ensureProjectDirectory, openAllowedFile } from "../files/paths.js";
 
 const cachePath = ".pi/rspi/views-cache";
 const inFlight = new Map<string, Promise<ViewMetadata>>();
-const digestCache = new Map<string, Promise<string>>();
 const sourceWorker = import.meta.url.endsWith(".ts");
 const workerUrl = new URL(sourceWorker ? "./worker.ts" : "./views/worker.js", import.meta.url);
 const maxWorkers = 2;
@@ -98,42 +97,26 @@ async function generate(root: string, dir: string, key: string, file: FileHandle
   } finally { activeWorkers--; }
 }
 
-// Older ledger rows may have no composite hash. Reuse a verified file version across window requests.
-async function fileDigest(file: FileHandle, size: bigint, version: string, shutdown?: AbortSignal) {
-  const previous = digestCache.get(version);
-  if (previous) return previous;
-  const pending = (async () => {
-    const digest = createHash("sha256");
-    const bytes = Buffer.allocUnsafe(256 * 1024);
-    let offset = 0;
-    while (offset < size) {
-      checkRunning(shutdown);
-      const { bytesRead } = await file.read(bytes, 0, bytes.length, offset);
-      if (!bytesRead) throw new HTTPException(409, { message: "读取时影像已修改" });
-      digest.update(bytes.subarray(0, bytesRead));
-      offset += bytesRead;
-    }
-    return digest.digest("hex");
-  })();
-  if (digestCache.size >= 128) digestCache.delete(digestCache.keys().next().value!);
-  digestCache.set(version, pending);
-  try { return await pending; }
-  catch (error) {
-    if (digestCache.get(version) === pending) digestCache.delete(version);
-    throw error;
-  }
-}
-
-export async function cachedView(project: Project, asset: GeoAsset, options: ViewOptions, dataRoots: readonly string[], shutdown?: AbortSignal) {
+export async function cachedView(
+  project: Project,
+  asset: Pick<GeoAsset, "localPath" | "compositeHash">,
+  options: ViewOptions,
+  dataRoots: readonly string[],
+  shutdown?: AbortSignal,
+) {
   checkRunning(shutdown);
   if (!asset.localPath) throw new HTTPException(404, { message: "没有本地影像" });
   const { handle } = await openAllowedFile(project.rootPath, asset.localPath, dataRoots);
   try {
     const info = await handle.stat({ bigint: true });
     const stamp = [info.size, info.mtimeNs, info.ctimeNs].join("/");
-    const hash = asset.compositeHash ?? await fileDigest(handle, info.size, [info.dev, info.ino, stamp].join("/"), shutdown);
+    const identity = [
+      String(info.dev),
+      String(info.ino),
+      ...(asset.compositeHash ? [asset.compositeHash] : []),
+    ];
     const dir = await ensureProjectDirectory(project.rootPath, cachePath);
-    const key = createHash("sha256").update(JSON.stringify([3, hash, stamp, options])).digest("hex");
+    const key = createHash("sha256").update(JSON.stringify([4, identity, stamp, options])).digest("hex");
     const path = join(dir, key);
     let pending = inFlight.get(path);
     if (!pending) {

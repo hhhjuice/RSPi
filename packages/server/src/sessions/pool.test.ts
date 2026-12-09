@@ -49,9 +49,9 @@ it("preserves prompt fields, cumulative usage and idle after settled precedes ac
   const { pool, target } = await setup();
   const session = await pool.open(target);
   const images = [{ type: "image" as const, mimeType: "image/png", data: "AA==" }];
-  await session.dispatch({ type: "prompt", text: "look", attachments: ["asset-a", "asset-b"], images, mode: "steer" });
+  await session.dispatch({ type: "prompt", text: "look", files: ["inputs/scene.tif"], images, mode: "steer" });
   const { entries } = await session.getEntries();
-  expect(entries[0]).toMatchObject({ data: { message: expect.stringMatching(/look\s+@asset-a\s+@asset-b/), images, streamingBehavior: "steer" } });
+  expect(entries[0]).toMatchObject({ data: { message: 'look\n"inputs/scene.tif"', images, streamingBehavior: "steer" } });
   await expect.poll(() => session.state).toMatchObject({ status: "idle", usage: { tokens: { total: 3 }, cost: 0.01 }, model: { provider: "p", modelId: "m" } });
 });
 

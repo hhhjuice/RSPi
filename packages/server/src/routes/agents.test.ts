@@ -20,7 +20,7 @@ beforeEach(async () => {
   cliPath = join(agentDir, "cli-dist", "bin.js");
   await mkdir(join(cwd, ".pi"), { recursive: true });
   await mkdir(join(agentDir, "cli-dist", "agents"), { recursive: true });
-  await writeFile(join(agentDir, "cli-dist", "APPEND_SYSTEM.md"), "Default RSPi prompt.\n");
+  await writeFile(join(agentDir, "cli-dist", "SYSTEM.md"), "Default RSPi prompt.\n");
   await writeFile(
     join(agentDir, "cli-dist", "agents", "data-inspector.md"),
     "---\nname: data-inspector\ndescription: Default inspector\ntools: read,geo_inspect\nmaxTurns: 16\n---\nInspect defaults.\n",
@@ -55,13 +55,14 @@ afterEach(async () => {
 });
 
 describe("agent settings API", () => {
-  it("reads defaults, validates updates, preserves unrelated global rspi.json fields, and resets APPEND_SYSTEM.md", async () => {
+  it("reads defaults, validates updates, preserves unrelated global rspi.json fields, and manages SYSTEM.md lifecycle", async () => {
     const rspiPath = join(agentDir, "rspi.json");
+    const systemPromptPath = join(agentDir, "SYSTEM.md");
     await writeFile(
       rspiPath,
       JSON.stringify({
         map: { tiandituStyle: "vec", tiandituToken: "keep-token" },
-        permissions: { rules: [{ tool: "write", action: "ask" }], bashAllowlist: ["ls"], uploadConfirmBytes: 10 },
+        permissions: { rules: [{ tool: "write", action: "ask" }], bashAllowlist: ["ls"] },
       }),
     );
 
@@ -71,17 +72,27 @@ describe("agent settings API", () => {
       subagent: { maxConcurrency: 4 },
       language: "zh-CN",
       memory: { reflectOnSessionEnd: false },
-      appendSystemPrompt: "Default RSPi prompt.\n",
-      appendSystemPromptCustomized: false,
+      systemPrompt: "Default RSPi prompt.\n",
+      systemPromptCustomized: false,
+    });
+    await expect(readFile(systemPromptPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+    // Reset when SYSTEM.md does not exist should succeed cleanly
+    const resetMissing = await app.request("/api/settings/agent/prompt/reset", { method: "POST" });
+    expect(resetMissing.status).toBe(200);
+    expect(await resetMissing.json()).toMatchObject({
+      systemPrompt: "Default RSPi prompt.\n",
+      systemPromptCustomized: false,
     });
 
-    // Reject unexposed / invalid fields (title, compaction, maxTasks, imageBudget, out-of-range concurrency)
+    // Reject unexposed / invalid / legacy fields
     for (const invalidPayload of [
       { roles: { title: "openai/gpt-4.1-mini" } },
       { roles: { compaction: "openai/gpt-4.1-mini" } },
       { subagent: { maxTasks: 5, maxConcurrency: 4 } },
       { subagent: { maxConcurrency: 5 } },
       { imageBudget: { keep: 4, slack: 2 } },
+      { appendSystemPrompt: "legacy field" },
     ]) {
       const bad = await app.request("/api/settings/agent", {
         method: "PUT",
@@ -91,7 +102,15 @@ describe("agent settings API", () => {
       expect(bad.status).toBe(400);
     }
 
-    // Save valid settings + custom prompt
+    const badPromptType = await app.request("/api/settings/agent", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ systemPrompt: 123 }),
+    });
+    expect(badPromptType.status).toBe(400);
+    expect(await badPromptType.text()).toContain("系统提示词");
+
+    // Save valid settings + custom prompt -> creates SYSTEM.md
     const savedRes = await app.request("/api/settings/agent", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -100,7 +119,7 @@ describe("agent settings API", () => {
         subagent: { maxConcurrency: 2 },
         language: "English",
         memory: { reflectOnSessionEnd: true },
-        appendSystemPrompt: "Custom RSPi prompt.",
+        systemPrompt: "Custom RSPi prompt.",
       }),
     });
     expect(savedRes.status).toBe(200);
@@ -110,33 +129,99 @@ describe("agent settings API", () => {
       subagent: { maxConcurrency: 2 },
       language: "English",
       memory: { reflectOnSessionEnd: true },
-      appendSystemPrompt: "Custom RSPi prompt.\n",
-      appendSystemPromptCustomized: true,
+      systemPrompt: "Custom RSPi prompt.\n",
+      systemPromptCustomized: true,
     });
+    expect(await readFile(systemPromptPath, "utf8")).toBe("Custom RSPi prompt.\n");
 
     // Unrelated keys preserved in rspi.json
     const disk = JSON.parse(await readFile(rspiPath, "utf8"));
     expect(disk.map).toEqual({ tiandituStyle: "vec", tiandituToken: "keep-token" });
     expect(disk.permissions.bashAllowlist).toEqual(["ls"]);
 
-    // Clear vision role back to null
-    const clearedRes = await app.request("/api/settings/agent", {
+    // Saving content matching builtin (after whitespace / CRLF normalization) deletes SYSTEM.md
+    const matchBuiltinRes = await app.request("/api/settings/agent", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roles: { vision: null } }),
+      body: JSON.stringify({ systemPrompt: "  Default RSPi prompt.\r\n  " }),
     });
-    expect(clearedRes.status).toBe(200);
-    const clearedBody = (await clearedRes.json()) as { roles: Record<string, string | null> };
-    expect(clearedBody.roles).toEqual({ vision: null });
+    expect(matchBuiltinRes.status).toBe(200);
+    expect(await matchBuiltinRes.json()).toMatchObject({
+      systemPrompt: "Default RSPi prompt.\n",
+      systemPromptCustomized: false,
+    });
+    await expect(readFile(systemPromptPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
 
-    // Reset prompt back to template
+    // Saving content matching builtin with UTF-8 BOM and bare CR also deletes SYSTEM.md
+    await app.request("/api/settings/agent", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ systemPrompt: "Custom before BOM check" }),
+    });
+    expect(await readFile(systemPromptPath, "utf8")).toBe("Custom before BOM check\n");
+    const matchBomCrRes = await app.request("/api/settings/agent", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ systemPrompt: "\uFEFFDefault RSPi prompt.\r" }),
+    });
+    expect(matchBomCrRes.status).toBe(200);
+    expect(await matchBomCrRes.json()).toMatchObject({
+      systemPrompt: "Default RSPi prompt.\n",
+      systemPromptCustomized: false,
+    });
+    await expect(readFile(systemPromptPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+    // Re-customize then save empty / whitespace-only -> deletes SYSTEM.md
+    await app.request("/api/settings/agent", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ systemPrompt: "Another custom prompt" }),
+    });
+    expect(await readFile(systemPromptPath, "utf8")).toBe("Another custom prompt\n");
+    const emptyRes = await app.request("/api/settings/agent", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ systemPrompt: "   \n\t " }),
+    });
+    expect(emptyRes.status).toBe(200);
+    expect(await emptyRes.json()).toMatchObject({
+      systemPrompt: "Default RSPi prompt.\n",
+      systemPromptCustomized: false,
+    });
+    await expect(readFile(systemPromptPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+    // Re-customize then clear vision role and reset via POST /prompt/reset -> deletes SYSTEM.md
+    await app.request("/api/settings/agent", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ systemPrompt: "To be reset", roles: { vision: null } }),
+    });
+    expect(await readFile(systemPromptPath, "utf8")).toBe("To be reset\n");
+    const afterClear = await (await app.request("/api/settings/agent")).json() as {
+      roles: Record<string, string | null>;
+      systemPromptCustomized: boolean;
+    };
+    expect(afterClear.roles).toEqual({ vision: null });
+    expect(afterClear.systemPromptCustomized).toBe(true);
+
     const resetRes = await app.request("/api/settings/agent/prompt/reset", { method: "POST" });
     expect(resetRes.status).toBe(200);
     expect(await resetRes.json()).toMatchObject({
-      appendSystemPrompt: "Default RSPi prompt.\n",
-      appendSystemPromptCustomized: false,
+      systemPrompt: "Default RSPi prompt.\n",
+      systemPromptCustomized: false,
     });
-    expect(configChanges.map((entry) => entry.section)).toEqual(["agents", "agents", "agents"]);
+    await expect(readFile(systemPromptPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    expect(configChanges.every((entry) => entry.section === "agents")).toBe(true);
+    expect(configChanges.length).toBeGreaterThanOrEqual(6);
+  });
+
+  it("maps non-ENOENT filesystem errors on SYSTEM.md instead of leaking raw 500", async () => {
+    await mkdir(join(agentDir, "SYSTEM.md"));
+    const readRes = await app.request("/api/settings/agent");
+    expect(readRes.status).toBe(409);
+
+    const resetRes = await app.request("/api/settings/agent/prompt/reset", { method: "POST" });
+    expect([403, 409]).toContain(resetRes.status);
   });
 });
 

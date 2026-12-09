@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GeoAsset, Project } from "@rspi/protocol";
@@ -56,7 +56,7 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-describe("views/cache concurrency, shutdown, conflicts, and digest cache", () => {
+describe("views/cache concurrency, shutdown, conflicts, and file version key", () => {
   it("enforces maxWorkers=2 (503 on 3rd concurrent request) and releases slots afterward", async () => {
     await writeFile(join(root, "img.tif"), "raster-data");
     const asset: GeoAsset = {
@@ -196,11 +196,10 @@ describe("views/cache concurrency, shutdown, conflicts, and digest cache", () =>
     ).rejects.toMatchObject({ status: 409 });
   });
 
-  it("hashes files > 256KB in chunks and evicts digest cache past 128 entries", async () => {
-    // 无 compositeHash 时触发 fileDigest（> 256KB 多块读取）与 128 条 LRU 淘汰
-    for (let i = 0; i < 130; i++) {
-      const f = join(root, `f-${i}.tif`);
-      await writeFile(f, i === 0 ? Buffer.alloc(300 * 1024, 7) : `payload-${i}`);
+  it("keys unhashed files by file version stamp and invalidates cache when the file changes", async () => {
+    const f = join(root, "scene.tif");
+    await writeFile(f, "v1-raster-bytes");
+    const enqueueRender = () => {
       workerState.behaviors.push((emit, file) => {
         void (async () => {
           await file.close();
@@ -214,13 +213,69 @@ describe("views/cache concurrency, shutdown, conflicts, and digest cache", () =>
           emit("exit", 0);
         })();
       });
-      const res = await cachedView(
-        project,
-        { assetId: `a-${i}`, kind: "raster", localPath: `f-${i}.tif` },
-        { mode: "overview", maxSize: 15 },
-        [],
-      );
-      expect(res.width).toBe(2);
-    }
+    };
+
+    enqueueRender();
+    const first = await cachedView(project, { localPath: "scene.tif" }, { mode: "overview", maxSize: 15 }, []);
+    expect(first.width).toBe(2);
+    expect(workerState.instances).toHaveLength(1);
+
+    // 同一文件版本命中磁盘缓存，不再启动新 worker
+    const cached = await cachedView(project, { localPath: "scene.tif" }, { mode: "overview", maxSize: 15 }, []);
+    expect(cached).toEqual(first);
+    expect(workerState.instances).toHaveLength(1);
+
+    // 文件修改后版本标识变化，触发重新渲染并返回新缓存 URL
+    await writeFile(f, "v2-updated-raster-bytes");
+    const bumped = new Date(Date.now() + 10_000);
+    await utimes(f, bumped, bumped);
+    enqueueRender();
+    const updated = await cachedView(project, { localPath: "scene.tif" }, { mode: "overview", maxSize: 15 }, []);
+    expect(updated.url).not.toBe(first.url);
+    expect(workerState.instances).toHaveLength(2);
+  });
+
+  it("binds cache identity to file dev/ino even when two distinct files share the same compositeHash", async () => {
+    const f1 = join(root, "scene-a.tif");
+    const f2 = join(root, "scene-b.tif");
+    await writeFile(f1, "same-bytes");
+    await writeFile(f2, "same-bytes");
+    const sameTime = new Date(Date.now() - 5_000);
+    await utimes(f1, sameTime, sameTime);
+    await utimes(f2, sameTime, sameTime);
+
+    const enqueueFor = (target: string) => {
+      workerState.behaviors.push((emit, file) => {
+        void (async () => {
+          await file.close();
+          const { stat: fsStat } = await import("node:fs/promises");
+          const stat = await fsStat(target, { bigint: true });
+          emit("message", {
+            bytes: PNG_BYTES,
+            metadata: META,
+            stamp: [stat.size, stat.mtimeNs, stat.ctimeNs].join("/"),
+          });
+          emit("exit", 0);
+        })();
+      });
+    };
+
+    enqueueFor(f1);
+    const first = await cachedView(
+      project,
+      { localPath: "scene-a.tif", compositeHash: "shared-hash" },
+      { mode: "overview", maxSize: 16 },
+      [],
+    );
+    enqueueFor(f2);
+    const second = await cachedView(
+      project,
+      { localPath: "scene-b.tif", compositeHash: "shared-hash" },
+      { mode: "overview", maxSize: 16 },
+      [],
+    );
+
+    expect(first.url).not.toBe(second.url);
+    expect(workerState.instances).toHaveLength(2);
   });
 });

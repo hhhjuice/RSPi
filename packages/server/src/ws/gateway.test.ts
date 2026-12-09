@@ -8,8 +8,9 @@ import type { LiveSession } from "../sessions/live-session.js";
 import { parseCommand, parseLastSeq, wsRoutes } from "./gateway.js";
 
 test("只接收协议定义的 WS 命令和完整的审批结果", () => {
-  const prompt = { type: "prompt", text: "分析", attachments: ["a1"], files: ["inputs/scene.tif"], mode: "steer" };
+  const prompt = { type: "prompt", text: "分析", files: ["inputs/scene.tif"], mode: "steer" };
   expect(parseCommand(JSON.stringify(prompt))).toEqual(prompt);
+  expect(() => parseCommand(JSON.stringify({ ...prompt, attachments: ["a1"] }))).toThrow();
   const model = { type: "set_model", provider: "p", modelId: "m", thinkingLevel: "high" };
   expect(parseCommand(JSON.stringify(model))).toEqual(model);
   expect(() => parseCommand(JSON.stringify({ ...model, thinkingLevel: "invalid" }))).toThrow();

@@ -62,8 +62,27 @@ async function readTextIfExists(path: string): Promise<string | undefined> {
   try {
     return await readFile(path, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return undefined;
+    if (code === "EISDIR") {
+      throw new HTTPException(409, { message: "配置文件路径是目录而非普通文件" });
+    }
+    fileError(error);
+  }
+}
+
+function normalizePromptForCompare(value: string): string {
+  return value.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trim();
+}
+
+async function enqueueFileOp<T>(targetPath: string, run: () => Promise<T>): Promise<T> {
+  const previous = fileWriteQueue.get(targetPath);
+  const pending = previous ? previous.then(run, run) : run();
+  fileWriteQueue.set(targetPath, pending);
+  try {
+    return await pending;
+  } finally {
+    if (fileWriteQueue.get(targetPath) === pending) fileWriteQueue.delete(targetPath);
   }
 }
 
@@ -72,7 +91,7 @@ async function writeTextSerialized(
   content: string,
   guard?: { validate?: () => Promise<void>; beforeReplace?: () => void },
 ): Promise<void> {
-  const run = async () => {
+  await enqueueFileOp(targetPath, async () => {
     await guard?.validate?.();
     await mkdir(dirname(targetPath), { recursive: true, mode: 0o700 });
     const tmp = `${targetPath}.${randomUUID()}.tmp`;
@@ -88,15 +107,22 @@ async function writeTextSerialized(
     } finally {
       await rm(tmp, { force: true }).catch(() => undefined);
     }
-  };
-  const previous = fileWriteQueue.get(targetPath);
-  const pending = previous ? previous.then(run, run) : run();
-  fileWriteQueue.set(targetPath, pending);
-  try {
-    await pending;
-  } finally {
-    if (fileWriteQueue.get(targetPath) === pending) fileWriteQueue.delete(targetPath);
-  }
+  });
+}
+
+async function removeFileSerialized(targetPath: string): Promise<void> {
+  await enqueueFileOp(targetPath, async () => {
+    try {
+      await unlink(targetPath);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return;
+      if (code === "EISDIR") {
+        throw new HTTPException(409, { message: "配置文件路径是目录而非普通文件" });
+      }
+      fileError(error);
+    }
+  });
 }
 
 async function existingProjectPath(rootPath: string, relPath: string, directory: boolean): Promise<string | undefined> {
@@ -178,7 +204,7 @@ function validateSubagentInput(name: string, body: Record<string, unknown>): Sub
 export function agentRoutes(options: AgentRoutesOptions): Hono {
   const { agentDir, cliPath, cwd } = options;
   const app = new Hono();
-  const globalAppendPromptPath = join(agentDir, "APPEND_SYSTEM.md");
+  const globalSystemPromptPath = join(agentDir, "SYSTEM.md");
   const globalAgentsDir = join(agentDir, "agents");
 
   async function resolveProject(projectId: string) {
@@ -198,8 +224,8 @@ export function agentRoutes(options: AgentRoutesOptions): Hono {
     }
   }
 
-  async function readDefaultAppendPrompt(): Promise<string> {
-    const templatePath = resolveBuiltinResource(cliPath, "APPEND_SYSTEM.md");
+  async function readDefaultSystemPrompt(): Promise<string> {
+    const templatePath = resolveBuiltinResource(cliPath, "SYSTEM.md");
     if (!templatePath) return "";
     return (await readTextIfExists(templatePath)) ?? "";
   }
@@ -213,9 +239,8 @@ export function agentRoutes(options: AgentRoutesOptions): Hono {
 
   async function readAgentSettingsPayload() {
     const { config } = loadConfig({ agentDir, workspace: cwd });
-    const defaultPrompt = await readDefaultAppendPrompt();
-    const savedPrompt = await readTextIfExists(globalAppendPromptPath);
-    const effectivePrompt = savedPrompt ?? defaultPrompt;
+    const defaultPrompt = await readDefaultSystemPrompt();
+    const savedPrompt = await readTextIfExists(globalSystemPromptPath);
     return {
       roles: {
         vision: config.roles.vision ?? null,
@@ -225,9 +250,8 @@ export function agentRoutes(options: AgentRoutesOptions): Hono {
       },
       language: config.language,
       memory: config.memory,
-      appendSystemPrompt: effectivePrompt,
-      appendSystemPromptCustomized:
-        savedPrompt !== undefined && savedPrompt.replace(/\r\n/g, "\n").trim() !== defaultPrompt.replace(/\r\n/g, "\n").trim(),
+      systemPrompt: savedPrompt ?? defaultPrompt,
+      systemPromptCustomized: savedPrompt !== undefined,
     };
   }
 
@@ -303,7 +327,7 @@ export function agentRoutes(options: AgentRoutesOptions): Hono {
       "subagent",
       "language",
       "memory",
-      "appendSystemPrompt",
+      "systemPrompt",
     ]);
     const keys = Object.keys(body);
     if (keys.length === 0 || keys.some((key) => !allowedKeys.has(key))) {
@@ -350,14 +374,14 @@ export function agentRoutes(options: AgentRoutesOptions): Hono {
       nextLanguage = body.language.trim();
     }
     let nextPrompt: string | undefined;
-    if (Object.hasOwn(body, "appendSystemPrompt")) {
-      if (typeof body.appendSystemPrompt !== "string") {
-        throw new HTTPException(400, { message: "附加系统提示词格式无效" });
+    if (Object.hasOwn(body, "systemPrompt")) {
+      if (typeof body.systemPrompt !== "string") {
+        throw new HTTPException(400, { message: "系统提示词格式无效" });
       }
-      if (Buffer.byteLength(body.appendSystemPrompt, "utf8") > MAX_PROMPT_BYTES) {
-        throw new HTTPException(400, { message: "附加系统提示词内容过长" });
+      if (Buffer.byteLength(body.systemPrompt, "utf8") > MAX_PROMPT_BYTES) {
+        throw new HTTPException(400, { message: "系统提示词内容过长" });
       }
-      nextPrompt = body.appendSystemPrompt.replace(/\r\n/g, "\n");
+      nextPrompt = body.systemPrompt.replace(/\r\n?/g, "\n");
     }
 
     const hasJsonPatch =
@@ -395,8 +419,14 @@ export function agentRoutes(options: AgentRoutesOptions): Hono {
     }
 
     if (nextPrompt !== undefined) {
-      const normalized = nextPrompt.endsWith("\n") || nextPrompt.length === 0 ? nextPrompt : `${nextPrompt}\n`;
-      await writeTextSerialized(globalAppendPromptPath, normalized);
+      const defaultPrompt = await readDefaultSystemPrompt();
+      const normalizedCompare = normalizePromptForCompare(nextPrompt);
+      if (!normalizedCompare || normalizedCompare === normalizePromptForCompare(defaultPrompt)) {
+        await removeFileSerialized(globalSystemPromptPath);
+      } else {
+        const normalized = nextPrompt.endsWith("\n") ? nextPrompt : `${nextPrompt}\n`;
+        await writeTextSerialized(globalSystemPromptPath, normalized);
+      }
     }
 
     options.notify?.({ customType: "rspi-settings", data: { section: "agents" } });
@@ -405,9 +435,7 @@ export function agentRoutes(options: AgentRoutesOptions): Hono {
   });
 
   app.post("/api/settings/agent/prompt/reset", async (c) => {
-    const defaultPrompt = await readDefaultAppendPrompt();
-    const normalized = defaultPrompt.endsWith("\n") || defaultPrompt.length === 0 ? defaultPrompt : `${defaultPrompt}\n`;
-    await writeTextSerialized(globalAppendPromptPath, normalized);
+    await removeFileSerialized(globalSystemPromptPath);
     options.notify?.({ customType: "rspi-settings", data: { section: "agents" } });
     options.onConfigChanged?.("agents");
     return c.json(await readAgentSettingsPayload());

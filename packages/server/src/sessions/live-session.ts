@@ -399,7 +399,6 @@ export class LiveSession {
   private async runAutoTitle(input: {
     userText: string;
     files?: readonly string[];
-    attachments?: readonly string[];
     hasImages?: boolean;
   }): Promise<void> {
     const controller = new AbortController();
@@ -412,7 +411,6 @@ export class LiveSession {
         model: this.current.model,
         userText: input.userText,
         files: input.files,
-        attachments: input.attachments,
         hasImages: input.hasImages,
         signal: controller.signal,
       });
@@ -597,7 +595,6 @@ export class LiveSession {
         }
       } else if (message.type === "prompt") {
         const before = this.settled;
-        const refs = message.attachments?.map(id => `@${id}`).join(" ");
         const fileRefs = message.files?.length
           ? message.files.map((file) => JSON.stringify(file)).join(" ")
           : "";
@@ -611,10 +608,10 @@ export class LiveSession {
         const effectiveText = isPlanWithPrompt ? planPrompt! : message.text;
         const baseText = effectiveText.trim()
           ? effectiveText
-          : (fileRefs || refs || message.images?.length)
+          : (fileRefs || message.images?.length)
             ? "请查看并分析附带的文件。"
             : "";
-        const fullMessage = [baseText, fileRefs, refs].filter(Boolean).join("\n");
+        const fullMessage = [baseText, fileRefs].filter(Boolean).join("\n");
         const result = await this.rpc.command<"prompt">({
           type: "prompt", message: fullMessage,
           images: message.images, streamingBehavior: message.mode,
@@ -626,7 +623,6 @@ export class LiveSession {
             void this.runAutoTitle({
               userText: effectiveText,
               files: message.files,
-              attachments: message.attachments,
               hasImages: Boolean(message.images?.length),
             });
           }

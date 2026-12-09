@@ -372,7 +372,7 @@ test("PATCH 会话重命名/归档、查询命令列表与 permanent=true 永久
     // 打开活跃会话后可查询动态命令并重命名
     expect((await app.request(`/api/sessions/${session.id}`, { method: "POST" })).status).toBe(200);
     const cmdRes = await (await app.request(`/api/sessions/${session.id}/commands`)).json() as { commands: Array<{ name: string }> };
-    expect(cmdRes.commands.map(c => c.name)).toEqual(["plan", "todos"]);
+    expect(cmdRes.commands.map(c => c.name)).toEqual(["plan"]);
 
     const renamed = await (await app.request(`/api/sessions/${session.id}`, {
       method: "PATCH", body: JSON.stringify({ name: "已重命名对话" }),

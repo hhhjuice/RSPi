@@ -7,7 +7,6 @@ export interface AutoTitleRequest {
   model?: { provider: string; modelId: string };
   userText: string;
   files?: readonly string[];
-  attachments?: readonly string[];
   hasImages?: boolean;
   signal?: AbortSignal;
 }
@@ -34,7 +33,6 @@ function truncateCodePoints(text: string, max: number): string {
 export function buildTitleUserPrompt(input: {
   userText: string;
   files?: readonly string[];
-  attachments?: readonly string[];
   hasImages?: boolean;
 }): string | null {
   const parts: string[] = [];
@@ -45,9 +43,6 @@ export function buildTitleUserPrompt(input: {
   if (input.files && input.files.length > 0) {
     const names = input.files.slice(0, 5).map((file) => basename(file)).filter(Boolean);
     if (names.length > 0) parts.push(`附带文件：${names.join("、")}`);
-  }
-  if (input.attachments && input.attachments.length > 0) {
-    parts.push(`引用资产：${input.attachments.slice(0, 5).join("、")}`);
   }
   if (input.hasImages && parts.length === 0) {
     parts.push("附带图片，请求查看并分析");

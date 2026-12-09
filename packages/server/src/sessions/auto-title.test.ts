@@ -35,15 +35,14 @@ describe("sanitizeSessionTitle", () => {
 });
 
 describe("buildTitleUserPrompt", () => {
-  it("combines text, file basenames, and asset attachments", () => {
+  it("combines text and file basenames", () => {
     const prompt = buildTitleUserPrompt({
       userText: "帮我计算这景影像的 NDVI",
       files: ["inputs/sentinel2_2025.tif"],
-      attachments: ["asset-1"],
     });
     expect(prompt).toContain("帮我计算这景影像的 NDVI");
     expect(prompt).toContain("sentinel2_2025.tif");
-    expect(prompt).toContain("asset-1");
+    expect(prompt).not.toContain("引用资产");
   });
 
   it("handles image-only and empty inputs", () => {

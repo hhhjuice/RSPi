@@ -58,7 +58,6 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply({
       commands: [
         { name: "plan", description: "切换只读规划模式", source: "extension", sourceInfo: { path: "plan" } },
-        { name: "todos", description: "查看当前计划进度", source: "extension", sourceInfo: { path: "plan" } },
       ],
     });
   }

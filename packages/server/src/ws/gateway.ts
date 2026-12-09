@@ -24,7 +24,6 @@ const closed = { additionalProperties: false } as const;
 const commands = Type.Union([
   Type.Object({
     type: Type.Literal("prompt"), text: Type.String(), images: Type.Optional(Type.Array(image)),
-    attachments: Type.Optional(Type.Array(text)),
     files: Type.Optional(Type.Array(text)),
     mode: Type.Optional(Type.Union([Type.Literal("steer"), Type.Literal("followUp")])),
   }, closed),
