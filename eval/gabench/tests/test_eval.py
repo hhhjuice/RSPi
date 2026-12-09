@@ -107,20 +107,55 @@ def test_prepare_isolated_agent_dir(tmp_path: Path) -> None:
     src.mkdir()
     (src / "models.json").write_text('{"providers":{}}', encoding="utf-8")
     (src / "auth.json").write_text("{}", encoding="utf-8")
-    (src / "mcp.json").write_text('{"mcpServers":{"ers":{"enabled":true}}}', encoding="utf-8")
-    (src / "APPEND_SYSTEM.md").write_text("prompt", encoding="utf-8")
+    (src / "mcp.json").write_text('{"mcpServers":{"my-mcp":{"enabled":true}}}', encoding="utf-8")
+    (src / "SYSTEM.md").write_text("custom prompt", encoding="utf-8")
     (src / "agents").mkdir()
 
     dst = tmp_path / "isolated"
+    dst.mkdir()
+    legacy_append_src = tmp_path / "legacy_append.md"
+    legacy_append_src.write_text("legacy append", encoding="utf-8")
+    os.symlink(legacy_append_src, dst / "APPEND_SYSTEM.md")
     prepare_isolated_agent_dir(src, dst)
+    assert not (dst / "APPEND_SYSTEM.md").exists()
+    assert not (dst / "APPEND_SYSTEM.md").is_symlink()
 
     mcp = json.loads((dst / "mcp.json").read_text(encoding="utf-8"))
     assert mcp["mcpServers"] == {}
     rspi_cfg = json.loads((dst / "rspi.json").read_text(encoding="utf-8"))
+    assert set(rspi_cfg.keys()) == {
+        "language",
+        "permissions",
+        "imageBudget",
+        "memory",
+        "subagent",
+        "limits",
+        "web",
+        "map",
+    }
+    assert set(rspi_cfg["permissions"].keys()) == {"rules", "bashAllowlist"}
     assert rspi_cfg["memory"]["reflectOnSessionEnd"] is False
     assert any(r["tool"] == "bash" and r["action"] == "allow" for r in rspi_cfg["permissions"]["rules"])
     assert (dst / "models.json").is_symlink()
     assert (dst / "auth.json").is_symlink()
+    assert (dst / "SYSTEM.md").is_symlink()
+    assert (dst / "SYSTEM.md").read_text(encoding="utf-8") == "custom prompt"
+    assert (dst / "agents").is_symlink()
+    assert {p.name for p in dst.iterdir()} == {
+        "models.json",
+        "auth.json",
+        "SYSTEM.md",
+        "agents",
+        "mcp.json",
+        "settings.json",
+        "rspi.json",
+    }
+
+    # Without custom SYSTEM.md in source, isolated dir omits it so built-in SYSTEM.md takes effect
+    (src / "SYSTEM.md").unlink()
+    dst_default = tmp_path / "isolated_default"
+    prepare_isolated_agent_dir(src, dst_default)
+    assert not (dst_default / "SYSTEM.md").exists()
 
 
 def test_json_csv_and_png_scorers(tmp_path: Path) -> None:

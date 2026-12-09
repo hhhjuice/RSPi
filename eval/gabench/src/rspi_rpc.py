@@ -40,7 +40,7 @@ class AgentRunResult:
 def prepare_isolated_agent_dir(src_agent_dir: Path, target_dir: Path) -> Path:
     """Create an isolated PI_CODING_AGENT_DIR with auth/models/prompts reused and MCP disabled."""
     target_dir.mkdir(parents=True, exist_ok=True)
-    for name in ("models.json", "auth.json", "APPEND_SYSTEM.md", "agents"):
+    for name in ("models.json", "auth.json", "SYSTEM.md", "agents"):
         src = src_agent_dir / name
         dst = target_dir / name
         if dst.is_symlink() or dst.is_file():
@@ -49,6 +49,10 @@ def prepare_isolated_agent_dir(src_agent_dir: Path, target_dir: Path) -> Path:
             shutil.rmtree(dst)
         if src.exists():
             os.symlink(src.resolve(), dst)
+
+    legacy_append = target_dir / "APPEND_SYSTEM.md"
+    if legacy_append.is_symlink() or legacy_append.is_file():
+        legacy_append.unlink()
 
     (target_dir / "mcp.json").write_text(
         json.dumps({"autoEnableCodemode": False, "mcpServers": {}}, indent=2) + "\n",
@@ -62,7 +66,6 @@ def prepare_isolated_agent_dir(src_agent_dir: Path, target_dir: Path) -> Path:
         json.dumps(
             {
                 "language": "zh-CN",
-                "transfer": {"servers": {}},
                 "permissions": {
                     "rules": [
                         {"tool": "bash", "action": "allow"},
@@ -70,7 +73,6 @@ def prepare_isolated_agent_dir(src_agent_dir: Path, target_dir: Path) -> Path:
                         {"tool": "edit", "action": "allow"},
                     ],
                     "bashAllowlist": ["ls", "cat", "head", "gdalinfo", "file", "du"],
-                    "uploadConfirmBytes": 524288000,
                 },
                 "imageBudget": {"keep": 2, "slack": 2},
                 "memory": {"reflectOnSessionEnd": False},

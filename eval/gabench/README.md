@@ -1,6 +1,6 @@
 # RSPi × GABench 评测套件
 
-零侵入评测 RSPi 开箱遥感与 GIS 空间分析能力（内置 `geo_*`/`asset_*`/`plan_*`/`dispatch`/`report_write` + Pi 底座 `bash` Python GIS 栈 + 视觉核验），完全屏蔽远程 `ers` MCP 与外部数据泄露。
+零侵入评测 RSPi 开箱遥感与 GIS 空间分析能力（内置 `geo_*`/`asset_*`/`plan_*`/`dispatch`/`report_write` + Pi 底座 `bash` Python GIS 栈 + 视觉核验），完全屏蔽外部 MCP 服务与参考答案数据泄露。
 
 ## 1. 初始化环境
 
