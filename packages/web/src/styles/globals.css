@@ -135,6 +135,13 @@
   }
 }
 
+/* rem 基准保持默认 100%（标准 16px）：Tailwind 尺寸体系（text-sm=14px、gap-2=8px、rounded-lg=8px、size-6=24px）按 16px 根字号设计，
+   一旦把根字号改成 14px，全部 rem 尺寸会整体缩到 87.5%（12.25px 文字、3.5px 栅格、半像素坐标）。
+   正文默认字号为 14px，作用在 body 上并由 #root 继承。 */
+html {
+  font-size: 100%;
+}
+
 html,
 body,
 #root {
@@ -142,7 +149,6 @@ body,
   margin: 0;
   overflow: hidden;
   font-family: var(--font-sans);
-  font-size: 14px;
   line-height: 1.6;
   color: var(--foreground);
   background: var(--sea);
@@ -150,6 +156,10 @@ body,
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
+}
+
+body {
+  font-size: 14px;
 }
 
 ::selection {
@@ -184,17 +194,19 @@ body,
     background-size: 128px 128px;
   }
 
+  /* 必须将 -webkit-backdrop-filter 写在标准 backdrop-filter 之前：
+     若顺序颠倒，构建压缩器（LightningCSS）会折叠掉标准属性，导致现代浏览器磨砂整体失效（见 scripts/verify-css.mjs 守护）。 */
   .glass {
     background-color: var(--surface);
-    backdrop-filter: blur(28px);
     -webkit-backdrop-filter: blur(28px);
+    backdrop-filter: blur(28px);
     box-shadow: var(--glass-shadow);
   }
 
   .glass-strong {
     background-color: var(--surface-strong);
-    backdrop-filter: blur(36px);
     -webkit-backdrop-filter: blur(36px);
+    backdrop-filter: blur(36px);
     box-shadow: var(--overlay-shadow);
   }
 
@@ -362,8 +374,8 @@ body,
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--surface-strong);
-  backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
   box-shadow: var(--overlay-shadow);
 }
 .rspi-map-canvas .ol-zoom button {
