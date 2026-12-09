@@ -136,6 +136,77 @@ describe("MessageList", () => {
     await user.click(screen.getByRole("button", { name: /思考过程/i }));
     expect(screen.getByText("先检查影像坐标系与有效率")).toBeInTheDocument();
   });
+
+  test("思考块在流式推理时自动展开预览，进入正文后自动收起并支持手动展开完整内容", async () => {
+    const user = userEvent.setup();
+    useChatStore.setState({
+      items: [
+        {
+          id: "a-think",
+          kind: "assistant",
+          timestamp: 1002,
+          isStreaming: true,
+          blocks: [{ type: "thinking", thinking: "第一步：读取投影信息\n\n\n\n第二步：核对波段" }],
+        },
+      ],
+    });
+
+    render(<MessageList />);
+
+    // 流式思考中自动展开，且多余空行已压缩为双换行
+    const preview = screen.getByText(/第一步：读取投影信息/);
+    expect(preview).toBeVisible();
+    expect(preview.textContent).toBe("第一步：读取投影信息\n\n第二步：核对波段");
+
+    // 流式思考期间支持手动收起与重新展开（设置 userOpen === true）
+    await user.click(screen.getByRole("button", { name: /思考过程/i }));
+    expect(screen.queryByText(/第二步：核对波段/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /思考过程/i }));
+    expect(screen.getByText(/第二步：核对波段/)).toBeVisible();
+
+    // 消息仍在流式输出但进入后续正文块时，前序思考块立即重置用户状态并自动收起为单行摘要
+    act(() => {
+      useChatStore.setState({
+        items: [
+          {
+            id: "a-think",
+            kind: "assistant",
+            timestamp: 1002,
+            isStreaming: true,
+            blocks: [
+              { type: "thinking", thinking: "第一步：读取投影信息\n\n\n\n第二步：核对波段" },
+              { type: "text", text: "影像为 EPSG:32650 投影。" },
+            ],
+          },
+        ],
+      });
+    });
+
+    expect(screen.queryByText(/第二步：核对波段/)).not.toBeInTheDocument();
+    expect(screen.getByText("影像为 EPSG:32650 投影。")).toBeInTheDocument();
+
+    // 整条消息流式结束后保持收起，手动点击展开后可看到完整思考内容
+    act(() => {
+      useChatStore.setState({
+        items: [
+          {
+            id: "a-think",
+            kind: "assistant",
+            timestamp: 1002,
+            isStreaming: false,
+            blocks: [
+              { type: "thinking", thinking: "第一步：读取投影信息\n\n\n\n第二步：核对波段" },
+              { type: "text", text: "影像为 EPSG:32650 投影。" },
+            ],
+          },
+        ],
+      });
+    });
+
+    expect(screen.queryByText(/第二步：核对波段/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /思考过程/i }));
+    expect(screen.getByText(/第二步：核对波段/)).toBeVisible();
+  });
 });
 
 describe("Composer & Slash Command Popover", () => {

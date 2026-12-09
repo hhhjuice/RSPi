@@ -18,21 +18,21 @@ export function ViewCard({ toolCall }: ToolCardProps) {
   if (!pid || typeof data.path !== "string") return <DefaultToolCard toolCall={toolCall} />;
   return (
     <ToolFrame toolCall={toolCall}>
-      <div className="space-y-3">
+      <div className="space-y-2">
         <img
-          className="max-h-60 rounded-2xl object-contain"
+          className="max-h-60 rounded-xl object-contain"
           alt="遥感影像预览"
           src={fileUrl(pid, data.path)}
         />
         <Button
           variant="link"
           size="xs"
-          className="px-0"
+          className="px-0 text-[13px]"
           onClick={() => {
             if (openMapView(data)) useWorkspaceStore.getState().showMap();
           }}
         >
-          <MapPin />
+          <MapPin className="scale-90" />
           在地图中打开
         </Button>
       </div>
@@ -112,14 +112,14 @@ export function DispatchCard({ toolCall }: ToolCardProps) {
   const doneCount = rows.filter((r) => r.status === "done").length;
   return (
     <ToolFrame toolCall={toolCall}>
-      <div className="space-y-3">
-        <div className="text-sm font-medium tabular-nums text-primary">
+      <div className="space-y-2">
+        <div className="text-[13px] font-medium tabular-nums text-primary">
           {doneCount}/{rows.length}
         </div>
-        <div className="space-y-3">
+        <div className="space-y-2">
           {rows.map((r, i) => (
-            <div className="space-y-1 pl-4" key={i}>
-              <div className="flex items-center justify-between gap-2 text-sm">
+            <div className="space-y-1 border-l border-border pl-3" key={i}>
+              <div className="flex items-center justify-between gap-2 text-[13px]">
                 <span className="font-medium text-foreground">
                   {AGENT_LABELS[r.agent] ?? r.agent} {r.stepId}
                 </span>
@@ -130,12 +130,12 @@ export function DispatchCard({ toolCall }: ToolCardProps) {
                       : "inline-flex items-center gap-1 text-muted-foreground"
                   }
                 >
-                  {r.status === "failed" && <AlertCircle className="text-destructive" />}
+                  {r.status === "failed" && <AlertCircle className="scale-90 text-destructive" />}
                   {DISPATCH_STATUS_LABELS[r.status] ?? r.status}
                 </span>
               </div>
               {r.summary && (
-                <p className="text-sm text-muted-foreground whitespace-pre-wrap">{r.summary}</p>
+                <p className="text-[13px] leading-[1.5] text-muted-foreground whitespace-pre-wrap">{r.summary}</p>
               )}
             </div>
           ))}
@@ -152,17 +152,17 @@ export function PlanCard({ toolCall }: ToolCardProps) {
   if (!Array.isArray(steps) && typeof plan.goal !== "string") return <DefaultToolCard toolCall={toolCall} />;
   return (
     <ToolFrame toolCall={toolCall}>
-      <div className="space-y-3">
+      <div className="space-y-2">
         {typeof plan.goal === "string" && (
-          <div className="text-base font-medium text-foreground">{plan.goal}</div>
+          <div className="text-[14px] font-medium text-foreground">{plan.goal}</div>
         )}
         {Array.isArray(steps) && (
-          <ol className="space-y-2">
+          <ol className="space-y-1">
             {steps.map((item, i) => {
               const step = record(item);
               return (
-                <li key={i} className="flex items-baseline gap-3 text-sm">
-                  <span className="w-6 shrink-0 font-semibold tabular-nums text-muted-foreground">
+                <li key={i} className="flex items-baseline gap-2 text-[13px] leading-[1.5]">
+                  <span className="w-5 shrink-0 font-semibold tabular-nums text-muted-foreground">
                     {i + 1}
                   </span>
                   <span className="min-w-0 flex-1 text-foreground">
@@ -213,18 +213,18 @@ export function McpCard({ toolCall }: ToolCardProps) {
 
   return (
     <ToolFrame toolCall={toolCall}>
-      <div className="space-y-3">
+      <div className="space-y-2">
         {links.size > 0 && (
-          <div className="flex flex-wrap gap-4">
+          <div className="flex flex-wrap gap-3">
             {Array.from(links, ([url, label]) => (
               <a
                 key={url}
-                className="inline-flex items-center gap-1 text-sm font-medium text-primary transition-colors hover:text-primary-hover"
+                className="inline-flex items-center gap-1 text-[13px] font-medium text-primary transition-colors hover:text-primary-hover"
                 href={url}
                 target="_blank"
                 rel="noreferrer"
               >
-                <ExternalLink />
+                <ExternalLink className="scale-90" />
                 <span>{label}</span>
               </a>
             ))}
@@ -234,13 +234,13 @@ export function McpCard({ toolCall }: ToolCardProps) {
         <button
           type="button"
           onClick={() => setShowRaw((v) => !v)}
-          className="text-sm text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
+          className="text-[13px] text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
         >
           {showRaw ? "隐藏原始输出" : "查看结构化结果"}
         </button>
 
         {showRaw && (
-          <pre className="max-h-56 overflow-auto rounded-2xl bg-fill p-4 font-mono text-sm whitespace-pre-wrap break-all text-foreground">
+          <pre className="max-h-56 overflow-auto rounded-xl border border-border bg-surface-solid px-3 py-2 font-mono text-[13px] leading-[1.55] whitespace-pre-wrap break-all text-foreground">
             {JSON.stringify(printable, null, 2)}
           </pre>
         )}

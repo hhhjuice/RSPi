@@ -120,11 +120,11 @@ function StatusIcon({ status }: { status: ToolCallState["status"] }) {
   switch (status) {
     case "streaming_args":
     case "running":
-      return <Loader2 className="animate-spin text-primary" />;
+      return <Loader2 className="scale-90 animate-spin text-primary" />;
     case "error":
-      return <AlertCircle className="text-destructive" />;
+      return <AlertCircle className="scale-90 text-destructive" />;
     case "done":
-      return <Check className="text-muted-foreground" />;
+      return <Check className="scale-90 text-muted-foreground" />;
   }
 }
 
@@ -136,11 +136,11 @@ export function DefaultToolCard({ toolCall, preview }: ToolCardProps & { preview
   const displayName = toolDisplayName(toolCall.name);
 
   return (
-    <Collapsible open={expanded} onOpenChange={setOpen} className="space-y-3">
+    <Collapsible open={expanded} onOpenChange={setOpen} className="space-y-1">
       <CollapsibleTrigger asChild>
         <button
           type="button"
-          className="group -mx-2 flex min-h-10 w-[calc(100%+16px)] items-center gap-2 rounded-xl px-2 text-left text-sm transition-colors hover:bg-fill cursor-pointer"
+          className="group -mx-2 flex min-h-7 w-[calc(100%+16px)] items-center gap-2 rounded-lg px-2 text-left text-[13px] transition-colors hover:bg-fill cursor-pointer"
         >
           <StatusIcon status={toolCall.status} />
           <span className="shrink-0 font-medium text-foreground">{displayName}</span>
@@ -156,7 +156,7 @@ export function DefaultToolCard({ toolCall, preview }: ToolCardProps & { preview
             )}
             <ChevronRight
               className={cn(
-                "text-muted-foreground transition-transform duration-150",
+                "scale-90 text-muted-foreground transition-transform duration-150",
                 expanded ? "rotate-90" : "reveal",
               )}
             />
@@ -164,14 +164,14 @@ export function DefaultToolCard({ toolCall, preview }: ToolCardProps & { preview
         </button>
       </CollapsibleTrigger>
 
-      <CollapsibleContent className="space-y-4 pl-8">
+      <CollapsibleContent className="ml-3 space-y-2 border-l border-border py-1 pl-3">
         {preview}
         {preview && toolCall.status !== "error" ? (
-          <div className="space-y-3">
+          <div className="space-y-2">
             <button
               type="button"
               onClick={() => setShowTech((v) => !v)}
-              className="text-sm text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
+              className="text-[13px] text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
             >
               {showTech ? "收起详情" : "查看详情"}
             </button>
@@ -194,42 +194,42 @@ function ToolOutput({ toolCall }: ToolCardProps) {
       : toolCall.argsText || "{}";
 
   return (
-    <div className="space-y-4">
-      <div className="space-y-2">
-        <div className="text-sm font-medium text-muted-foreground">输入参数</div>
-        <pre className="max-h-56 overflow-auto rounded-2xl border border-border bg-surface-solid p-4 font-mono text-sm leading-relaxed text-foreground">
+    <div className="space-y-2">
+      <div className="space-y-1">
+        <div className="text-[13px] font-medium text-muted-foreground">输入参数</div>
+        <pre className="max-h-56 overflow-auto rounded-xl border border-border bg-surface-solid px-3 py-2 font-mono text-[13px] leading-[1.55] text-foreground">
           {formattedArgs}
         </pre>
       </div>
 
       {(partialParts.texts.length > 0 || partialParts.rawJson) && toolCall.status === "running" && (
-        <div className="space-y-2">
-          <div className="text-sm font-medium text-primary">实时输出</div>
-          <pre className="max-h-48 overflow-auto rounded-2xl border border-border bg-surface-solid p-4 font-mono text-sm leading-relaxed text-foreground whitespace-pre-wrap">
+        <div className="space-y-1">
+          <div className="text-[13px] font-medium text-primary">实时输出</div>
+          <pre className="max-h-48 overflow-auto rounded-xl border border-border bg-surface-solid px-3 py-2 font-mono text-[13px] leading-[1.55] text-foreground whitespace-pre-wrap">
             {partialParts.texts.join("\n") || partialParts.rawJson}
           </pre>
         </div>
       )}
 
       {(finalParts.texts.length > 0 || finalParts.images.length > 0 || finalParts.rawJson) && (
-        <div className="space-y-2">
-          <div className="flex items-center gap-1 text-sm font-medium text-muted-foreground">
-            {toolCall.status === "error" && <AlertCircle className="text-destructive" />}
+        <div className="space-y-1">
+          <div className="flex items-center gap-1 text-[13px] font-medium text-muted-foreground">
+            {toolCall.status === "error" && <AlertCircle className="scale-90 text-destructive" />}
             <span>{toolCall.status === "error" ? "错误说明" : "返回结果"}</span>
           </div>
           {(finalParts.texts.length > 0 || finalParts.rawJson) && (
-            <pre className="max-h-64 overflow-auto rounded-2xl border border-border bg-surface-solid p-4 font-mono text-sm leading-relaxed text-foreground whitespace-pre-wrap break-words">
+            <pre className="max-h-64 overflow-auto rounded-xl border border-border bg-surface-solid px-3 py-2 font-mono text-[13px] leading-[1.55] text-foreground whitespace-pre-wrap break-words">
               {finalParts.texts.join("\n") || finalParts.rawJson}
             </pre>
           )}
           {finalParts.images.length > 0 && (
-            <div className="flex flex-wrap gap-3">
+            <div className="flex flex-wrap gap-2">
               {finalParts.images.map((img, index) => (
                 <img
                   key={`${toolCall.id}-img-${index}`}
                   src={`data:${img.mimeType};base64,${img.data}`}
                   alt={`结果预览 ${index + 1}`}
-                  className="max-h-48 rounded-2xl object-contain"
+                  className="max-h-48 rounded-xl object-contain"
                 />
               ))}
             </div>

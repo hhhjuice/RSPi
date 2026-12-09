@@ -29,23 +29,23 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   };
 
   return (
-    <div data-active={copied || undefined} className="group relative my-4 rounded-2xl bg-fill">
-      <div className="reveal absolute right-3 top-3 flex items-center gap-2 rounded-xl bg-fill px-2 py-1 text-sm text-muted-foreground">
-        {lang && <span className="font-mono lowercase">{lang}</span>}
+    <div className="my-2 overflow-hidden rounded-xl border border-border bg-surface-solid">
+      <div className="flex h-8 items-center justify-between gap-2 border-b border-border bg-fill px-3 text-[13px] text-muted-foreground">
+        <span className="truncate font-mono lowercase">{lang || ""}</span>
         <button
           type="button"
           onClick={handleCopy}
           aria-label="复制代码"
           className={cn(
-            "inline-flex h-8 items-center gap-1 rounded-lg px-2 text-sm transition-colors hover:bg-fill-strong hover:text-foreground cursor-pointer",
+            "inline-flex h-6 shrink-0 items-center gap-1 rounded-lg px-2 text-[13px] transition-colors hover:bg-fill-strong hover:text-foreground cursor-pointer",
             copied ? "text-primary" : "text-muted-foreground",
           )}
         >
-          {copied ? <Check className="text-primary" /> : <Copy />}
+          {copied ? <Check className="scale-75 text-primary" /> : <Copy className="scale-75" />}
           <span>{copied ? "已复制" : "复制"}</span>
         </button>
       </div>
-      <pre className="m-0 overflow-auto rounded-2xl bg-transparent px-5 py-4 font-mono text-sm leading-relaxed text-foreground">
+      <pre className="m-0 overflow-auto px-4 py-3 font-mono text-[13px] leading-[1.55] text-foreground">
         <code>{code}</code>
       </pre>
     </div>
@@ -100,7 +100,7 @@ export function MarkdownView({
         return <li>{children(t.tokens)}</li>;
       case "table":
         return (
-          <div className="my-4 overflow-auto">
+          <div className="my-2 overflow-auto">
             <table>
               <thead>
                 <tr>

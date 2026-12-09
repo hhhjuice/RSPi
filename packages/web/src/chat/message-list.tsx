@@ -32,34 +32,97 @@ export interface MessageListProps {
   readOnly?: boolean;
 }
 
-function ThinkingBlock({ thinking }: { thinking: string; redacted?: boolean }) {
-  const [open, setOpen] = useState(false);
+function normalizeThinking(text: string): string {
+  return text
+    .replace(/\r\n?/g, "\n")
+    .replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, "\n\n")
+    .trim();
+}
+
+function summarizeThinking(normalized: string): string {
+  const firstLine = normalized.split("\n").find((line) => line.trim().length > 0) ?? "";
+  return firstLine.replace(/\s+/g, " ").trim();
+}
+
+function ThinkingBlock({
+  thinking,
+  isStreaming = false,
+}: {
+  thinking: string;
+  redacted?: boolean;
+  isStreaming?: boolean;
+}) {
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const prevStreamingRef = useRef(isStreaming);
+  const previewRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (prevStreamingRef.current && !isStreaming) {
+      setUserOpen(null);
+    }
+    prevStreamingRef.current = isStreaming;
+  }, [isStreaming]);
+
+  const open = userOpen ?? isStreaming;
+  const normalized = normalizeThinking(thinking);
+  const summary = summarizeThinking(normalized);
+
+  useEffect(() => {
+    if (!isStreaming || !open) return;
+    const el = previewRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [isStreaming, open, normalized]);
+
   return (
-    <Collapsible open={open} onOpenChange={setOpen}>
+    <Collapsible open={open} onOpenChange={setUserOpen} className="space-y-1">
       <CollapsibleTrigger asChild>
         <button
           type="button"
-          className="inline-flex h-8 items-center gap-1 rounded-lg px-1 text-sm text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
+          className="group -mx-2 flex min-h-7 w-[calc(100%+16px)] items-center gap-2 rounded-lg px-2 text-left text-[13px] text-muted-foreground transition-colors hover:bg-fill hover:text-foreground cursor-pointer"
         >
-          <ChevronRight
-            className={cn("transition-transform duration-150", open && "rotate-90")}
-          />
-          <span>思考过程</span>
+          {isStreaming ? (
+            <Loader2 className="scale-90 animate-spin text-primary" />
+          ) : (
+            <ChevronRight
+              className={cn("scale-90 transition-transform duration-150", open && "rotate-90")}
+            />
+          )}
+          <span className="shrink-0 font-medium">思考过程</span>
+          {isStreaming && <span className="shrink-0 text-primary">思考中</span>}
+          {!open && !isStreaming && summary && (
+            <span aria-hidden="true" className="min-w-0 flex-1 truncate text-placeholder">
+              {summary}
+            </span>
+          )}
         </button>
       </CollapsibleTrigger>
-      <CollapsibleContent className="mt-2 pl-8 text-sm leading-relaxed text-muted-foreground whitespace-pre-wrap">
-        {thinking || "已完成推理"}
+      <CollapsibleContent>
+        <div
+          ref={previewRef}
+          className={cn(
+            "ml-3 border-l border-border-strong py-1 pl-3 text-[13px] leading-[1.55] text-muted-foreground whitespace-pre-wrap break-words",
+            isStreaming && "max-h-32 overflow-y-auto",
+          )}
+        >
+          {normalized || (isStreaming ? "正在整理思路…" : "已完成推理")}
+        </div>
       </CollapsibleContent>
     </Collapsible>
   );
 }
 
+function isStepBlock(block: AssistantChatItem["blocks"][number]): boolean {
+  return block.type === "thinking" || block.type === "toolCall";
+}
+
 function AssistantMessageView({
   item,
   toolCalls,
+  className,
 }: {
   item: AssistantChatItem;
   toolCalls: Record<string, ToolCallState>;
+  className?: string;
 }) {
   const [copied, setCopied] = useState(false);
   const fullText = item.blocks
@@ -78,28 +141,47 @@ function AssistantMessageView({
       .catch(() => {});
   };
 
+  const visibleBlocks = item.blocks
+    .map((block, index) => ({ block, index }))
+    .filter(({ block }) => block.type !== "toolCall" || Boolean(toolCalls[block.toolCallId]));
+
   return (
-    <article data-active={copied || undefined} className="group space-y-4">
-      <div className="space-y-4">
-        {item.blocks.map((block, index) => {
+    <article data-active={copied || undefined} className={cn("group", className)}>
+      <div>
+        {visibleBlocks.map(({ block, index }, visibleIndex) => {
+          const prevBlock = visibleIndex > 0 ? visibleBlocks[visibleIndex - 1].block : null;
+          const spacing =
+            visibleIndex === 0
+              ? undefined
+              : prevBlock && isStepBlock(prevBlock) && isStepBlock(block)
+                ? "mt-1"
+                : "mt-3";
+
           if (block.type === "thinking") {
+            const isBlockStreaming = Boolean(item.isStreaming) && index === item.blocks.length - 1;
             return (
-              <ThinkingBlock
-                key={`${item.id}-think-${index}`}
-                thinking={block.thinking}
-                redacted={block.redacted}
-              />
+              <div key={`${item.id}-think-${index}`} className={spacing}>
+                <ThinkingBlock
+                  thinking={block.thinking}
+                  redacted={block.redacted}
+                  isStreaming={isBlockStreaming}
+                />
+              </div>
             );
           }
           if (block.type === "toolCall") {
             const call = toolCalls[block.toolCallId];
             if (!call) return null;
-            return <ToolCardHost key={`${item.id}-tc-${call.id}`} toolCall={call} />;
+            return (
+              <div key={`${item.id}-tc-${call.id}`} className={spacing}>
+                <ToolCardHost toolCall={call} />
+              </div>
+            );
           }
           return (
             <div
               key={`${item.id}-text-${index}`}
-              className="text-base leading-relaxed text-foreground break-words"
+              className={cn("text-[14px] text-foreground break-words", spacing)}
             >
               <MarkdownView text={block.text} />
               {item.isStreaming && index === item.blocks.length - 1 && (
@@ -113,43 +195,55 @@ function AssistantMessageView({
         })}
 
         {item.blocks.length === 0 && item.isStreaming && (
-          <div className="inline-flex items-center gap-2 text-sm text-muted-foreground">
-            <Loader2 className="animate-spin text-primary" />
+          <div className="inline-flex items-center gap-2 text-[13px] text-muted-foreground">
+            <Loader2 className="scale-90 animate-spin text-primary" />
             <span>正在思考</span>
           </div>
         )}
 
         {item.stopReason === "aborted" && (
-          <div className="text-sm text-muted-foreground">已停止</div>
+          <div className={cn("text-[13px] text-muted-foreground", visibleBlocks.length > 0 && "mt-2")}>
+            已停止
+          </div>
         )}
 
         {item.stopReason === "error" && !item.errorMessage && (
-          <div className="flex items-center gap-2 text-sm text-muted-foreground">
-            <AlertCircle className="text-destructive" />
+          <div
+            className={cn(
+              "flex items-center gap-2 text-[13px] text-muted-foreground",
+              visibleBlocks.length > 0 && "mt-2",
+            )}
+          >
+            <AlertCircle className="scale-90 text-destructive" />
             <span>执行中断</span>
           </div>
         )}
 
         {item.errorMessage && (
-          <div className="flex items-start gap-2 text-sm text-foreground">
-            <AlertCircle className="text-destructive" />
-            <span className="break-words leading-6">{item.errorMessage}</span>
+          <div
+            className={cn(
+              "flex items-start gap-2 text-[13px] text-foreground",
+              visibleBlocks.length > 0 && "mt-2",
+            )}
+          >
+            <AlertCircle className="scale-90 text-destructive" />
+            <span className="break-words leading-[1.55]">{item.errorMessage}</span>
           </div>
         )}
       </div>
 
       {!item.isStreaming && fullText && (
-        <div className="reveal flex items-center gap-1">
+        <div className="reveal mt-2 flex items-center gap-1">
           <button
             type="button"
             onClick={handleCopy}
             aria-label="复制回复"
             className={cn(
-              "inline-flex h-8 items-center gap-1 rounded-lg px-2 text-sm transition-colors hover:bg-fill hover:text-foreground cursor-pointer",
+              "inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[13px] transition-colors hover:bg-fill hover:text-foreground cursor-pointer",
               copied ? "text-primary" : "text-muted-foreground",
             )}
           >
-            {copied ? <Check className="text-primary" /> : <Copy />}
+            {copied ? <Check className="scale-75 text-primary" /> : <Copy className="scale-75" />}
             <span>{copied ? "已复制" : "复制"}</span>
           </button>
         </div>
@@ -158,17 +252,17 @@ function AssistantMessageView({
   );
 }
 
-function NoticeView({ item }: { item: SystemNoticeItem }) {
+function NoticeView({ item, className }: { item: SystemNoticeItem; className?: string }) {
   return (
-    <div className="flex items-start gap-2 text-sm text-muted-foreground">
+    <div className={cn("flex items-start gap-2 text-[13px] text-muted-foreground", className)}>
       {item.tone === "error" ? (
-        <AlertCircle className="text-destructive" />
+        <AlertCircle className="scale-90 text-destructive" />
       ) : item.tone === "warning" ? (
-        <AlertTriangle className="text-muted-foreground" />
+        <AlertTriangle className="scale-90 text-muted-foreground" />
       ) : (
-        <Info className="text-muted-foreground" />
+        <Info className="scale-90 text-muted-foreground" />
       )}
-      <div className="min-w-0 flex-1 space-y-1 leading-6">
+      <div className="min-w-0 flex-1 space-y-1 leading-[1.55]">
         <div className="font-medium text-foreground">{item.title}</div>
         {item.text && (
           <div className="whitespace-pre-wrap break-words text-muted-foreground">{item.text}</div>
@@ -181,15 +275,17 @@ function NoticeView({ item }: { item: SystemNoticeItem }) {
 function ChatItemView({
   item,
   toolCalls,
+  className,
 }: {
   item: ChatItem;
   toolCalls: Record<string, ToolCallState>;
+  className?: string;
 }) {
   if (item.kind === "user") {
     return (
-      <article className="flex justify-end">
-        <div className="max-w-[82%] space-y-3">
-          <div className="rounded-3xl bg-fill px-5 py-3 text-base leading-relaxed text-foreground whitespace-pre-wrap break-words">
+      <article className={cn("flex justify-end", className)}>
+        <div className="max-w-[82%] space-y-2">
+          <div className="rounded-2xl bg-fill px-4 py-2 text-[14px] leading-[1.65] text-foreground whitespace-pre-wrap break-words">
             {item.text}
           </div>
           {item.images.length > 0 && (
@@ -199,7 +295,7 @@ function ChatItemView({
                   key={`${item.id}-uimg-${index}`}
                   src={`data:${img.mimeType};base64,${img.data}`}
                   alt={`附件图像 ${index + 1}`}
-                  className="max-h-40 rounded-2xl object-contain"
+                  className="max-h-40 rounded-xl object-contain"
                 />
               ))}
             </div>
@@ -209,9 +305,9 @@ function ChatItemView({
     );
   }
   if (item.kind === "assistant") {
-    return <AssistantMessageView item={item} toolCalls={toolCalls} />;
+    return <AssistantMessageView item={item} toolCalls={toolCalls} className={className} />;
   }
-  return <NoticeView item={item} />;
+  return <NoticeView item={item} className={className} />;
 }
 
 export function MessageList({ children, readOnly = false }: MessageListProps) {
@@ -249,9 +345,9 @@ export function MessageList({ children, readOnly = false }: MessageListProps) {
       <div
         ref={scrollerRef}
         onScroll={handleScroll}
-        className="h-full overflow-y-auto px-8 py-8"
+        className="h-full overflow-y-auto px-8 py-6"
       >
-        <div className="mx-auto flex min-h-full max-w-[720px] flex-col gap-12">
+        <div className="mx-auto flex min-h-full max-w-[720px] flex-col">
           {items.length === 0 && !children && (
             readOnly ? (
               <div className="my-auto flex flex-col items-center py-12 text-center text-muted-foreground">
@@ -268,25 +364,53 @@ export function MessageList({ children, readOnly = false }: MessageListProps) {
             )
           )}
 
-          {items.map((item) => (
-            <ChatItemView key={item.id} item={item} toolCalls={toolCalls} />
-          ))}
+          {items.map((item, index) => {
+            const prev = index > 0 ? items[index - 1] : null;
+            const spacing =
+              index === 0
+                ? undefined
+                : prev?.kind === "user" && item.kind === "assistant"
+                  ? "mt-3"
+                  : "mt-6";
+            return (
+              <ChatItemView
+                key={item.id}
+                item={item}
+                toolCalls={toolCalls}
+                className={spacing}
+              />
+            );
+          })}
 
           {isCompacting && (
-            <div className="inline-flex items-center gap-2 self-center text-sm text-muted-foreground">
-              <Loader2 className="animate-spin text-primary" />
+            <div
+              className={cn(
+                "inline-flex items-center gap-2 self-center text-[13px] text-muted-foreground",
+                items.length > 0 && "mt-4",
+              )}
+            >
+              <Loader2 className="scale-90 animate-spin text-primary" />
               <span>正在提炼上下文</span>
             </div>
           )}
 
           {retryNotice && (
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <AlertTriangle className="text-muted-foreground" />
+            <div
+              className={cn(
+                "flex items-center gap-2 text-[13px] text-muted-foreground",
+                (items.length > 0 || isCompacting) && "mt-4",
+              )}
+            >
+              <AlertTriangle className="scale-90 text-muted-foreground" />
               <span>{retryNotice}</span>
             </div>
           )}
 
-          {children}
+          {children && (
+            <div className={cn((items.length > 0 || isCompacting || retryNotice) && "mt-4")}>
+              {children}
+            </div>
+          )}
         </div>
       </div>
 

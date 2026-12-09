@@ -510,7 +510,7 @@ export function Composer({
             disabled={disabled}
             rows={2}
             placeholder={disabled ? "请先添加或选择一个项目" : isRunning ? "插话或排队" : "输入遥感分析指令"}
-            className="block max-h-[180px] min-h-[56px] w-full resize-none bg-transparent px-5 pb-2 pt-4 text-base leading-relaxed text-foreground placeholder:text-placeholder focus:outline-none disabled:cursor-not-allowed"
+            className="block max-h-[180px] min-h-[48px] w-full resize-none bg-transparent px-5 pb-2 pt-3 text-[14px] leading-relaxed text-foreground placeholder:text-placeholder focus:outline-none disabled:cursor-not-allowed"
           />
 
           <div className="@container/model-menu relative flex items-center justify-between gap-2 px-3 pb-3">

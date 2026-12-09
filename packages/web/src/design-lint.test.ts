@@ -89,12 +89,12 @@ const rules: Rule[] = [
   },
   {
     id: "font-size",
-    description: "字号只允许 14 / 16 / 18px（text-sm / text-base / text-lg）及展示字号 text-display",
+    description: "字号只允许 13 / 14 / 15 / 16 / 18px（含 text-sm / text-base / text-lg）及展示字号 text-display",
     pattern: /\btext-(?:xs|xl|[2-9]xl)\b|\btext-\[(\d+(?:\.\d+)?)px\]|font-size\s*:\s*(\d+(?:\.\d+)?)px/g,
     css: true,
     accept: (m, relPath, lines, lineIndex) => {
       const px = m[1] ?? m[2];
-      if (px !== undefined && ["14", "16", "18"].includes(px)) return false;
+      if (px !== undefined && ["13", "14", "15", "16", "18"].includes(px)) return false;
       if (
         relPath.replaceAll("\\", "/") === "styles/globals.css" &&
         px === "12" &&

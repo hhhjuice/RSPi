@@ -7,7 +7,7 @@
  * 规范见仓库根目录 DESIGN.md：
  * - 四层材质：L0 背景海 → L1 磨砂水晶面板 (.glass) → L2 浮层 (.glass-strong) → L3 不透明数据区 (bg-surface-solid)
  * - 双主题：纯净中性浅灰（light）与深海夜航（dark）；强调色为蓝色
- * - Geist 字体；4px 栅格；圆角 8–40px；字号 text-sm=14 / text-base=16 / text-lg=18 / text-display
+ * - Geist 字体；4px 栅格；圆角 8–40px；字号 13 / 14 / 15 / 16 / 18px / text-display
  */
 
 @theme inline {
@@ -436,9 +436,10 @@ body,
 }
 .metadata-grid {
   display: grid;
-  gap: 8px 24px;
+  gap: 4px 16px;
   grid-template-columns: max-content minmax(0, 1fr);
-  font-size: 14px;
+  font-size: 13px;
+  line-height: 1.5;
 }
 .metadata-grid dt {
   color: var(--muted-foreground);
@@ -449,52 +450,85 @@ body,
   overflow-wrap: anywhere;
 }
 
-/* 阅读排版：报告与对话正文 16px */
+/* 阅读排版：对话与报告正文 14px，代码与表格 13px，标题区分 h1–h4 层级 */
 .report-markdown,
 .chat-markdown {
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 400;
-  line-height: 1.72;
+  line-height: 1.65;
   color: var(--foreground);
   overflow-wrap: anywhere;
 }
 .report-markdown > * + * {
-  margin-top: 16px;
+  margin-top: 12px;
 }
 .chat-markdown > * + * {
-  margin-top: 12px;
+  margin-top: 8px;
 }
 .report-markdown h1,
 .report-markdown h2,
 .report-markdown h3,
 .report-markdown h4,
+.report-markdown h5,
+.report-markdown h6,
 .chat-markdown h1,
 .chat-markdown h2,
 .chat-markdown h3,
-.chat-markdown h4 {
-  font-size: 18px;
+.chat-markdown h4,
+.chat-markdown h5,
+.chat-markdown h6 {
   font-weight: 600;
   line-height: 1.4;
   letter-spacing: -0.01em;
   color: var(--foreground);
 }
 .report-markdown h1,
-.report-markdown h2 {
-  margin-top: 32px;
+.chat-markdown h1 {
+  font-size: 18px;
+}
+.report-markdown h2,
+.chat-markdown h2 {
+  font-size: 16px;
 }
 .report-markdown h3,
-.report-markdown h4 {
+.chat-markdown h3 {
+  font-size: 15px;
+}
+.report-markdown h4,
+.report-markdown h5,
+.report-markdown h6,
+.chat-markdown h4,
+.chat-markdown h5,
+.chat-markdown h6 {
+  font-size: 14px;
+}
+.report-markdown h1,
+.report-markdown h2 {
   margin-top: 24px;
+}
+.report-markdown h3,
+.report-markdown h4,
+.report-markdown h5,
+.report-markdown h6 {
+  margin-top: 18px;
+}
+.chat-markdown h1,
+.chat-markdown h2 {
+  margin-top: 20px;
+}
+.chat-markdown h3,
+.chat-markdown h4,
+.chat-markdown h5,
+.chat-markdown h6 {
+  margin-top: 16px;
 }
 .report-markdown > :first-child,
 .chat-markdown > :first-child {
   margin-top: 0;
 }
-.chat-markdown h1,
-.chat-markdown h2,
-.chat-markdown h3,
-.chat-markdown h4 {
-  margin-top: 24px;
+.report-markdown :is(h1, h2, h3, h4, h5, h6) + *,
+.chat-markdown :is(h1, h2, h3, h4, h5, h6) + * {
+  margin-top: 6px;
 }
 .report-markdown strong,
 .chat-markdown strong {
@@ -504,7 +538,7 @@ body,
 .report-markdown ol,
 .chat-markdown ul,
 .chat-markdown ol {
-  padding-left: 24px;
+  padding-left: 20px;
 }
 .report-markdown ul,
 .chat-markdown ul {
@@ -518,61 +552,77 @@ body,
 .chat-markdown li + li {
   margin-top: 4px;
 }
+.report-markdown li > ul,
+.report-markdown li > ol,
+.chat-markdown li > ul,
+.chat-markdown li > ol {
+  margin-top: 4px;
+}
 .report-markdown li::marker,
 .chat-markdown li::marker {
   color: var(--muted-foreground);
 }
 .report-markdown code,
 .chat-markdown code {
-  padding: 0 4px;
+  padding: 1px 5px;
   background: var(--fill);
-  border-radius: 8px;
+  border-radius: 6px;
   font-family: var(--font-mono);
-  font-size: 14px;
+  font-size: 13px;
 }
-.report-markdown pre,
-.chat-markdown pre {
-  padding: 16px 20px;
+.report-markdown pre {
+  padding: 12px 16px;
   background: var(--surface-solid);
   border: 1px solid var(--border);
-  border-radius: 16px;
+  border-radius: 12px;
   overflow: auto;
-  font-size: 14px;
-  line-height: 1.6;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.55;
 }
 .report-markdown pre code,
 .chat-markdown pre code {
   padding: 0;
   background: transparent;
+  border-radius: 0;
+  font-size: inherit;
 }
 .report-markdown img,
 .chat-markdown img {
   max-width: 100%;
   height: auto;
-  border-radius: 16px;
+  border-radius: 12px;
 }
 .report-markdown blockquote,
 .chat-markdown blockquote {
-  padding-left: 16px;
+  padding-left: 12px;
   box-shadow: inset 2px 0 0 var(--border-strong);
   color: var(--muted-foreground);
 }
-.report-markdown hr,
+.report-markdown hr {
+  border: 0;
+  height: 1px;
+  background: var(--border);
+  margin: 20px 0;
+}
 .chat-markdown hr {
   border: 0;
-  height: 32px;
+  height: 1px;
+  background: var(--border);
+  margin: 16px 0;
 }
 .report-markdown table,
 .chat-markdown table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 14px;
+  font-size: 13px;
+  line-height: 1.5;
 }
 .report-markdown td,
 .report-markdown th,
 .chat-markdown td,
 .chat-markdown th {
-  padding: 8px 16px 8px 0;
+  padding: 6px 12px 6px 0;
   text-align: left;
   vertical-align: top;
 }
@@ -581,10 +631,16 @@ body,
   font-weight: 600;
   white-space: nowrap;
   color: var(--foreground);
+  border-bottom: 1px solid var(--border-strong);
 }
 .report-markdown td,
 .chat-markdown td {
   color: var(--foreground);
+  border-bottom: 1px solid var(--border);
+}
+.report-markdown tbody tr:last-child td,
+.chat-markdown tbody tr:last-child td {
+  border-bottom: 0;
 }
 .report-markdown tbody tr:nth-child(odd) td,
 .chat-markdown tbody tr:nth-child(odd) td {
