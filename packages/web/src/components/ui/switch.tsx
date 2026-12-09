@@ -8,13 +8,7 @@ export interface SwitchProps {
   className?: string;
 }
 
-export function Switch({
-  checked,
-  onCheckedChange,
-  disabled,
-  "aria-label": ariaLabel,
-  className,
-}: SwitchProps) {
+export function Switch({ checked, onCheckedChange, disabled, "aria-label": ariaLabel, className }: SwitchProps) {
   return (
     <button
       type="button"

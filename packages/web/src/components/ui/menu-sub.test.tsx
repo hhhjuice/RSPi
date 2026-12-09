@@ -1,114 +1,47 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  CascadeMenu,
-  SUBMENU_CLOSE_DELAY,
-  SUBMENU_OPEN_DELAY,
-  createSubmenuIntent,
-  isPointInTriangle,
-} from "./menu-sub";
+import { CascadeMenu, SUBMENU_CLOSE_DELAY, SUBMENU_OPEN_DELAY, createSubmenuIntent, isPointInTriangle } from "./menu-sub";
 
 describe("isPointInTriangle", () => {
-  const a = { x: 0, y: 50 };
-  const b = { x: 100, y: 0 };
-  const c = { x: 100, y: 100 };
-  it("detects inside and outside points", () => {
-    expect(isPointInTriangle({ x: 50, y: 50 }, a, b, c)).toBe(true);
-    expect(isPointInTriangle({ x: 90, y: 10 }, a, b, c)).toBe(true);
-    expect(isPointInTriangle({ x: 10, y: 10 }, a, b, c)).toBe(false);
-    expect(isPointInTriangle({ x: 120, y: 50 }, a, b, c)).toBe(false);
+  const a = { x: 0, y: 50 }, b = { x: 100, y: 0 }, c = { x: 100, y: 100 };
+  it.each([
+    [{ x: 50, y: 50 }, a, b, c, true],
+    [{ x: 90, y: 10 }, a, b, c, true],
+    [{ x: 10, y: 10 }, a, b, c, false],
+    [{ x: 120, y: 50 }, a, b, c, false],
+    [{ x: 5, y: 1 }, { x: 0, y: 0 }, { x: 10, y: 0 }, { x: 20, y: 0 }, false],
+    [{ x: 5, y: -1 }, { x: 0, y: 0 }, { x: 10, y: 0 }, { x: 20, y: 0 }, false],
+  ])("point %o -> %s", (p, p1, p2, p3, expected) => {
+    expect(isPointInTriangle(p, p1, p2, p3)).toBe(expected);
   });
-
-  it("handles degenerate collinear and zero-area triangles without NaN issues", () => {
-    expect(
-      isPointInTriangle({ x: 5, y: 1 }, { x: 0, y: 0 }, { x: 10, y: 0 }, { x: 20, y: 0 }),
-    ).toBe(false);
-    expect(
-      isPointInTriangle({ x: 5, y: -1 }, { x: 0, y: 0 }, { x: 10, y: 0 }, { x: 20, y: 0 }),
-    ).toBe(false);
-    expect(
-      typeof isPointInTriangle({ x: 1, y: 1 }, { x: 0, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 }),
-    ).toBe("boolean");
+  it("handles zero-area triangle without NaN", () => {
+    expect(typeof isPointInTriangle({ x: 1, y: 1 }, { x: 0, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 })).toBe("boolean");
   });
 });
 
 describe("createSubmenuIntent", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
-
-  // 父菜单 x∈[0,200]，子菜单 B 位于右侧 x∈[208,400]，y∈[0,300]
-  const submenuRect = { left: 208, right: 400, top: 0, bottom: 300 };
-
-  function setup() {
+  const rightRect = { left: 208, right: 400, top: 0, bottom: 300 };
+  const setup = (side: "right" | "left" | "top" = "right", rect = rightRect) => {
     const onChange = vi.fn();
-    const intent = createSubmenuIntent({ getSubmenuRect: () => submenuRect, onChange });
-    return { intent, onChange };
-  }
+    return { intent: createSubmenuIntent({ side, getSubmenuRect: () => rect, onChange }), onChange };
+  };
 
-  it("opens after the open delay, not immediately", () => {
+  it("opens after openDelay and closes/cancels properly on leave/enter", () => {
     const { intent, onChange } = setup();
     intent.pointerMove("a", { x: 100, y: 20 });
     vi.advanceTimersByTime(SUBMENU_OPEN_DELAY - 1);
     expect(onChange).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(onChange).toHaveBeenLastCalledWith("a");
-  });
 
-  it("keeps submenu B open while moving diagonally through the safe triangle", () => {
-    const { intent, onChange } = setup();
-    intent.openNow("a");
-    onChange.mockClear();
-    intent.pointerMove("a", { x: 150, y: 20 });
-    // 斜向右下穿过父项 c（仍在三角形内）
-    intent.pointerMove("c", { x: 170, y: 60 });
-    vi.advanceTimersByTime(SUBMENU_CLOSE_DELAY - 10);
-    intent.pointerMove("c", { x: 190, y: 90 });
-    vi.advanceTimersByTime(SUBMENU_CLOSE_DELAY - 10);
-    expect(onChange).not.toHaveBeenCalled();
+    intent.leaveMenu();
+    vi.advanceTimersByTime(SUBMENU_CLOSE_DELAY / 2);
     intent.enterSubmenu();
-    vi.advanceTimersByTime(1000);
+    vi.advanceTimersByTime(SUBMENU_CLOSE_DELAY * 2);
     expect(intent.openId).toBe("a");
-    expect(onChange).not.toHaveBeenCalled();
-  });
 
-  it("keeps a stacked submenu open while moving up through another parent row", () => {
-    const intent = createSubmenuIntent({
-      side: "top",
-      getSubmenuRect: () => ({ left: 0, right: 280, top: 0, bottom: 192 }),
-      onChange: vi.fn(),
-    });
-    intent.openNow("a");
-    intent.pointerMove("a", { x: 200, y: 310 });
-    intent.pointerMove("b", { x: 160, y: 260 });
-    vi.advanceTimersByTime(SUBMENU_OPEN_DELAY);
-    expect(intent.openId).toBe("a");
-    intent.enterSubmenu();
-    vi.advanceTimersByTime(SUBMENU_CLOSE_DELAY);
-    expect(intent.openId).toBe("a");
-  });
-
-  it("switches after the pointer rests on another item inside the triangle", () => {
-    const { intent, onChange } = setup();
-    intent.openNow("a");
-    intent.pointerMove("a", { x: 150, y: 20 });
-    intent.pointerMove("c", { x: 170, y: 60 });
-    vi.advanceTimersByTime(SUBMENU_CLOSE_DELAY);
-    expect(onChange).toHaveBeenLastCalledWith("c");
-  });
-
-  it("switches quickly when moving away from the submenu (outside the triangle)", () => {
-    const { intent, onChange } = setup();
-    intent.openNow("a");
-    intent.pointerMove("a", { x: 150, y: 20 });
-    // 向左下移动，远离子菜单
-    intent.pointerMove("b", { x: 60, y: 60 });
-    vi.advanceTimersByTime(SUBMENU_OPEN_DELAY);
-    expect(onChange).toHaveBeenLastCalledWith("b");
-  });
-
-  it("closes after the close delay when leaving the whole menu", () => {
-    const { intent, onChange } = setup();
-    intent.openNow("a");
     intent.leaveMenu();
     vi.advanceTimersByTime(SUBMENU_CLOSE_DELAY - 1);
     expect(intent.openId).toBe("a");
@@ -116,49 +49,50 @@ describe("createSubmenuIntent", () => {
     expect(onChange).toHaveBeenLastCalledWith(null);
   });
 
-  it("cancels pending close when re-entering the submenu", () => {
-    const { intent } = setup();
-    intent.openNow("a");
-    intent.leaveMenu();
-    vi.advanceTimersByTime(SUBMENU_CLOSE_DELAY / 2);
-    intent.enterSubmenu();
-    vi.advanceTimersByTime(SUBMENU_CLOSE_DELAY * 2);
-    expect(intent.openId).toBe("a");
+  it.each([
+    ["right" as const, rightRect, "a", { x: 150, y: 20 }, "c", { x: 170, y: 60 }, { x: 190, y: 90 }],
+    ["top" as const, { left: 0, right: 280, top: 0, bottom: 192 }, "a", { x: 200, y: 310 }, "b", { x: 160, y: 260 }, { x: 140, y: 210 }],
+    ["left" as const, { left: 10, right: 200, top: 0, bottom: 300 }, "b", { x: 300, y: 150 }, "a", { x: 240, y: 130 }, { x: 215, y: 120 }],
+  ])("safe triangle holds submenu for side=%s until rest or enter", (side, rect, init, p0, next, p1, p2) => {
+    const { intent, onChange } = setup(side, rect);
+    intent.openNow(init);
+    onChange.mockClear();
+    intent.pointerMove(init, p0);
+    intent.pointerMove(next, p1);
+    vi.advanceTimersByTime(SUBMENU_OPEN_DELAY + 20);
+    expect(intent.openId).toBe(init);
+    intent.pointerMove(next, p2);
+    vi.advanceTimersByTime(SUBMENU_CLOSE_DELAY - 10);
+    expect(onChange).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(10);
+    expect(onChange).toHaveBeenLastCalledWith(next);
   });
 
-  it("supports side=left safe triangle toward the right edge of left submenu", () => {
-    const onChange = vi.fn();
-    const leftSubmenuRect = { left: 10, right: 200, top: 0, bottom: 300 };
-    const intent = createSubmenuIntent({
-      side: "left",
-      getSubmenuRect: () => leftSubmenuRect,
-      onChange,
-    });
-    intent.openNow("b");
+  it("switches at openDelay when moving away OR at zero pointer displacement (p === last)", () => {
+    const { intent, onChange } = setup();
+    intent.openNow("a");
+    intent.pointerMove("a", { x: 150, y: 20 });
+    intent.pointerMove("b", { x: 60, y: 60 });
+    vi.advanceTimersByTime(SUBMENU_OPEN_DELAY);
     expect(onChange).toHaveBeenLastCalledWith("b");
 
-    intent.pointerMove("b", { x: 300, y: 150 });
-    intent.pointerMove("a", { x: 240, y: 130 });
-    vi.advanceTimersByTime(SUBMENU_OPEN_DELAY + 20);
-    expect(onChange).toHaveBeenLastCalledWith("b");
-
-    vi.advanceTimersByTime(SUBMENU_CLOSE_DELAY);
-    expect(onChange).toHaveBeenLastCalledWith("a");
+    // 0px 静止坐标不应触发安全三角长延时
+    intent.pointerMove("b", { x: 150, y: 60 });
+    intent.pointerMove("c", { x: 150, y: 60 });
+    vi.advanceTimersByTime(SUBMENU_OPEN_DELAY);
+    expect(onChange).toHaveBeenLastCalledWith("c");
   });
 });
 
 describe("CascadeMenu", () => {
-  it("opens submenu by click and keyboard, selects a leaf, and returns with ArrowLeft", () => {
+  it("supports click, keyboard navigation/wrap, leaf selection, and scroll offset sync", () => {
     const onPick = vi.fn();
     render(
       <CascadeMenu
         aria-label="测试菜单"
         items={[
           {
-            id: "p1",
-            label: "提供商一",
-            submenuLabel: "提供商一 模型",
-            childRole: "menuitemradio",
+            id: "p1", label: "提供商一", submenuLabel: "提供商一 模型", childRole: "menuitemradio",
             children: [
               { id: "m1", label: "模型 A", checked: true, onSelect: () => onPick("m1") },
               { id: "m2", label: "模型 B", onSelect: () => onPick("m2") },
@@ -168,94 +102,45 @@ describe("CascadeMenu", () => {
         ]}
       />,
     );
-
+    const rootMenu = screen.getByRole("menu", { name: "测试菜单" });
     const trigger = screen.getByRole("menuitem", { name: /提供商一/ });
+    const manage = screen.getByRole("menuitem", { name: "管理" });
+    Object.defineProperty(trigger, "offsetTop", { configurable: true, value: 120 });
+    let scrollTop = 40;
+    Object.defineProperty(rootMenu, "scrollTop", { configurable: true, get: () => scrollTop, set: (v) => { scrollTop = v; } });
+
     expect(trigger).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(trigger);
     expect(trigger).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("menuitemradio", { name: "模型 A" })).toHaveAttribute("aria-checked", "true");
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "模型 B" }));
-    expect(onPick).toHaveBeenCalledWith("m2");
-
-    fireEvent.keyDown(screen.getByRole("menuitemradio", { name: "模型 B" }), { key: "ArrowLeft" });
-    expect(screen.queryByRole("menu", { name: "提供商一 模型" })).not.toBeInTheDocument();
-
-    act(() => trigger.focus());
-    fireEvent.keyDown(trigger, { key: "ArrowRight" });
-    expect(screen.getByRole("menu", { name: "提供商一 模型" })).toBeInTheDocument();
-  });
-
-  it("subtracts root scrollTop and updates submenu top offset on scroll", () => {
-    render(
-      <CascadeMenu
-        aria-label="滚动模型列表"
-        items={[
-          {
-            id: "p1",
-            label: "提供商一",
-            submenuLabel: "提供商一 模型",
-            children: [{ id: "m1", label: "模型 A", checked: false, onSelect: vi.fn() }],
-          },
-        ]}
-      />,
-    );
-
-    const rootMenu = screen.getByRole("menu", { name: "滚动模型列表" });
-    const trigger = screen.getByRole("menuitem", { name: "提供商一" });
-    Object.defineProperty(trigger, "offsetTop", { configurable: true, value: 120 });
-    let scrollTop = 40;
-    Object.defineProperty(rootMenu, "scrollTop", {
-      configurable: true,
-      get: () => scrollTop,
-      set: (v) => {
-        scrollTop = v;
-      },
-    });
-
-    fireEvent.keyDown(trigger, { key: "ArrowRight" });
-    const submenu = screen.getByRole("menu", { name: "提供商一 模型" });
-    expect(submenu.style.top).toBe("72px");
-
+    const sub = screen.getByRole("menu", { name: "提供商一 模型" });
+    expect(sub.style.top).toBe("72px");
     scrollTop = 70;
     fireEvent.scroll(rootMenu);
-    expect(submenu.style.top).toBe("42px");
-  });
+    expect(sub.style.top).toBe("42px");
 
-  it("wraps focus with ArrowDown and ArrowUp on both root and leaf menus", () => {
-    render(
-      <CascadeMenu
-        aria-label="循环导航菜单"
-        items={[
-          {
-            id: "p1",
-            label: "组一",
-            childRole: "menuitemradio",
-            submenuLabel: "组一 子菜单",
-            children: [
-              { id: "m1", label: "子项 1", checked: false, onSelect: vi.fn() },
-              { id: "m2", label: "子项 2", checked: false, onSelect: vi.fn() },
-            ],
-          },
-          { id: "p2", label: "组二", onSelect: vi.fn() },
-        ]}
-      />,
-    );
+    const leafA = screen.getByRole("menuitemradio", { name: "模型 A" });
+    const leafB = screen.getByRole("menuitemradio", { name: "模型 B" });
+    expect(leafA).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(leafB);
+    expect(onPick).toHaveBeenCalledWith("m2");
 
-    const firstRoot = screen.getByRole("menuitem", { name: "组一" });
-    const secondRoot = screen.getByRole("menuitem", { name: "组二" });
-    act(() => firstRoot.focus());
-    fireEvent.keyDown(firstRoot, { key: "ArrowUp" });
-    expect(document.activeElement).toBe(secondRoot);
-    fireEvent.keyDown(secondRoot, { key: "ArrowDown" });
-    expect(document.activeElement).toBe(firstRoot);
+    fireEvent.keyDown(leafB, { key: "ArrowLeft" });
+    expect(screen.queryByRole("menu", { name: "提供商一 模型" })).toBeNull();
 
-    fireEvent.keyDown(firstRoot, { key: "ArrowRight" });
-    const leaf1 = screen.getByRole("menuitemradio", { name: "子项 1" });
-    const leaf2 = screen.getByRole("menuitemradio", { name: "子项 2" });
-    expect(document.activeElement).toBe(leaf1);
-    fireEvent.keyDown(leaf1, { key: "ArrowUp" });
-    expect(document.activeElement).toBe(leaf2);
-    fireEvent.keyDown(leaf2, { key: "ArrowDown" });
-    expect(document.activeElement).toBe(leaf1);
+    // 根菜单与子菜单 ArrowUp/ArrowDown 循环焦点
+    act(() => trigger.focus());
+    fireEvent.keyDown(trigger, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(manage);
+    fireEvent.keyDown(manage, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.keyDown(trigger, { key: "ArrowRight" });
+    const l1 = screen.getByRole("menuitemradio", { name: "模型 A" });
+    const l2 = screen.getByRole("menuitemradio", { name: "模型 B" });
+    expect(document.activeElement).toBe(l1);
+    fireEvent.keyDown(l1, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(l2);
+    fireEvent.keyDown(l2, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(l1);
   });
 });

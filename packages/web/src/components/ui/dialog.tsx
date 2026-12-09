@@ -4,20 +4,10 @@ import { X } from "@/components/icons";
 import { cn } from "@/lib/utils";
 
 export const Dialog = DialogPrimitive.Root;
-export const DialogTrigger = DialogPrimitive.Trigger;
 export const DialogPortal = DialogPrimitive.Portal;
-export const DialogClose = DialogPrimitive.Close;
 
-export function DialogOverlay({
-  className,
-  ...props
-}: ComponentPropsWithoutRef<typeof DialogPrimitive.Overlay>) {
-  return (
-    <DialogPrimitive.Overlay
-      className={cn("fixed inset-0 z-50 bg-scrim animate-fade-in", className)}
-      {...props}
-    />
-  );
+export function DialogOverlay({ className, ...props }: ComponentPropsWithoutRef<typeof DialogPrimitive.Overlay>) {
+  return <DialogPrimitive.Overlay className={cn("fixed inset-0 z-50 bg-scrim animate-fade-in", className)} {...props} />;
 }
 
 export function DialogContent({
@@ -50,39 +40,18 @@ export function DialogContent({
   );
 }
 
-export function DialogHeader({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return (
-    <div className={cn("flex min-h-10 flex-col justify-center gap-2 pr-12", className)} {...props} />
-  );
-}
-
-export function DialogFooter({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return (
-    <div className={cn("flex flex-wrap items-center justify-end gap-3 pt-2", className)} {...props} />
-  );
-}
-
-export function DialogTitle({
-  className,
-  ...props
-}: ComponentPropsWithoutRef<typeof DialogPrimitive.Title>) {
-  return (
-    <DialogPrimitive.Title
-      className={cn("text-lg font-semibold tracking-tight text-foreground", className)}
-      {...props}
-    />
-  );
-}
-
-/** 对话框描述默认仅供读屏器读取（规范禁止副标题与解释性文字）。 */
-export function DialogDescription({
-  className,
-  ...props
-}: ComponentPropsWithoutRef<typeof DialogPrimitive.Description>) {
-  return <DialogPrimitive.Description className={cn("sr-only", className)} {...props} />;
-}
-
-/** 对话框正文：用于必须告知用户的关键信息（如删除对象名称），14px 主色。 */
-export function DialogBody({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("text-sm text-foreground", className)} {...props} />;
-}
+export const DialogHeader = ({ className, ...props }: HTMLAttributes<HTMLDivElement>) => (
+  <div className={cn("flex min-h-10 flex-col justify-center gap-2 pr-12", className)} {...props} />
+);
+export const DialogFooter = ({ className, ...props }: HTMLAttributes<HTMLDivElement>) => (
+  <div className={cn("flex flex-wrap items-center justify-end gap-3 pt-2", className)} {...props} />
+);
+export const DialogTitle = ({ className, ...props }: ComponentPropsWithoutRef<typeof DialogPrimitive.Title>) => (
+  <DialogPrimitive.Title className={cn("text-lg font-semibold tracking-tight text-foreground", className)} {...props} />
+);
+export const DialogDescription = ({ className, ...props }: ComponentPropsWithoutRef<typeof DialogPrimitive.Description>) => (
+  <DialogPrimitive.Description className={cn("sr-only", className)} {...props} />
+);
+export const DialogBody = ({ className, ...props }: HTMLAttributes<HTMLDivElement>) => (
+  <div className={cn("text-sm text-foreground", className)} {...props} />
+);

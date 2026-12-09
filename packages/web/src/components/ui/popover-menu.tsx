@@ -17,33 +17,22 @@ export interface PopoverMenuProps {
   className?: string;
 }
 
-export function PopoverMenu({
-  open,
-  onClose,
-  items,
-  align = "right",
-  className,
-}: PopoverMenuProps) {
+export function PopoverMenu({ open, onClose, items, align = "right", className }: PopoverMenuProps) {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
-    const handlePointer = (event: MouseEvent) => {
-      if (ref.current && !ref.current.contains(event.target as Node)) onClose();
-    };
-    const handleKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    document.addEventListener("mousedown", handlePointer);
-    document.addEventListener("keydown", handleKey);
+    const onPointer = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) onClose(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } };
+    document.addEventListener("mousedown", onPointer);
+    document.addEventListener("keydown", onKey);
     return () => {
-      document.removeEventListener("mousedown", handlePointer);
-      document.removeEventListener("keydown", handleKey);
+      document.removeEventListener("mousedown", onPointer);
+      document.removeEventListener("keydown", onKey);
     };
   }, [open, onClose]);
 
   if (!open) return null;
-
   return (
     <div
       ref={ref}
@@ -59,21 +48,13 @@ export function PopoverMenu({
           key={item.id}
           type="button"
           role="menuitem"
-          onClick={(e) => {
-            e.stopPropagation();
-            onClose();
-            item.onSelect();
-          }}
+          onClick={(e) => { e.stopPropagation(); onClose(); item.onSelect(); }}
           className={cn(
             "flex h-10 w-full items-center gap-2 rounded-xl px-2 text-left text-sm transition-colors hover:bg-fill focus-visible:bg-fill focus-visible:outline-none cursor-pointer",
             item.destructive ? "text-destructive" : "text-foreground",
           )}
         >
-          {item.icon && (
-            <span className={cn("flex shrink-0", !item.destructive && "text-muted-foreground")}>
-              {item.icon}
-            </span>
-          )}
+          {item.icon && <span className={cn("flex shrink-0", !item.destructive && "text-muted-foreground")}>{item.icon}</span>}
           <span className="truncate">{item.label}</span>
         </button>
       ))}

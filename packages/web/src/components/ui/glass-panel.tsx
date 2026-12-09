@@ -9,26 +9,12 @@ export interface GlassPanelProps extends HTMLAttributes<HTMLElement> {
   ref?: Ref<HTMLElement>;
 }
 
-/**
- * 磨砂水晶面板容器：注入 .glass / .glass-strong 材质层。
- */
-export function GlassPanel({
-  as = "div",
-  strength = "default",
-  className,
-  ref,
-  children,
-  ...props
-}: GlassPanelProps) {
-  const hasGlass = strength !== "none";
-  const Tag = as;
+export function GlassPanel({ as: Tag = "div", strength = "default", className, ref, ...props }: GlassPanelProps) {
   return (
     <Tag
       ref={ref as never}
-      className={cn(hasGlass && (strength === "strong" ? "glass-strong" : "glass"), className)}
+      className={cn(strength !== "none" && (strength === "strong" ? "glass-strong" : "glass"), className)}
       {...props}
-    >
-      {children}
-    </Tag>
+    />
   );
 }

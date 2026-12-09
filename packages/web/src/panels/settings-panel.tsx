@@ -1,5 +1,5 @@
-import { useCallback, useState } from "react";
-import { AlertCircle, Plus, Trash2, X } from "@/components/icons";
+import { lazy, Suspense, useCallback, useRef, useState } from "react";
+import { Loader2, Plus, Trash2, X } from "@/components/icons";
 import { ToolPicker } from "@/components/tool-picker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,32 +12,29 @@ import { restApi, type MemoryFile } from "@/protocol/rest";
 import type { SettingsSectionId } from "@/stores/layout-store";
 import { useWorkspaceStore, useWorkspaceVersion } from "@/stores/workspace-store";
 import { AppearanceSettings } from "./appearance-settings";
-import { MapSettings } from "./map-settings";
-import { McpSettings } from "./mcp-settings";
-import { ModelSettings } from "./model-settings";
-import { SettingsPage } from "./settings-page";
-import { errorMessage, useResource, useStableRowKeys } from "./use-resource";
+import { InlineChoice, SaveBar, SettingsAlert, SettingsDraftsContext, SettingsPage, usePersistedDraft } from "./settings-page";
+import { runAsync, useResource, useStableRowKeys } from "./use-resource";
 
-interface PermissionRule {
-  tool: string;
-  action: "allow" | "ask" | "deny";
-  paths?: string[];
-}
+const ModelSettings = lazy(() => import("./model-settings").then((m) => ({ default: m.ModelSettings })));
+const McpSettings = lazy(() => import("./mcp-settings").then((m) => ({ default: m.McpSettings })));
+const MapSettings = lazy(() => import("./map-settings").then((m) => ({ default: m.MapSettings })));
 
-interface PermissionsModel {
-  rules: PermissionRule[];
-  bashAllowlist: string[];
-}
+interface PermissionRule { tool: string; action: "allow" | "ask" | "deny"; paths?: string[] }
+interface PermissionsModel { rules: PermissionRule[]; bashAllowlist: string[] }
+type PermissionsDraft = { form: PermissionsModel; json?: never } | { json: string; form?: PermissionsModel };
 
-type PermissionsDraft =
-  | { form: PermissionsModel; json?: never }
-  | { json: string; form?: PermissionsModel };
+const ACTION_OPTS = [{ value: "allow", label: "允许" }, { value: "ask", label: "询问" }, { value: "deny", label: "拒绝" }] as const;
+const MEMORY_TOPICS: ReadonlyArray<{ file: MemoryFile; label: string }> = [
+  { file: "project.md", label: "项目背景" }, { file: "datasets.md", label: "数据集说明" }, { file: "lessons.md", label: "分析经验" },
+];
+const NAV_ITEMS: ReadonlyArray<{ id: SettingsSectionId; label: string }> = [
+  { id: "appearance", label: "外观" }, { id: "model", label: "模型&智能体" }, { id: "mcp", label: "连接器&技能" },
+  { id: "map", label: "地图" }, { id: "permissions", label: "安全与审批" }, { id: "memory", label: "项目记忆" },
+];
 
 function parsePermissionsJson(json: string): Record<string, unknown> {
   const parsed: unknown = JSON.parse(json);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("配置必须为有效的 JSON 对象");
-  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("配置必须为有效的 JSON 对象");
   return parsed as Record<string, unknown>;
 }
 
@@ -48,48 +45,17 @@ function normalizePermissions(raw: Record<string, unknown> | undefined): Permiss
         .map((r) => ({
           tool: typeof r.tool === "string" ? r.tool : "",
           action: r.action === "allow" || r.action === "deny" ? r.action : "ask",
-          ...(Array.isArray(r.paths)
-            ? { paths: r.paths.filter((p): p is string => typeof p === "string" && p.length > 0) }
-            : {}),
+          ...(Array.isArray(r.paths) ? { paths: r.paths.filter((p): p is string => typeof p === "string" && p.length > 0) } : {}),
         }))
     : [];
-  const bashAllowlist = Array.isArray(raw?.bashAllowlist)
-    ? raw.bashAllowlist.filter((item): item is string => typeof item === "string")
-    : [];
-  return { rules, bashAllowlist };
+  return { rules, bashAllowlist: Array.isArray(raw?.bashAllowlist) ? raw.bashAllowlist.filter((i): i is string => typeof i === "string") : [] };
 }
-
-/** 错误提示：一行文字，只有图标用危险色。 */
-function SettingsAlert({ message, onRetry }: { message: string; onRetry?: () => void }) {
-  return (
-    <div role="alert" className="flex items-center gap-2 text-sm text-foreground">
-      <AlertCircle className="text-destructive" />
-      <span className="min-w-0 break-words">{message}</span>
-      {onRetry && (
-        <button
-          type="button"
-          onClick={onRetry}
-          className="shrink-0 font-medium text-primary hover:text-primary-hover cursor-pointer"
-        >
-          重试
-        </button>
-      )}
-    </div>
-  );
-}
-
-const ACTION_OPTIONS = [
-  ["allow", "允许"],
-  ["ask", "询问"],
-  ["deny", "拒绝"],
-] as const;
 
 function PermissionsSettings({ projectId }: { projectId?: string }) {
-  const version = useWorkspaceVersion("settings/permissions");
-  const { data, error, reload } = useResource(restApi.getPermissions, version);
+  const { data, error, reload, mutate } = useResource(restApi.getPermissions, useWorkspaceVersion("settings/permissions"));
   const { items: toolCatalog, mcpLoading } = useToolCatalog(projectId);
   const [advancedMode, setAdvancedMode] = useState(false);
-  const [draft, setDraft] = useState<PermissionsDraft | null>(null);
+  const [draft, setDraft] = usePersistedDraft<PermissionsDraft>("permissions");
   const [newCmd, setNewCmd] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -97,21 +63,12 @@ function PermissionsSettings({ projectId }: { projectId?: string }) {
 
   const activeForm = draft?.form ?? normalizePermissions(data);
   const rawJson = draft?.json ?? JSON.stringify(draft?.form ?? data, null, 2) ?? "";
-
-  const updateForm = (updater: (prev: PermissionsModel) => PermissionsModel) => {
-    setDraft({ form: updater(activeForm) });
-    setNotice("");
-  };
+  const updateForm = (fn: (p: PermissionsModel) => PermissionsModel) => { setDraft({ form: fn(activeForm) }); setNotice(""); };
 
   function switchView() {
     if (advancedMode && draft?.json !== undefined) {
-      try {
-        const form = normalizePermissions(parsePermissionsJson(draft.json));
-        setDraft({ json: draft.json, form });
-      } catch {
-        setNotice("请修正 JSON 后再切换视图");
-        return;
-      }
+      try { setDraft({ json: draft.json, form: normalizePermissions(parsePermissionsJson(draft.json)) }); }
+      catch { return setNotice("请修正 JSON 后再切换视图"); }
     }
     setAdvancedMode(!advancedMode);
     setNotice("");
@@ -119,50 +76,21 @@ function PermissionsSettings({ projectId }: { projectId?: string }) {
 
   async function save() {
     if (!draft) return;
-    setBusy(true);
-    setNotice("");
-    try {
+    await runAsync(setBusy, setNotice, async () => {
       const payload = draft.json !== undefined
         ? parsePermissionsJson(draft.json)
-        : {
-            rules: draft.form.rules.filter((r) => r.tool.trim().length > 0),
-            bashAllowlist: draft.form.bashAllowlist.filter((cmd) => cmd.trim().length > 0),
-          };
-      await restApi.setPermissions(payload);
-      setDraft((current) => (current === draft ? null : current));
+        : { rules: draft.form.rules.filter((r) => r.tool.trim()), bashAllowlist: draft.form.bashAllowlist.filter((c) => c.trim()) };
+      mutate(await restApi.setPermissions(payload));
+      setDraft((cur) => (cur === draft ? null : cur));
       setNotice("审批规则已保存");
-      reload();
-    } catch (e) {
-      setNotice(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   return (
-    <SettingsPage
-      title="安全与审批"
-      actions={
-        <Button size="sm" variant="ghost" disabled={busy} onClick={switchView}>
-          {advancedMode ? "可视化视图" : "高级 JSON"}
-        </Button>
-      }
-    >
-
+    <SettingsPage title="安全与审批" actions={<Button size="sm" variant="ghost" disabled={busy} onClick={switchView}>{advancedMode ? "可视化视图" : "高级 JSON"}</Button>}>
       {error && <SettingsAlert message={error} onRetry={reload} />}
-
       {advancedMode ? (
-        <Textarea
-          aria-label="审批规则（JSON）"
-          rows={16}
-          value={rawJson}
-          disabled={busy || !data}
-          onChange={(e) => {
-            setDraft({ json: e.target.value });
-            setNotice("");
-          }}
-          className="font-mono"
-        />
+        <Textarea aria-label="审批规则（JSON）" rows={16} value={rawJson} disabled={busy || !data} onChange={(e) => { setDraft({ json: e.target.value }); setNotice(""); }} className="font-mono" />
       ) : (
         <>
           <section className="flex flex-col gap-4">
@@ -172,123 +100,29 @@ function PermissionsSettings({ projectId }: { projectId?: string }) {
                 {activeForm.bashAllowlist.map((cmd) => (
                   <Badge key={cmd} variant="outline" className="h-8 gap-1 pr-1 font-mono">
                     {cmd}
-                    <button
-                      type="button"
-                      aria-label={`移除命令 ${cmd}`}
-                      onClick={() =>
-                        updateForm((prev) => ({
-                          ...prev,
-                          bashAllowlist: prev.bashAllowlist.filter((item) => item !== cmd),
-                        }))
-                      }
-                      className="flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground cursor-pointer"
-                    >
-                      <X />
-                    </button>
+                    <button type="button" aria-label={`移除命令 ${cmd}`} onClick={() => updateForm((p) => ({ ...p, bashAllowlist: p.bashAllowlist.filter((i) => i !== cmd) }))} className="flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground cursor-pointer"><X /></button>
                   </Badge>
                 ))}
               </div>
             )}
-            <form
-              className="flex gap-3"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const cmd = newCmd.trim();
-                if (!cmd) return;
-                if (!activeForm.bashAllowlist.includes(cmd)) {
-                  updateForm((prev) => ({ ...prev, bashAllowlist: [...prev.bashAllowlist, cmd] }));
-                }
-                setNewCmd("");
-              }}
-            >
-              <Input
-                aria-label="新增命令"
-                value={newCmd}
-                onChange={(e) => setNewCmd(e.target.value)}
-                placeholder="gdalinfo"
-                className="font-mono"
-              />
-              <Button type="submit" variant="secondary" disabled={!newCmd.trim()}>
-                添加
-              </Button>
+            <form className="flex gap-3" onSubmit={(e) => { e.preventDefault(); const cmd = newCmd.trim(); if (!cmd) return; if (!activeForm.bashAllowlist.includes(cmd)) updateForm((p) => ({ ...p, bashAllowlist: [...p.bashAllowlist, cmd] })); setNewCmd(""); }}>
+              <Input aria-label="新增命令" value={newCmd} onChange={(e) => setNewCmd(e.target.value)} placeholder="gdalinfo" className="font-mono" />
+              <Button type="submit" variant="secondary" disabled={!newCmd.trim()}>添加</Button>
             </form>
           </section>
 
           <section className="flex flex-col gap-4">
             <div className="flex items-center justify-between gap-4">
               <h4 className="text-base font-medium text-foreground">工具规则</h4>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() =>
-                  updateForm((prev) => ({
-                    ...prev,
-                    rules: [...prev.rules, { tool: "", action: "ask" }],
-                  }))
-                }
-              >
-                <Plus />
-                新增规则
-              </Button>
+              <Button size="sm" variant="ghost" onClick={() => updateForm((p) => ({ ...p, rules: [...p.rules, { tool: "", action: "ask" }] }))}><Plus />新增规则</Button>
             </div>
             {activeForm.rules.length > 0 && (
               <div className="flex flex-col gap-2">
-                {activeForm.rules.map((rule, index) => (
+                {activeForm.rules.map((rule, idx) => (
                   <div key={getRuleKey(rule)} className="group flex items-center gap-4">
-                    <ToolPicker
-                      ariaLabel={`规则工具 ${index + 1}`}
-                      value={rule.tool}
-                      items={toolCatalog}
-                      mcpLoading={mcpLoading}
-                      disabled={!data || busy}
-                      onChange={(tool) =>
-                        updateForm((prev) => ({
-                          ...prev,
-                          rules: prev.rules.map((item, i) =>
-                            i === index ? replaceRule(item, { ...item, tool }) : item,
-                          ),
-                        }))
-                      }
-                    />
-                    <div className="flex shrink-0 items-center gap-4" role="group" aria-label={`规则动作 ${index + 1}`}>
-                      {ACTION_OPTIONS.map(([action, label]) => (
-                        <button
-                          key={action}
-                          type="button"
-                          aria-pressed={rule.action === action}
-                          onClick={() =>
-                            updateForm((prev) => ({
-                              ...prev,
-                              rules: prev.rules.map((item, i) =>
-                                i === index ? replaceRule(item, { ...item, action }) : item,
-                              ),
-                            }))
-                          }
-                          className={cn(
-                            "h-10 text-sm transition-colors cursor-pointer",
-                            rule.action === action
-                              ? "font-medium text-foreground"
-                              : "text-muted-foreground hover:text-foreground",
-                          )}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      className="reveal shrink-0"
-                      aria-label={`删除规则 ${index + 1}`}
-                      onClick={() =>
-                        updateForm((prev) => ({
-                          ...prev,
-                          rules: prev.rules.filter((_, i) => i !== index),
-                        }))
-                      }
-                    >
-                      <Trash2 />
-                    </Button>
+                    <ToolPicker ariaLabel={`规则工具 ${idx + 1}`} value={rule.tool} items={toolCatalog} mcpLoading={mcpLoading} disabled={!data || busy} onChange={(tool) => updateForm((p) => ({ ...p, rules: p.rules.map((r, i) => (i === idx ? replaceRule(r, { ...r, tool }) : r)) }))} />
+                    <InlineChoice ariaLabel={`规则动作 ${idx + 1}`} className="shrink-0 gap-4" value={rule.action} options={ACTION_OPTS} onChange={(action) => updateForm((p) => ({ ...p, rules: p.rules.map((r, i) => (i === idx ? replaceRule(r, { ...r, action }) : r)) }))} />
+                    <Button size="icon-sm" variant="ghost" className="reveal shrink-0" aria-label={`删除规则 ${idx + 1}`} onClick={() => updateForm((p) => ({ ...p, rules: p.rules.filter((_, i) => i !== idx) }))}><Trash2 /></Button>
                   </div>
                 ))}
               </div>
@@ -296,178 +130,76 @@ function PermissionsSettings({ projectId }: { projectId?: string }) {
           </section>
         </>
       )}
-
-      <div className="flex items-center justify-end gap-4">
-        <span role="status" className="min-w-0 flex-1 text-sm text-muted-foreground">
-          {notice}
-        </span>
-        <Button disabled={!draft || busy} onClick={() => void save()}>
-          保存
-        </Button>
-      </div>
+      <SaveBar notice={notice} disabled={!draft} busy={busy} onSave={() => void save()} />
     </SettingsPage>
   );
 }
 
-const memoryTopics: ReadonlyArray<{ file: MemoryFile; label: string }> = [
-  { file: "project.md", label: "项目背景" },
-  { file: "datasets.md", label: "数据集说明" },
-  { file: "lessons.md", label: "分析经验" },
-];
-
 function MemoryEditor({ projectId, file }: { projectId: string; file: MemoryFile }) {
-  const version = useWorkspaceVersion(".pi/rspi/memory/" + file);
-  const read = useCallback(
-    async () => (await restApi.getMemory(projectId, file)).content,
-    [projectId, file],
-  );
-  const { data, error, reload } = useResource(read, version);
-  const [draft, setDraft] = useState<string | null>(null);
+  const version = useWorkspaceVersion(`.pi/rspi/memory/${file}`);
+  const read = useCallback(async () => (await restApi.getMemory(projectId, file)).content, [projectId, file]);
+  const { data, error, reload, mutate } = useResource(read, version);
+  const [draft, setDraft] = usePersistedDraft<string>(`memory:${projectId}:${file}`);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
-
-  async function save() {
-    if (draft === null) return;
-    setBusy(true);
-    setNotice("");
-    try {
-      await restApi.setMemory(projectId, file, draft);
-      setDraft(null);
-      setNotice("已保存");
-      reload();
-    } catch (e) {
-      setNotice(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  }
 
   return (
     <div className="flex flex-col gap-6">
       {error && <SettingsAlert message={error} onRetry={reload} />}
-      <Textarea
-        aria-label="项目记忆"
-        rows={14}
-        value={draft ?? data ?? ""}
-        disabled={busy || (data === undefined && draft === null)}
-        onChange={(e) => {
-          setDraft(e.target.value);
-          setNotice("");
-        }}
-        className="text-base"
-      />
-      <div className="flex items-center justify-end gap-4">
-        <span role="status" className="min-w-0 flex-1 text-sm text-muted-foreground">
-          {notice}
-        </span>
-        <Button disabled={draft === null || busy} onClick={() => void save()}>
-          保存
-        </Button>
-      </div>
+      <Textarea aria-label="项目记忆" rows={14} value={draft ?? data ?? ""} disabled={busy || (data === undefined && draft === null)} onChange={(e) => { setDraft(e.target.value); setNotice(""); }} className="text-base" />
+      <SaveBar notice={notice} disabled={draft === null} busy={busy} onSave={() => draft !== null && void runAsync(setBusy, setNotice, async () => { mutate((await restApi.setMemory(projectId, file, draft)).content); setDraft(null); setNotice("已保存"); })} />
     </div>
   );
 }
 
 function MemorySettings({ projectId }: { projectId?: string }) {
   const [file, setFile] = useState<MemoryFile>("project.md");
-
   return (
     <SettingsPage title="项目记忆">
-      {!projectId ? (
-        <p className="text-sm text-muted-foreground">选择一个项目</p>
-      ) : (
-        <Tabs
-          value={file}
-          onValueChange={(value) => setFile(value as MemoryFile)}
-          className="flex flex-col gap-6"
-        >
-          <TabsList aria-label="记忆主题">
-            {memoryTopics.map((topic) => (
-              <TabsTrigger key={topic.file} value={topic.file}>
-                {topic.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-          {memoryTopics.map((topic) => (
-            <TabsContent key={topic.file} value={topic.file} className="overflow-visible">
-              <MemoryEditor key={`${projectId}:${topic.file}`} projectId={projectId} file={topic.file} />
-            </TabsContent>
-          ))}
+      {!projectId ? <p className="text-sm text-muted-foreground">选择一个项目</p> : (
+        <Tabs value={file} onValueChange={(v) => setFile(v as MemoryFile)} className="flex flex-col gap-6">
+          <TabsList aria-label="记忆主题">{MEMORY_TOPICS.map((t) => <TabsTrigger key={t.file} value={t.file}>{t.label}</TabsTrigger>)}</TabsList>
+          {MEMORY_TOPICS.map((t) => <TabsContent key={t.file} value={t.file} className="overflow-visible"><MemoryEditor key={`${projectId}:${t.file}`} projectId={projectId} file={t.file} /></TabsContent>)}
         </Tabs>
       )}
     </SettingsPage>
   );
 }
 
-const navItems: ReadonlyArray<{ id: SettingsSectionId; label: string }> = [
-  { id: "appearance", label: "外观" },
-  { id: "model", label: "模型&智能体" },
-  { id: "mcp", label: "连接器&技能" },
-  { id: "map", label: "地图" },
-  { id: "permissions", label: "安全与审批" },
-  { id: "memory", label: "项目记忆" },
-];
-
-export interface SettingsPanelProps {
-  projectId?: string | null;
-  section?: SettingsSectionId;
-  onSectionChange?: (section: SettingsSectionId) => void;
-}
+export interface SettingsPanelProps { projectId?: string | null; section?: SettingsSectionId; onSectionChange?: (section: SettingsSectionId) => void }
 
 export function SettingsPanel({ projectId, section, onSectionChange }: SettingsPanelProps) {
   const trustVersion = useWorkspaceStore((s) => s.versions["settings/project-trust"] ?? 0);
-  const [internalSection, setInternalSection] = useState<SettingsSectionId>("model");
-  const activeSection = section ?? internalSection;
-  const setSection = (next: SettingsSectionId) => {
-    setInternalSection(next);
-    onSectionChange?.(next);
-  };
+  const scopeKey = `${projectId ?? "global"}:${trustVersion}`;
+  const draftsRef = useRef(new Map<string, unknown>());
+  const prevScope = useRef(scopeKey);
+  if (prevScope.current !== scopeKey) { draftsRef.current.clear(); prevScope.current = scopeKey; }
+
+  const [internal, setInternal] = useState<SettingsSectionId>("model");
+  const active = section ?? internal;
+  const pid = projectId ?? undefined;
 
   return (
-    <div className="flex h-full min-h-0 w-full min-w-0 flex-col sm:flex-row">
-      <nav
-        aria-label="设置类别"
-        className="flex shrink-0 gap-1 p-6 sm:w-56 sm:flex-col"
-      >
-        {navItems.map(({ id, label }) => {
-          const active = activeSection === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              aria-current={active ? "page" : undefined}
-              onClick={() => setSection(id)}
-              className={cn(
-                "flex h-10 items-center gap-2 rounded-xl px-3 text-left text-sm transition-colors cursor-pointer",
-                active
-                  ? "bg-fill font-medium text-foreground"
-                  : "text-muted-foreground hover:bg-fill hover:text-foreground",
-              )}
-            >
+    <SettingsDraftsContext.Provider value={draftsRef.current}>
+      <div className="flex h-full min-h-0 w-full min-w-0 flex-col sm:flex-row">
+        <nav aria-label="设置类别" className="flex shrink-0 gap-1 p-6 sm:w-56 sm:flex-col">
+          {NAV_ITEMS.map(({ id, label }) => (
+            <button key={id} type="button" aria-current={active === id ? "page" : undefined} onClick={() => { setInternal(id); onSectionChange?.(id); }} className={cn("flex h-10 items-center gap-2 rounded-xl px-3 text-left text-sm transition-colors cursor-pointer", active === id ? "bg-fill font-medium text-foreground" : "text-muted-foreground hover:bg-fill hover:text-foreground")}>
               <span className="truncate">{label}</span>
             </button>
-          );
-        })}
-      </nav>
-
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {activeSection === "appearance" && (
-          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-10 pb-10">
-            <AppearanceSettings />
-          </div>
-        )}
-        {activeSection === "model" && (
-          <ModelSettings key={`${projectId ?? "global"}:${trustVersion}`} projectId={projectId ?? undefined} />
-        )}
-        {activeSection === "mcp" && (
-          <McpSettings key={`${projectId ?? "global"}:${trustVersion}`} projectId={projectId ?? undefined} />
-        )}
-        {activeSection === "map" && <MapSettings />}
-        {activeSection === "permissions" && (
-          <PermissionsSettings key={`${projectId ?? "global"}:${trustVersion}`} projectId={projectId ?? undefined} />
-        )}
-        {activeSection === "memory" && <MemorySettings projectId={projectId ?? undefined} />}
+          ))}
+        </nav>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <Suspense fallback={<div className="flex flex-1 items-center justify-center p-6 text-muted-foreground"><Loader2 className="animate-spin" aria-label="加载中" /></div>}>
+            {active === "appearance" && <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-10 pb-10"><AppearanceSettings /></div>}
+            {active === "model" && <ModelSettings key={scopeKey} projectId={pid} />}
+            {active === "mcp" && <McpSettings key={scopeKey} projectId={pid} />}
+            {active === "map" && <MapSettings />}
+            {active === "permissions" && <PermissionsSettings key={scopeKey} projectId={pid} />}
+            {active === "memory" && <MemorySettings projectId={pid} />}
+          </Suspense>
+        </div>
       </div>
-    </div>
+    </SettingsDraftsContext.Provider>
   );
 }

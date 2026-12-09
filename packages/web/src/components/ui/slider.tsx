@@ -11,23 +11,14 @@ export interface SliderProps {
   className?: string;
 }
 
-export function Slider({
-  value,
-  min = 0,
-  max = 1,
-  step = 0.05,
-  disabled,
-  "aria-label": ariaLabel,
-  onChange,
-  className,
-}: SliderProps) {
+export function Slider({ value, min = 0, max = 1, step = 0.05, disabled, "aria-label": ariaLabel, onChange, className }: SliderProps) {
   const ratio = max > min ? Math.max(0, Math.min(1, (value - min) / (max - min))) : 0;
   return (
     <div className={cn("relative flex h-6 items-center", className)}>
       <div className="relative h-1 w-full rounded-full bg-fill-strong">
         <div
-          className="absolute inset-y-0 left-0 rounded-full bg-foreground transition-[width] duration-75"
-          style={{ width: `${ratio * 100}%` }}
+          className="absolute inset-0 origin-left rounded-full bg-foreground transition-transform duration-75"
+          style={{ transform: `scaleX(${ratio})` }}
         />
         <span
           aria-hidden="true"
