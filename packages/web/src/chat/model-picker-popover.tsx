@@ -208,7 +208,7 @@ export function ModelPickerPopover({
           if (next) reload();
         }}
         className={cn(
-          "inline-flex h-8 max-w-[240px] items-center gap-1 rounded-lg pl-2 pr-1 text-sm text-foreground transition-colors hover:bg-fill focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40",
+          "inline-flex h-8 max-w-[240px] items-center gap-1 rounded-lg pl-2 pr-1 text-sm text-foreground transition-colors hover:bg-fill focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-strong cursor-pointer disabled:cursor-not-allowed disabled:opacity-40",
           open && "bg-fill",
         )}
       >

@@ -6,7 +6,7 @@
  * RSPi · 眠海（Sleeping Sea）设计系统
  * 规范见仓库根目录 DESIGN.md：
  * - 四层材质：L0 背景海 → L1 磨砂水晶面板 (.glass) → L2 浮层 (.glass-strong) → L3 不透明数据区 (bg-surface-solid)
- * - 双主题：晨雾银光（light）与深海夜航（dark）；强调色为冰川青
+ * - 双主题：纯净中性浅灰（light）与深海夜航（dark）；强调色为蓝色
  * - Geist 字体；4px 栅格；圆角 8–40px；字号 text-sm=14 / text-base=16 / text-lg=18 / text-display
  */
 
@@ -42,50 +42,48 @@
   --font-mono: "Geist Mono Variable", "SF Mono", ui-monospace, Menlo, monospace;
   --shadow-glass: var(--glass-shadow);
   --shadow-overlay: var(--overlay-shadow);
-  --shadow-glow: var(--glow-shadow);
   --text-display: clamp(32px, 3.6vw, 48px);
   --text-display--line-height: 1.12;
   --text-display--letter-spacing: -0.03em;
 }
 
 :root {
-  /* 晨雾银光（浅色主题） */
-  --sea: #e4e9ef;
-  --sea-radial: radial-gradient(120% 90% at 50% 0%, #eff3f7 0%, #dbe3ec 100%);
-  --particle-land: #2d3d4e;
-  --particle-ocean: #8d9fae;
+  /* 纯净中性浅灰（浅色主题） */
+  --sea: #f1f2f4;
+  --sea-radial: radial-gradient(120% 90% at 50% 0%, #f7f8f9 0%, #e9ebee 100%);
+  --particle-land: #3f434a;
+  --particle-ocean: #9da3ac;
 
-  --surface: rgba(255, 255, 255, 0.76);
-  --surface-strong: rgba(255, 255, 255, 0.9);
+  --surface: rgba(255, 255, 255, 0.78);
+  --surface-strong: rgba(255, 255, 255, 0.92);
   --surface-solid: #ffffff;
   --surface-control: #ffffff;
-  --fill: rgba(18, 28, 38, 0.055);
-  --fill-strong: rgba(18, 28, 38, 0.105);
-  --border: rgba(18, 28, 38, 0.09);
-  --border-strong: rgba(18, 28, 38, 0.18);
+  --fill: rgba(24, 24, 27, 0.05);
+  --fill-strong: rgba(24, 24, 27, 0.095);
+  --border: rgba(24, 24, 27, 0.085);
+  --border-strong: rgba(24, 24, 27, 0.17);
 
-  --foreground: #14181c;
-  --muted-foreground: #525c66;
-  --placeholder: #7c8792;
+  --foreground: #18181b;
+  --muted-foreground: #52525b;
+  --placeholder: #858891;
 
-  --primary: #0e7c9a;
-  --primary-hover: #0a6680;
+  --primary: #2563eb;
+  --primary-hover: #1d4ed8;
   --primary-foreground: #ffffff;
-  --accent: rgba(14, 124, 154, 0.12);
+  --accent: rgba(37, 99, 235, 0.11);
 
   --destructive: #c92434;
   --destructive-foreground: #ffffff;
 
   --glass-highlight: rgba(255, 255, 255, 0.92);
   --glass-border: rgba(255, 255, 255, 0.56);
-  --glass-shadow: 0 1px 2px rgba(15, 24, 34, 0.06), 0 24px 48px -12px rgba(15, 24, 34, 0.14);
-  --overlay-shadow: 0 2px 6px rgba(15, 24, 34, 0.08), 0 20px 44px -8px rgba(15, 24, 34, 0.18);
-  --glow-shadow: 0 0 0 4px rgba(14, 124, 154, 0.18);
-  --scrim: rgba(14, 22, 32, 0.28);
+  --glass-shadow: 0 1px 2px rgba(24, 24, 27, 0.05), 0 24px 48px -12px rgba(24, 24, 27, 0.11);
+  --overlay-shadow: 0 2px 6px rgba(24, 24, 27, 0.07), 0 20px 44px -8px rgba(24, 24, 27, 0.15);
+  --scrim: rgba(24, 24, 27, 0.28);
 
-  --scrollbar-thumb: rgba(18, 28, 38, 0.16);
-  --scrollbar-thumb-hover: rgba(18, 28, 38, 0.28);
-  --selection-bg: rgba(14, 124, 154, 0.18);
+  --scrollbar-thumb: rgba(24, 24, 27, 0.16);
+  --scrollbar-thumb-hover: rgba(24, 24, 27, 0.28);
+  --selection-bg: rgba(37, 99, 235, 0.18);
 
   --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.035'/%3E%3C/svg%3E");
 }
@@ -110,10 +108,10 @@
   --muted-foreground: #93a2b0;
   --placeholder: #667685;
 
-  --primary: #5ed4e0;
-  --primary-hover: #7fe0ea;
-  --primary-foreground: #04252b;
-  --accent: rgba(94, 212, 224, 0.15);
+  --primary: #60a5fa;
+  --primary-hover: #93c5fd;
+  --primary-foreground: #09192b;
+  --accent: rgba(96, 165, 250, 0.16);
 
   --destructive: #f05a67;
   --destructive-foreground: #1f0407;
@@ -122,18 +120,19 @@
   --glass-border: rgba(220, 242, 255, 0.1);
   --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 32px 64px -16px rgba(0, 0, 0, 0.62);
   --overlay-shadow: 0 4px 12px rgba(0, 0, 0, 0.45), 0 28px 56px -10px rgba(0, 0, 0, 0.68);
-  --glow-shadow: 0 0 0 4px rgba(94, 212, 224, 0.22);
   --scrim: rgba(2, 6, 12, 0.64);
 
   --scrollbar-thumb: rgba(214, 232, 246, 0.18);
   --scrollbar-thumb-hover: rgba(214, 232, 246, 0.32);
-  --selection-bg: rgba(94, 212, 224, 0.24);
+  --selection-bg: rgba(96, 165, 250, 0.24);
 
   --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.05'/%3E%3C/svg%3E");
 }
 
-* {
-  border-color: var(--border);
+@layer base {
+  * {
+    border-color: var(--border);
+  }
 }
 
 html,
@@ -234,7 +233,7 @@ body,
     transform: translateY(-2px);
   }
 
-  /* 侧栏当前会话的左侧 2px 冰川青指示条 */
+  /* 侧栏当前会话的左侧 2px 强调色指示条 */
   .active-session-row {
     background-color: var(--accent);
   }
@@ -313,16 +312,6 @@ body,
   }
 }
 
-@keyframes capsule-pulse {
-  0%,
-  100% {
-    box-shadow: var(--glass-shadow), 0 0 0 0 rgba(14, 124, 154, 0);
-  }
-  50% {
-    box-shadow: var(--glass-shadow), 0 0 0 4px var(--accent);
-  }
-}
-
 .animate-popover-in {
   animation: popover-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -337,10 +326,6 @@ body,
 
 .animate-drawer-in {
   animation: drawer-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.animate-capsule-pulse {
-  animation: capsule-pulse 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
 /* React ViewTransition 舞台切换编排 */

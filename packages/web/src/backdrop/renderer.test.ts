@@ -141,6 +141,11 @@ describe("backdrop/renderer", () => {
     expect(light.isDark).toBe(false);
 
     document.documentElement.style.cssText = "";
+    const lightFallback = readPaletteFromDocument(false);
+    expect(lightFallback.land).toEqual([0.25, 0.26, 0.29]);
+    expect(lightFallback.ocean).toEqual([0.62, 0.64, 0.67]);
+    expect(lightFallback.isDark).toBe(false);
+
     const dark = readPaletteFromDocument(true);
     expect(dark.land).toEqual([0.8, 0.9, 0.94]);
     expect(dark.ocean).toEqual([0.14, 0.28, 0.37]);

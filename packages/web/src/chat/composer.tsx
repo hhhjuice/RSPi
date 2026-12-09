@@ -462,8 +462,8 @@ export function Composer({
               if (dropped.length > 0) void handleUploadFiles(dropped);
             }}
             className={cn(
-              "rounded-3xl transition-[box-shadow] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] focus-within:ring-1 focus-within:ring-primary/50 focus-within:shadow-glow",
-              draggingFile && "ring-2 ring-primary/60",
+              "rounded-3xl transition-[box-shadow] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] focus-within:ring-1 focus-within:ring-border-strong",
+              draggingFile && "ring-2 ring-border-strong",
             )}
           >
           {(uploadedFiles.length > 0 || uploadingCount > 0) && (
@@ -555,7 +555,7 @@ export function Composer({
                   title={`上下文 ${ctxPercent.toFixed(0)}%`}
                   className={cn(
                     "inline-flex h-8 items-center gap-1 rounded-lg px-2 text-sm tabular-nums transition-colors hover:bg-fill cursor-pointer disabled:cursor-not-allowed disabled:opacity-40",
-                    ctxPercent >= 75 ? "text-primary" : "text-muted-foreground",
+                    ctxPercent >= 75 ? "font-medium text-foreground" : "text-muted-foreground",
                   )}
                 >
                   <ContextRing percent={ctxPercent} />
@@ -607,9 +607,9 @@ export function Composer({
                   disabled={!canSubmit}
                   onClick={() => void submit()}
                   className={cn(
-                    "flex size-10 items-center justify-center rounded-full transition-[background-color,color,box-shadow,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                    "flex size-10 items-center justify-center rounded-full transition-[background-color,color,opacity,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
                     canSubmit
-                      ? "bg-primary text-primary-foreground hover:bg-primary-hover hover:shadow-glow active:scale-95 cursor-pointer"
+                      ? "bg-foreground text-surface-solid hover:opacity-90 active:scale-95 cursor-pointer"
                       : "bg-fill text-muted-foreground cursor-not-allowed",
                   )}
                 >

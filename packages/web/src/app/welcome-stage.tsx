@@ -25,7 +25,7 @@ export function WelcomeHeader() {
           className={cn(
             "inline-flex items-center rounded-full transition-opacity duration-150",
             drawerOpen ? "pointer-events-none opacity-0" : "pointer-events-auto opacity-100",
-            !activeProject && !drawerOpen && "animate-capsule-pulse ring-1 ring-primary/50",
+            !activeProject && !drawerOpen && "ring-1 ring-primary/50",
           )}
         >
           <button

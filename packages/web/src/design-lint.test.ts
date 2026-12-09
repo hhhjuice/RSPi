@@ -70,8 +70,8 @@ const rules: Rule[] = [
   },
   {
     id: "complex-shadow",
-    description: "仅允许使用设计令牌阴影（shadow-glass / shadow-overlay / shadow-glow）",
-    pattern: /\bshadow-(?:xs|2xs|sm|md|lg|xl|2xl|card|float|popover|inner|\[)/g,
+    description: "仅允许使用设计令牌阴影（shadow-glass / shadow-overlay）",
+    pattern: /\bshadow-(?:xs|2xs|sm|md|lg|xl|2xl|card|float|popover|inner|glow|\[)/g,
     css: true,
   },
   {

@@ -43,8 +43,8 @@ export function parseCssColor(input: string, fallback: [number, number, number])
 
 /** 从当前文档根元素 CSS 变量读取粒子调色板。 */
 export function readPaletteFromDocument(isDark: boolean): BackdropPalette {
-  const fallbackLand: [number, number, number] = isDark ? [0.8, 0.9, 0.94] : [0.18, 0.24, 0.31];
-  const fallbackOcean: [number, number, number] = isDark ? [0.14, 0.28, 0.37] : [0.55, 0.62, 0.68];
+  const fallbackLand: [number, number, number] = isDark ? [0.8, 0.9, 0.94] : [0.25, 0.26, 0.29];
+  const fallbackOcean: [number, number, number] = isDark ? [0.14, 0.28, 0.37] : [0.62, 0.64, 0.67];
 
   if (typeof window === "undefined" || typeof document === "undefined") {
     return { land: fallbackLand, ocean: fallbackOcean, isDark };

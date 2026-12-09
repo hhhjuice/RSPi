@@ -65,8 +65,8 @@ export function PermissionModeButton({ mode, disabled, onChange }: PermissionMod
         aria-label="权限模式"
         onClick={() => setOpen((prev) => !prev)}
         className={cn(
-          "inline-flex h-8 items-center gap-1 rounded-lg px-2 text-sm transition-colors hover:bg-fill focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40",
-          isYolo ? "text-primary" : "text-muted-foreground hover:text-foreground",
+          "inline-flex h-8 items-center gap-1 rounded-lg px-2 text-sm transition-colors hover:bg-fill focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-strong cursor-pointer disabled:cursor-not-allowed disabled:opacity-40",
+          isYolo ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
           open && "bg-fill",
         )}
       >
@@ -94,7 +94,7 @@ export function PermissionModeButton({ mode, disabled, onChange }: PermissionMod
               >
                 <Icon className="text-muted-foreground" />
                 <span className="min-w-0 flex-1 truncate">{opt.label}</span>
-                {selected && <Check className="text-primary" />}
+                {selected && <Check className="text-foreground" />}
               </button>
             );
           })}
