@@ -1,13 +1,13 @@
 # RSPi
 
-基于 `@earendil-works/pi-coding-agent@1.6.1` 的轻量化遥感 Agent 系统，采用 **薄壳 + Pi 内联扩展 + Web 优先** 架构，将本地遥感数据勘查、视觉核验、任务规划、多角色子智能体协作与远程遥感算法 MCP 服务整合到统一的本地 Web 工作台中。
+基于 `@earendil-works/pi-coding-agent@1.6.1` 的轻量化通用遥感 Agent 系统，采用 **薄壳 + Pi 内联扩展 + Web 优先** 架构，将本地遥感数据勘查、窗口级指数计算、矢量分析、视觉核验、任务规划与多角色子智能体协作整合到统一的本地 Web 工作台中；核心能力完全本地运行，不依赖任何外部 MCP 服务，同时保留 Pi 原生可选 MCP 连接能力。
 
 ## 核心特性
 
-- **地理资产账本与句柄优先传输**：使用本地 SQLite（WAL）维护 `GeoAsset` 账本与复合哈希缓存；支持伴随文件自动发现（含 World File、RPC、Shapefile、ENVI `.hdr` 及其无扩展名主文件）与跨进程单飞上传，向远程 MCP 服务传递合法句柄并自动下载登记产物。
+- **内部地理资产账本**：使用本地 SQLite（WAL）维护内部 `GeoAsset` 账本与复合哈希缓存，支持伴随文件自动发现（含 World File、RPC、Shapefile、ENVI `.hdr` 及其无扩展名主文件）与 `display_only` 视图资产定量拦截；账本由 Agent 与扩展内部治理，前端不暴露资产面板。
 - **纯 TS 本地遥感工具与视觉核验**：基于 `geotiff`、`proj4`、`@turf/turf`、`pngjs` 提供零原生依赖的栅格勘查、波段统计、窗口级遥感指数（NDVI/NDWI/MNDWI/NDBI/EVI/SAVI）、CRS 守卫矢量分析，以及支持拉伸、矢量/掩膜叠加与可逆坐标映射的 `geo_view` 视图渲染。
-- **先勘查、后规划与并行子智能体**：遵循「数据体检 → 方案规划与确认 → 预暂存 → 执行与核验 → 报告交付」闭环；支持按角色（`data-inspector`、`rs-analyst`、`reporter`）并行派遣独立子进程（`rspi --mode json -p`）。
-- **Web 遥感工作台**：遵循 [DESIGN.md](./DESIGN.md) 极简设计规范的 React + OpenLayers 可拖拽/折叠三栏界面；内置流式 Markdown 对话、工具卡片、统一 `+` 菜单与 `/` 斜杠命令面板、模型/思考强度与会话级权限切换器、非阻塞内联审批；全画幅地图工作区（GeoTIFF/COG Range 直读 + 大图概览/窗口 PNG 按需降级 + 离线 EPSG 投影 + 在线影像/OSM 与天地图底图切换 + 浮层图层抽屉）、计划 DAG、资产账本、文件树（拖拽上传与 `inputs/` 删除）、报告预览，以及独立偏好设置弹窗（「模型&智能体」提供方/子智能体角色管理与智能体设置、「连接器&技能」连接器与项目/全局技能管理及导入、「地图」天地图底图配置、「安全与审批」带分组工具选择器的可视化审批规则编辑器、「项目记忆」）。
+- **先勘查、后规划与并行子智能体**：遵循「数据体检 → 方案规划与确认 → 执行与核验 → 报告交付」闭环；支持按角色（`data-inspector`、`rs-analyst`、`reporter`）并行派遣独立子进程（`rspi --mode json -p`）；内置 `SYSTEM.md` 直接替换 Pi 默认系统提示词（支持在设置页自定义覆盖）。
+- **Web 遥感工作台**：遵循 [DESIGN.md](./DESIGN.md) 极简设计规范的 React + OpenLayers 可拖拽/折叠三栏界面；内置流式 Markdown 对话、工具卡片、统一 `+` 菜单与 `/` 斜杠命令面板、模型/思考强度与会话级权限切换器、非阻塞内联审批；全画幅地图工作区（按文件路径经后端渲染概览与窗口 PNG + GeoJSON 矢量图层 + 离线 EPSG 投影 + 在线影像/OSM 与天地图底图切换 + 浮层图层抽屉 + 一键上传打开影像）、计划 DAG、文件树（拖拽上传、直接打开影像到地图与 `inputs/` 删除）、报告预览，以及独立偏好设置弹窗（「模型&智能体」预设厂商自动读取目录模型能力与附加模型/自定义服务配置、系统提示词编辑与恢复默认、视觉核验模型与子智能体角色管理、「连接器&技能」可选外部 MCP 连接器与项目/全局技能管理及导入、「地图」天地图底图配置、「安全与审批」带分组工具选择器的可视化审批规则与命令白名单编辑器、「项目记忆」）。
 - **完整会话生命周期**：新建对话默认进入本地草稿态（首条消息发送时落盘），支持首句异步自动命名、手动重命名、非侵入式归档（归档后严格只读）与取消归档、永久删除，以及断线重连游标恢复与审批无限期挂起。
 - **安全与项目信任机制**：默认仅监听 `127.0.0.1`（监听非 `127.0.0.1` 地址——含 `localhost` 与 `::1`——强制要求 `--token` / `RSPI_WEB_TOKEN`）；文件读写与 `inputs/` 删除接口强制 `realpath` 边界校验；`bashAllowlist` 拦截 Shell 元字符；项目级 `.pi/` 配置、连接器、子智能体与技能均受显式项目信任控制。
 
@@ -43,11 +43,15 @@ pnpm rspi init
 该命令会在 `~/.rspi/`（或 `$PI_CODING_AGENT_DIR`）下补齐缺失的配置文件与内置角色模板（重复运行不会覆盖已修改的模型、MCP 配置或记忆）：
 
 - `~/.rspi/settings.json`：Pi 会话目录（默认 `".pi/sessions"`）、默认模型等设置
-- `~/.rspi/models.json`：模型提供方与模型列表（视觉模型需声明 `"input": ["text", "image"]`；`apiKey` 支持 `$ENV_VAR` 引用环境变量）
-- `~/.rspi/mcp.json`：远程遥感算法 MCP 服务配置（默认 `autoEnableCodemode: false`）
-- `~/.rspi/rspi.json`：RSPi 专有配置（角色路由、传输适配器、审批规则、图像预算、数据根目录、天地图底图配置等；天地图 Key 也可通过环境变量 `RSPI_TIANDITU_TOKEN` 提供）
-- `~/.rspi/APPEND_SYSTEM.md` 与 `~/.rspi/agents/*.md`：遥感系统提示词与内置子智能体角色
+- `~/.rspi/models.json`：模型提供方与模型列表（预设厂商目录模型的视觉输入与深度推理能力由 Pi 目录自动读取，仅附加目录外新模型或配置自定义服务时写入 `models`；`apiKey` 支持 `$ENV_VAR` 引用环境变量）
+- `~/.rspi/mcp.json`：可选外部 MCP 服务配置（默认为空，不依赖任何外部 MCP；`autoEnableCodemode: false`）
+- `~/.rspi/rspi.json`：RSPi 专有配置（角色路由、审批规则、图像预算、数据根目录、天地图底图配置、回复语言等，不含传输配置；天地图 Key 也可通过环境变量 `RSPI_TIANDITU_TOKEN` 提供）
+- `~/.rspi/agents/*.md`：内置子智能体角色模板
 - `~/.rspi/AGENTS.md`、`skills/`、`prompts/`、`memory/{user,lessons}.md`：空目录与全局上下文/记忆初始文件
+
+> `rspi init` **不会生成** `APPEND_SYSTEM.md` 或 `SYSTEM.md`。RSPi 默认直接加载随版本更新的内置 `SYSTEM.md` 替换 Pi 默认系统提示词；仅当用户在设置页自定义（或手动创建）系统提示词时，才会写入 `~/.rspi/SYSTEM.md`。
+
+> **旧版升级说明**：`rspi.json` 采用严格 Schema 校验，已移除旧版 `transfer` 与 `permissions.uploadConfirmBytes` 字段且不做静默兼容。既有环境升级时请手动从 `~/.rspi/rspi.json`（及受信任项目 `.pi/rspi.json`）中删除上述字段（`rspi init` 不会覆盖已有 `rspi.json`），再运行 `pnpm rspi doctor` 检查配置是否通过。首次启动时会自动清理内容未修改或为空的遗留 `~/.rspi/APPEND_SYSTEM.md`；若曾自定义过该文件则会原样保留，并由 `rspi doctor` 提示合并至设置页「系统提示词」。
 
 ### 3. 环境自检
 
@@ -55,7 +59,7 @@ pnpm rspi init
 pnpm rspi doctor
 ```
 
-检查 Node.js 版本、SQLite FTS5、Pi RPC 自定义条目/扩展 UI 探针以及已启用 MCP 服务的连通状态。
+检查 Node.js 版本、`rspi.json` 严格配置合法性、遗留系统提示词迁移提示、SQLite FTS5、Pi RPC 自定义条目/扩展 UI 探针以及已启用可选 MCP 服务的连通状态（未启用时自动跳过）。
 
 ### 4. 启动 Web 工作台
 
@@ -104,7 +108,7 @@ pnpm dev:web
 
 | 模块            | 工具                                                                             | 说明                                      |
 | --------------- | -------------------------------------------------------------------------------- | ----------------------------------------- |
-| `assets`      | `asset_list`、`asset_info`、`asset_stage`、`asset_annotate`              | 资产查询、远程暂存与语义标注              |
+| `assets`      | `asset_list`、`asset_info`、`asset_annotate`                             | 内部资产账本查询与语义标注                |
 | `geo`         | `geo_inspect`、`geo_view`、`geo_band_stats`、`geo_index`                 | 栅格勘查、视觉渲染、波段统计与窗口级指数  |
 | `geo`（矢量） | `geo_coords`、`geo_vector_measure`、`geo_vector_relate`、`geo_vector_io` | 坐标换算与带 CRS 守卫的矢量量算/关系/读写 |
 | `plan`        | `plan_create`、`plan_ready`、`plan_update`                                 | 先勘查后规划、就绪步骤查询与计划修订      |
@@ -114,11 +118,10 @@ pnpm dev:web
 
 ### 斜杠命令
 
-在 Web 输入框输入 `/` 可打开向上展开的斜杠命令面板，自动合并前端预置的内置命令 `/compact`、RSPi 扩展命令与当前会话动态发现的其他扩展命令、提示词模板及 Skills（注：Pi 的 `get_commands` RPC 不返回 Pi 原生内置命令）。面板高亮选中项后，点击或按 `Enter` 会直接触发无参执行类命令（如 `/plan`、`/yolo`、`/todos`）；按 **`Tab`** 可将命令预填至输入框以继续补充参数：
+在 Web 输入框输入 `/` 可打开向上展开的斜杠命令面板，自动合并前端预置的内置命令 `/compact`、RSPi 扩展命令与当前会话动态发现的其他扩展命令、提示词模板及 Skills（注：Pi 的 `get_commands` RPC 不返回 Pi 原生内置命令）。面板高亮选中项后，点击或按 `Enter` 会直接触发无参执行类命令（如 `/plan`、`/yolo`）；按 **`Tab`** 可将命令预填至输入框以继续补充参数：
 
 - `/compact [保留重点]`：提炼历史对话并释放上下文空间
 - `/plan [on|off|<任务描述>]`：切换只读规划模式；附带任务描述时自动进入只读规划并直接发起规划
-- `/todos`：查看当前计划进度
 - `/yolo [on|off|default|yolo|true|false|1|0]`：切换当前会话的免审批模式（按会话持久化）
 - `/memory [project.md|datasets.md|lessons.md]`：查看或编辑项目记忆文件（省略文件名时默认打开 `project.md`）
 
@@ -127,13 +130,13 @@ pnpm dev:web
 ```text
 packages/
 ├── cli/                  # rspi 入口（init / doctor / web / Pi main() 封装与扩展组装）
-├── server/               # Hono Web 后端（RPC 会话池、WS 网关、REST、自动命名、Range 文件服务、视图缓存）
-├── web/                  # React + OpenLayers + Zustand Web 工作台（Geist + Reicon + Quiet Instrument 规范）
+├── server/               # Hono Web 后端（RPC 会话池、WS 网关、REST、自动命名、文件服务、按路径栅格视图缓存）
+├── web/                  # React + OpenLayers + Zustand Web 工作台（Geist + Reicon + 眠海设计规范）
 ├── protocol/             # 前后端共享协议类型（WS 帧、REST DTO、rspi-* 条目）
-├── core/                 # 配置校验、SQLite WAL 账本、TransferAdapter、审批策略
+├── core/                 # 严格配置校验、SQLite WAL 内部账本、伴随文件发现、审批策略
 ├── geo/                  # 纯 TS 栅格/矢量/CRS/视图渲染库与 geo 扩展
 └── extensions/           # 内联扩展（permission/assets/plan/subagent/memory/report/context/prompt）
-resources/                # rspi init 模板（配置、APPEND_SYSTEM.md、内置角色）
+resources/                # 内置 SYSTEM.md 与 rspi init 模板（配置、内置角色）
 DESIGN.md                 # 前端界面设计规范
 docs/                     # 架构设计与归档记录
 ```
@@ -171,15 +174,15 @@ pnpm --filter @rspi/geo bench:raster /absolute/path/to/uint16.tif       # 须先
   - 全局配置：`settings.json`、`models.json`（模型提供方仅支持全局配置，**不存在**项目级 `.pi/models.json`）、`mcp.json`、`rspi.json`
   - 凭据与信任：`auth.json`（模型凭证）、`mcp-auth.json`（MCP OAuth 凭证）、`trust.json`（显式项目信任记录）
   - Web 索引与归档：`projects.json`（已登记项目）、`session-meta.json`（会话归档元数据）
-  - 提示词、角色、技能与记忆：`AGENTS.md`、`APPEND_SYSTEM.md`、`agents/*.md`、`skills/`、`prompts/`、`memory/{user,lessons}.md`、`memory/index.db`（全局历史检索库）；未配置 `"sessionDir": ".pi/sessions"` 时 Pi 会话回落至 `~/.rspi/sessions/`
+  - 提示词、角色、技能与记忆：`AGENTS.md`、`SYSTEM.md`（可选，仅在用户自定义系统提示词时存在）、`agents/*.md`、`skills/`、`prompts/`、`memory/{user,lessons}.md`、`memory/index.db`（全局历史检索库）；未配置 `"sessionDir": ".pi/sessions"` 时 Pi 会话回落至 `~/.rspi/sessions/`
 - `<workspace>/.pi/`：
   - 项目级覆盖与资源（受显式项目信任控制）：`rspi.json`、`settings.json`、`mcp.json`、`agents/`、`skills/`（以及项目根目录或祖先目录中的 `.agents/skills/`）；**不存在项目级 `.pi/models.json`**
-  - 会话与项目状态：`sessions/`（会话 JSONL）、`rspi/index.db`（SQLite WAL 账本与 FTS5 索引）、`rspi/assets/`（衍生资产）、`rspi/memory/{project,datasets,lessons}.md`（项目记忆）、`rspi/views-cache/`（栅格视图缓存）
+  - 会话与项目状态：`sessions/`（会话 JSONL）、`rspi/index.db`（SQLite WAL 内部资产账本、任务与 FTS5 索引）、`rspi/memory/{project,datasets,lessons}.md`（项目记忆）、`rspi/views-cache/`（按路径缓存的栅格视图）
 - `<workspace>/outputs/<task-id>/`：任务级产物目录（`plan.json`、`manifest.json`、`report.md`、`artifacts/`、`views/`、`steps/`）
 
 ## 相关文档
 
-- [全局架构设计（v3）](./docs/architecture.md)
+- [全局架构设计](./docs/architecture.md)
 - [前端界面设计规范](./DESIGN.md)
 - [阶段 3 联调与影像验证记录（归档）](./docs/archive/stage3/verification.md)
 - [仓库开发指南](./AGENTS.md)
