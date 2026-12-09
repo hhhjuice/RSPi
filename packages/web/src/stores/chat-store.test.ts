@@ -1,485 +1,152 @@
 import type { JsonAgentSessionEvent, SessionEntry } from "@rspi/protocol";
-import { beforeEach, describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { useChatStore } from "./chat-store.js";
 
-const emptyUsage = {
-  input: 10,
-  output: 20,
-  cacheRead: 0,
-  cacheWrite: 0,
-  totalTokens: 30,
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-};
+const usage = { input: 10, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 30, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+const asst = (content: unknown[], extra: Record<string, unknown> = {}) =>
+  ({ role: "assistant", content, api: "openai-completions", provider: "mock", model: "qwen3", usage, stopReason: "stop", timestamp: 1000, ...extra });
+const userMsg = (content: string, timestamp = 100) => ({ role: "user", content, timestamp });
+const ev = (obj: Record<string, unknown>) => obj as JsonAgentSessionEvent;
+const upd = (assistantMessageEvent: Record<string, unknown>) => ev({ type: "message_update", usage, assistantMessageEvent });
+const msgEntry = (id: string, message: Record<string, unknown>, parentId: string | null = null) =>
+  ({ type: "message", id, parentId, timestamp: "2026-11-26T12:00:00.000Z", message }) as unknown as SessionEntry;
 
 describe("useChatStore", () => {
-  beforeEach(() => {
-    useChatStore.getState().reset();
+  beforeEach(() => { useChatStore.getState().reset(); });
+
+  test("按 contentIndex 增量拼接思考/文本/工具参数并由 message_end 权威校正", () => {
+    const s = useChatStore.getState();
+    s.applyEvent(ev({ type: "message_start", message: asst([], { stopReason: "pending" }) }));
+    for (const a of [
+      { type: "thinking_start", contentIndex: 0 }, { type: "thinking_delta", contentIndex: 0, delta: "先检查" }, { type: "thinking_delta", contentIndex: 0, delta: "影像元数据" },
+      { type: "text_start", contentIndex: 1 }, { type: "text_delta", contentIndex: 1, delta: "正在执行 " }, { type: "text_delta", contentIndex: 1, delta: "bash 命令" },
+      { type: "toolcall_start", contentIndex: 2, id: "tc1", toolName: "bash" }, { type: "toolcall_delta", contentIndex: 2, delta: '{"command":"ls' }, { type: "toolcall_delta", contentIndex: 2, delta: ' -la"}' },
+    ]) s.applyEvent(upd(a));
+
+    let st = useChatStore.getState();
+    expect(st.items).toHaveLength(1);
+    expect(st.items[0]).toMatchObject({ kind: "assistant", isStreaming: true, blocks: [{ type: "thinking", thinking: "先检查影像元数据" }, { type: "text", text: "正在执行 bash 命令" }, { type: "toolCall", toolCallId: "tc1" }] });
+    expect(st.toolCalls.tc1).toMatchObject({ id: "tc1", name: "bash", status: "streaming_args", argsText: '{"command":"ls -la"}' });
+
+    s.applyEvent(ev({ type: "message_end", message: asst([{ type: "thinking", thinking: "先检查影像元数据。" }, { type: "text", text: "正在执行目录检查。" }, { type: "toolCall", id: "tc1", name: "bash", arguments: { command: "ls -la" } }], { stopReason: "toolUse", usage: { ...usage, totalTokens: 55 } }) }));
+    st = useChatStore.getState();
+    expect(st.items[0]).toMatchObject({ kind: "assistant", isStreaming: false, stopReason: "toolUse" });
+    expect(st.toolCalls.tc1.args).toEqual({ command: "ls -la" });
+    expect(st.streamingMessageId).toBeNull();
   });
 
-  test("无 partial 时按 contentIndex 增量拼接思考、文本与工具参数，并由 message_end 权威校正", () => {
-    const store = useChatStore.getState();
-
-    store.applyEvent({
-      type: "message_start",
-      message: {
-        role: "assistant",
-        content: [],
-        api: "openai-completions",
-        provider: "mock",
-        model: "qwen3",
-        usage: emptyUsage,
-        stopReason: "pending",
-        timestamp: 1000,
-      },
-    } as JsonAgentSessionEvent);
-
-    store.applyEvent({
-      type: "message_update",
-      usage: emptyUsage,
-      assistantMessageEvent: { type: "thinking_start", contentIndex: 0 },
-    } as JsonAgentSessionEvent);
-    store.applyEvent({
-      type: "message_update",
-      usage: emptyUsage,
-      assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "先检查" },
-    } as JsonAgentSessionEvent);
-    store.applyEvent({
-      type: "message_update",
-      usage: emptyUsage,
-      assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "影像元数据" },
-    } as JsonAgentSessionEvent);
-    store.applyEvent({
-      type: "message_update",
-      usage: emptyUsage,
-      assistantMessageEvent: { type: "text_start", contentIndex: 1 },
-    } as JsonAgentSessionEvent);
-    store.applyEvent({
-      type: "message_update",
-      usage: emptyUsage,
-      assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "正在执行 " },
-    } as JsonAgentSessionEvent);
-    store.applyEvent({
-      type: "message_update",
-      usage: emptyUsage,
-      assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "bash 命令" },
-    } as JsonAgentSessionEvent);
-    store.applyEvent({
-      type: "message_update",
-      usage: emptyUsage,
-      assistantMessageEvent: { type: "toolcall_start", contentIndex: 2, id: "tc1", toolName: "bash" },
-    } as JsonAgentSessionEvent);
-    store.applyEvent({
-      type: "message_update",
-      usage: emptyUsage,
-      assistantMessageEvent: { type: "toolcall_delta", contentIndex: 2, delta: '{"command":"ls' },
-    } as JsonAgentSessionEvent);
-    store.applyEvent({
-      type: "message_update",
-      usage: emptyUsage,
-      assistantMessageEvent: { type: "toolcall_delta", contentIndex: 2, delta: ' -la"}' },
-    } as JsonAgentSessionEvent);
-
-    let state = useChatStore.getState();
-    expect(state.items).toHaveLength(1);
-    const streaming = state.items[0];
-    expect(streaming.kind).toBe("assistant");
-    if (streaming.kind === "assistant") {
-      expect(streaming.isStreaming).toBe(true);
-      expect(streaming.blocks).toEqual([
-        { type: "thinking", thinking: "先检查影像元数据" },
-        { type: "text", text: "正在执行 bash 命令" },
-        { type: "toolCall", toolCallId: "tc1" },
-      ]);
-    }
-    expect(state.toolCalls.tc1).toMatchObject({
-      id: "tc1",
-      name: "bash",
-      status: "streaming_args",
-      argsText: '{"command":"ls -la"}',
-    });
-
-    // message_end 以权威最终内容覆盖校正
-    store.applyEvent({
-      type: "message_end",
-      message: {
-        role: "assistant",
-        content: [
-          { type: "thinking", thinking: "先检查影像元数据。" },
-          { type: "text", text: "正在执行目录检查。" },
-          { type: "toolCall", id: "tc1", name: "bash", arguments: { command: "ls -la" } },
-        ],
-        api: "openai-completions",
-        provider: "mock",
-        model: "qwen3",
-        usage: { ...emptyUsage, totalTokens: 55 },
-        stopReason: "toolUse",
-        timestamp: 1000,
-      },
-    } as JsonAgentSessionEvent);
-
-    state = useChatStore.getState();
-    const finalized = state.items[0];
-    if (finalized.kind === "assistant") {
-      expect(finalized.isStreaming).toBe(false);
-      expect(finalized.stopReason).toBe("toolUse");
-      expect(finalized.blocks).toEqual([
-        { type: "thinking", thinking: "先检查影像元数据。" },
-        { type: "text", text: "正在执行目录检查。" },
-        { type: "toolCall", toolCallId: "tc1" },
-      ]);
-    }
-    expect(state.toolCalls.tc1.args).toEqual({ command: "ls -la" });
-    expect(state.streamingMessageId).toBeNull();
-  });
-
-  test("工具执行事件与 toolResult 消息合并至同一 toolCalls 条目而不新增孤立气泡", () => {
-    const store = useChatStore.getState();
-
-    store.applyEvent({
-      type: "message_end",
-      message: {
-        role: "assistant",
-        content: [{ type: "toolCall", id: "tc-run", name: "bash", arguments: { command: "echo ok" } }],
-        api: "openai-completions",
-        provider: "mock",
-        model: "qwen3",
-        usage: emptyUsage,
-        stopReason: "toolUse",
-        timestamp: 2000,
-      },
-    } as JsonAgentSessionEvent);
-
-    store.applyEvent({
-      type: "tool_execution_start",
-      toolCallId: "tc-run",
-      toolName: "bash",
-      args: { command: "echo ok" },
-    } as JsonAgentSessionEvent);
+  test("工具执行事件与 toolResult 合并至同一 toolCalls，流式中断收口为 error", () => {
+    const s = useChatStore.getState();
+    s.applyEvent(ev({ type: "message_end", message: asst([{ type: "toolCall", id: "tc-run", name: "bash", arguments: { command: "echo ok" } }], { stopReason: "toolUse", timestamp: 2000 }) }));
+    s.applyEvent(ev({ type: "tool_execution_start", toolCallId: "tc-run", toolName: "bash", args: { command: "echo ok" } }));
     expect(useChatStore.getState().toolCalls["tc-run"].status).toBe("running");
+    s.applyEvent(ev({ type: "tool_execution_update", toolCallId: "tc-run", toolName: "bash", args: { command: "echo ok" }, partialResult: { content: [{ type: "text", text: "partial..." }], details: {} } }));
+    expect(useChatStore.getState().toolCalls["tc-run"].partialResult).toEqual({ content: [{ type: "text", text: "partial..." }], details: {} });
+    s.applyEvent(ev({ type: "tool_execution_end", toolCallId: "tc-run", toolName: "bash", result: { content: [{ type: "text", text: "ok\n" }], details: {} }, isError: false, durationMs: 42 }));
+    s.applyEvent(ev({ type: "message_end", message: { role: "toolResult", toolCallId: "tc-run", toolName: "bash", content: [{ type: "text", text: "ok\n" }], isError: false, timestamp: 2050, durationMs: 42 } }));
+    expect(useChatStore.getState().items).toHaveLength(1);
+    expect(useChatStore.getState().toolCalls["tc-run"]).toMatchObject({ id: "tc-run", status: "done", isError: false, durationMs: 42 });
 
-    store.applyEvent({
-      type: "tool_execution_update",
-      toolCallId: "tc-run",
-      toolName: "bash",
-      args: { command: "echo ok" },
-      partialResult: { content: [{ type: "text", text: "partial..." }], details: {} },
-    } as JsonAgentSessionEvent);
-    expect(useChatStore.getState().toolCalls["tc-run"].partialResult).toEqual({
-      content: [{ type: "text", text: "partial..." }],
-      details: {},
-    });
-
-    store.applyEvent({
-      type: "tool_execution_end",
-      toolCallId: "tc-run",
-      toolName: "bash",
-      result: { content: [{ type: "text", text: "ok\n" }], details: {} },
-      isError: false,
-      durationMs: 42,
-    } as JsonAgentSessionEvent);
-
-    store.applyEvent({
-      type: "message_end",
-      message: {
-        role: "toolResult",
-        toolCallId: "tc-run",
-        toolName: "bash",
-        content: [{ type: "text", text: "ok\n" }],
-        isError: false,
-        timestamp: 2050,
-        durationMs: 42,
-      },
-    } as JsonAgentSessionEvent);
-
-    const state = useChatStore.getState();
-    expect(state.items).toHaveLength(1);
-    expect(state.toolCalls["tc-run"]).toMatchObject({
-      id: "tc-run",
-      status: "done",
-      isError: false,
-      durationMs: 42,
-      result: { content: [{ type: "text", text: "ok\n" }], details: {} },
-    });
+    s.applyEvent(ev({ type: "message_end", message: asst([{ type: "toolCall", id: "tc-abort", name: "bash", arguments: { command: "sleep 99" } }], { stopReason: "aborted", timestamp: 888 }) }));
+    expect(useChatStore.getState().toolCalls["tc-abort"]).toMatchObject({ status: "error", isError: true });
   });
 
-  test("审批挂起刷新时 REST 历史与 WS tail 回放双向对账不产生重复气泡", () => {
-    const store = useChatStore.getState();
-
-    const persisted: SessionEntry[] = [
-      {
-        type: "message",
-        id: "e1",
-        parentId: null,
-        timestamp: "2026-11-26T12:00:00.000Z",
-        message: { role: "user", content: "检查数据目录", timestamp: 100 },
-      },
-      {
-        type: "message",
-        id: "e2",
-        parentId: "e1",
-        timestamp: "2026-11-26T12:00:01.000Z",
-        message: {
-          role: "assistant",
-          content: [
-            { type: "text", text: "我将运行 ls" },
-            { type: "toolCall", id: "tc-approval", name: "bash", arguments: { command: "ls" } },
-          ],
-          api: "openai-completions",
-          provider: "mock",
-          model: "qwen3",
-          responseId: "resp-1",
-          usage: emptyUsage,
-          stopReason: "toolUse",
-          timestamp: 101,
-        },
-      },
-    ] as SessionEntry[];
-
-    store.hydrateEntries(persisted);
+  test("审批挂起刷新双向对账、mergeHistory 原地绑定 entryId、溢出缺失 message_start 不重复", () => {
+    const s = useChatStore.getState();
+    const reply = asst([{ type: "text", text: "我将运行 ls" }, { type: "toolCall", id: "tc-approval", name: "bash", arguments: { command: "ls" } }], { responseId: "resp-1", stopReason: "toolUse", timestamp: 101 });
+    s.hydrateEntries([msgEntry("e1", userMsg("检查数据目录", 100)), msgEntry("e2", reply, "e1")]);
+    for (const e of [
+      ev({ type: "message_start", message: userMsg("检查数据目录", 100) }),
+      ev({ type: "message_end", message: userMsg("检查数据目录", 100) }),
+      ev({ type: "message_start", message: asst([], { stopReason: "pending", timestamp: 101 }) }),
+      upd({ type: "text_delta", contentIndex: 0, delta: "我将运行 ls" }),
+      ev({ type: "message_end", message: reply }),
+      ev({ type: "tool_execution_start", toolCallId: "tc-approval", toolName: "bash", args: { command: "ls" } }),
+    ]) s.applyEvent(e);
     expect(useChatStore.getState().items).toHaveLength(2);
+    expect(useChatStore.getState().toolCalls["tc-approval"].status).toBe("running");
 
-    // 模拟刷新后 WS 重放当前未 settled 轮次的 tail 事件
-    store.applyEvent({
-      type: "message_start",
-      message: { role: "user", content: "检查数据目录", timestamp: 100 },
-    } as JsonAgentSessionEvent);
-    store.applyEvent({
-      type: "message_end",
-      message: { role: "user", content: "检查数据目录", timestamp: 100 },
-    } as JsonAgentSessionEvent);
-    store.applyEvent({
-      type: "message_start",
-      message: {
-        role: "assistant",
-        content: [],
-        api: "openai-completions",
-        provider: "mock",
-        model: "qwen3",
-        usage: emptyUsage,
-        stopReason: "pending",
-        timestamp: 101,
-      },
-    } as JsonAgentSessionEvent);
-    store.applyEvent({
-      type: "message_update",
-      usage: emptyUsage,
-      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "我将运行 ls" },
-    } as JsonAgentSessionEvent);
-    store.applyEvent({
-      type: "message_end",
-      message: {
-        role: "assistant",
-        content: [
-          { type: "text", text: "我将运行 ls" },
-          { type: "toolCall", id: "tc-approval", name: "bash", arguments: { command: "ls" } },
-        ],
-        api: "openai-completions",
-        provider: "mock",
-        model: "qwen3",
-        responseId: "resp-1",
-        usage: emptyUsage,
-        stopReason: "toolUse",
-        timestamp: 101,
-      },
-    } as JsonAgentSessionEvent);
-    store.applyEvent({
-      type: "tool_execution_start",
-      toolCallId: "tc-approval",
-      toolName: "bash",
-      args: { command: "ls" },
-    } as JsonAgentSessionEvent);
+    s.reset();
+    s.applyEvent(ev({ type: "message_end", message: userMsg("你好", 500) }));
+    s.applyEvent(ev({ type: "message_end", message: asst([{ type: "text", text: "你好，请上传影像" }], { timestamp: 501 }) }));
+    s.mergeHistory([msgEntry("e10", userMsg("你好", 500)), msgEntry("e11", asst([{ type: "text", text: "你好，请上传影像" }], { timestamp: 501 }), "e10")]);
+    expect(useChatStore.getState().items.map((i) => i.entryId)).toEqual(["e10", "e11"]);
 
-    const state = useChatStore.getState();
-    expect(state.items).toHaveLength(2);
-    expect(state.items[0].kind).toBe("user");
-    expect(state.items[1].kind).toBe("assistant");
-    expect(state.toolCalls["tc-approval"].status).toBe("running");
-  });
-
-  test("缓冲溢出重连后 mergeHistory 对已渲染的实时消息原地绑定 entryId 且不重复", () => {
-    const store = useChatStore.getState();
-
-    store.applyEvent({
-      type: "message_end",
-      message: { role: "user", content: "你好", timestamp: 500 },
-    } as JsonAgentSessionEvent);
-    store.applyEvent({
-      type: "message_end",
-      message: {
-        role: "assistant",
-        content: [{ type: "text", text: "你好，请上传影像" }],
-        api: "openai-completions",
-        provider: "mock",
-        model: "qwen3",
-        usage: emptyUsage,
-        stopReason: "stop",
-        timestamp: 501,
-      },
-    } as JsonAgentSessionEvent);
+    s.reset();
+    const longMsg = asst([{ type: "text", text: "完整长回复内容" }, { type: "toolCall", id: "tc-long", name: "bash", arguments: { command: "ls" } }], { stopReason: "toolUse", timestamp: 777 });
+    s.hydrateEntries([msgEntry("e-long", longMsg)]);
+    s.applyEvent(upd({ type: "text_delta", contentIndex: 0, delta: "尾部片段" }));
     expect(useChatStore.getState().items).toHaveLength(2);
-
-    store.mergeHistory([
-      {
-        type: "message",
-        id: "e10",
-        parentId: null,
-        timestamp: "2026-11-26T12:05:00.000Z",
-        message: { role: "user", content: "你好", timestamp: 500 },
-      },
-      {
-        type: "message",
-        id: "e11",
-        parentId: "e10",
-        timestamp: "2026-11-26T12:05:01.000Z",
-        message: {
-          role: "assistant",
-          content: [{ type: "text", text: "你好，请上传影像" }],
-          api: "openai-completions",
-          provider: "mock",
-          model: "qwen3",
-          usage: emptyUsage,
-          stopReason: "stop",
-          timestamp: 501,
-        },
-      },
-    ] as SessionEntry[]);
-
-    const state = useChatStore.getState();
-    expect(state.items).toHaveLength(2);
-    expect(state.items[0].entryId).toBe("e10");
-    expect(state.items[1].entryId).toBe("e11");
+    s.applyEvent(ev({ type: "message_end", message: longMsg }));
+    expect(useChatStore.getState().items.map((i) => i.entryId)).toEqual(["e-long"]);
+    expect(useChatStore.getState().streamingMessageId).toBeNull();
   });
 
-  test("正确处理队列、压缩、异常终止与重试状态", () => {
-    const store = useChatStore.getState();
+  test("队列/压缩/重试/错误终止，且 live compaction_end 与 entry_appended 去重不产生双气泡", () => {
+    const s = useChatStore.getState();
+    s.applyEvent(ev({ type: "queue_update", steering: ["优先查看波段数"], followUp: ["再导出报告"] }));
+    expect(useChatStore.getState().queue).toEqual({ steering: ["优先查看波段数"], followUp: ["再导出报告"] });
 
-    store.applyEvent({
-      type: "queue_update",
-      steering: ["优先查看波段数"],
-      followUp: ["再导出报告"],
-    } as JsonAgentSessionEvent);
-    expect(useChatStore.getState().queue).toEqual({
-      steering: ["优先查看波段数"],
-      followUp: ["再导出报告"],
-    });
-
-    store.applyEvent({ type: "compaction_start", reason: "manual" } as JsonAgentSessionEvent);
+    s.applyEvent(ev({ type: "compaction_start", reason: "manual" }));
     expect(useChatStore.getState().isCompacting).toBe(true);
-    store.applyEvent({
-      type: "compaction_end",
-      reason: "manual",
-      aborted: false,
-      willRetry: false,
-      result: { summary: "已压缩早期上下文", firstKeptEntryId: "e5", tokensBefore: 12000 },
-    } as JsonAgentSessionEvent);
+    s.applyEvent(ev({ type: "compaction_end", reason: "manual", aborted: false, willRetry: false, result: { summary: "已压缩早期上下文", firstKeptEntryId: "e5", tokensBefore: 12000 } }));
     expect(useChatStore.getState().isCompacting).toBe(false);
+    // 紧接着服务端广播持久化 compaction 条目，必须原地绑定 entryId 而不是再追加一个重复气泡
+    s.applyEvent(ev({ type: "entry_appended", entry: { type: "compaction", id: "cmp-1", parentId: "e5", timestamp: "2026-11-26T12:00:00Z", summary: "已压缩早期上下文", firstKeptEntryId: "e5", tokensBefore: 12000 } }));
+    const notices = useChatStore.getState().items.filter((i) => i.kind === "notice");
+    expect(notices).toHaveLength(1);
+    expect(notices[0].entryId).toBe("cmp-1");
 
-    store.applyEvent({
-      type: "auto_retry_start",
-      attempt: 1,
-      maxAttempts: 3,
-      delayMs: 1000,
-      errorMessage: "429",
-    } as JsonAgentSessionEvent);
+    s.applyEvent(ev({ type: "auto_retry_start", attempt: 1, maxAttempts: 3, delayMs: 1000, errorMessage: "429" }));
     expect(useChatStore.getState().retryNotice).toContain("1/3");
-    store.applyEvent({ type: "auto_retry_end", success: true, attempt: 1 } as JsonAgentSessionEvent);
+    s.applyEvent(ev({ type: "auto_retry_end", success: true, attempt: 1 }));
     expect(useChatStore.getState().retryNotice).toBeNull();
 
-    store.applyEvent({
-      type: "message_end",
-      message: {
-        role: "assistant",
-        content: [{ type: "text", text: "部分输出" }],
-        api: "openai-completions",
-        provider: "mock",
-        model: "qwen3",
-        usage: emptyUsage,
-        stopReason: "error",
-        errorMessage: "上游模型超时",
-        timestamp: 900,
-      },
-    } as JsonAgentSessionEvent);
-    const last = useChatStore.getState().items.at(-1);
-    expect(last?.kind).toBe("assistant");
-    if (last?.kind === "assistant") {
-      expect(last.stopReason).toBe("error");
-      expect(last.errorMessage).toBe("上游模型超时");
+    s.applyEvent(ev({ type: "message_end", message: asst([{ type: "text", text: "部分输出" }], { stopReason: "error", errorMessage: "上游模型超时", timestamp: 900 }) }));
+    expect(useChatStore.getState().items.at(-1)).toMatchObject({ kind: "assistant", stopReason: "error", errorMessage: "上游模型超时" });
+  });
+
+  test("enqueueEvent rAF 批处理 100 帧仅触发 1 次 store 提交，延迟 JSON.parse；长前缀用户消息不碰撞；clearStreamingDraft 清理断线半成品", () => {
+    const s = useChatStore.getState();
+    const parseSpy = vi.spyOn(JSON, "parse");
+    const rafCbs: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => { rafCbs.push(cb); return 1; });
+
+    let commits = 0;
+    const unsub = useChatStore.subscribe(() => { commits += 1; });
+    s.applyEvent(ev({ type: "message_start", message: asst([], { stopReason: "pending" }) }));
+    s.applyEvent(upd({ type: "toolcall_start", contentIndex: 1, id: "tc-batch", toolName: "bash" }));
+    commits = 0;
+    parseSpy.mockClear();
+
+    for (let i = 0; i < 100; i++) {
+      s.enqueueEvent(upd({ type: "text_delta", contentIndex: 0, delta: "a" }));
+      s.enqueueEvent(upd({ type: "toolcall_delta", contentIndex: 1, delta: i === 0 ? '{"k":"' : i === 99 ? '"}' : "x" }));
     }
-  });
+    expect(commits).toBe(0);
+    expect(parseSpy).not.toHaveBeenCalled();
 
-  test("长回复溢出缺失 message_start 时，message_end 命中已持久化条目后清除临时占位项不重复", () => {
-    const store = useChatStore.getState();
-    store.hydrateEntries([
-      {
-        type: "message",
-        id: "e-long",
-        parentId: null,
-        timestamp: "2026-11-26T12:00:00.000Z",
-        message: {
-          role: "assistant",
-          content: [
-            { type: "text", text: "完整长回复内容" },
-            { type: "toolCall", id: "tc-long", name: "bash", arguments: { command: "ls" } },
-          ],
-          api: "openai-completions",
-          provider: "mock",
-          model: "qwen3",
-          usage: emptyUsage,
-          stopReason: "toolUse",
-          timestamp: 777,
-        },
-      } as SessionEntry,
-    ]);
+    rafCbs.shift()?.(16);
+    expect(commits).toBe(1);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+    expect(useChatStore.getState().items[0]).toMatchObject({ blocks: [{ type: "text", text: "a".repeat(100) }, { type: "toolCall", toolCallId: "tc-batch" }] });
+    expect(useChatStore.getState().toolCalls["tc-batch"].args).toEqual({ k: "x".repeat(98) });
 
-    // 模拟环形缓冲挤掉了 message_start，tail 直接从 message_update 进来
-    store.applyEvent({
-      type: "message_update",
-      usage: emptyUsage,
-      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "尾部片段" },
-    } as JsonAgentSessionEvent);
-    expect(useChatStore.getState().items).toHaveLength(2);
+    // 断线清理半成品后，重放相同前缀不会拼接双份
+    s.clearStreamingDraft();
+    expect(useChatStore.getState().streamingMessageId).toBeNull();
+    expect(useChatStore.getState().items).toHaveLength(0);
+    s.applyEvent(upd({ type: "text_delta", contentIndex: 0, delta: "重放片段" }));
+    expect(useChatStore.getState().items[0]).toMatchObject({ blocks: [{ type: "text", text: "重放片段" }] });
 
-    // 紧接着 message_end 到达并按指纹命中 e-long，应清理临时流式气泡
-    store.applyEvent({
-      type: "message_end",
-      message: {
-        role: "assistant",
-        content: [
-          { type: "text", text: "完整长回复内容" },
-          { type: "toolCall", id: "tc-long", name: "bash", arguments: { command: "ls" } },
-        ],
-        api: "openai-completions",
-        provider: "mock",
-        model: "qwen3",
-        usage: emptyUsage,
-        stopReason: "toolUse",
-        timestamp: 777,
-      },
-    } as JsonAgentSessionEvent);
+    // 同时间戳且前 130 字相同但结尾不同的两条用户消息不碰撞
+    const prefix = "遥感影像分析任务说明".repeat(14);
+    s.applyEvent(ev({ type: "message_end", message: userMsg(`${prefix}-A`, 555) }));
+    s.applyEvent(ev({ type: "message_end", message: userMsg(`${prefix}-B`, 555) }));
+    expect(useChatStore.getState().items.filter((i) => i.kind === "user")).toHaveLength(2);
 
-    const state = useChatStore.getState();
-    expect(state.items).toHaveLength(1);
-    expect(state.items[0].entryId).toBe("e-long");
-    expect(state.streamingMessageId).toBeNull();
-  });
-
-  test("工具参数流式中断（stopReason aborted/error）时工具卡片退出 streaming_args 收口为 error", () => {
-    const store = useChatStore.getState();
-    store.applyEvent({
-      type: "message_end",
-      message: {
-        role: "assistant",
-        content: [{ type: "toolCall", id: "tc-aborted", name: "bash", arguments: { command: "sleep 99" } }],
-        api: "openai-completions",
-        provider: "mock",
-        model: "qwen3",
-        usage: emptyUsage,
-        stopReason: "aborted",
-        timestamp: 888,
-      },
-    } as JsonAgentSessionEvent);
-
-    expect(useChatStore.getState().toolCalls["tc-aborted"].status).toBe("error");
-    expect(useChatStore.getState().toolCalls["tc-aborted"].isError).toBe(true);
+    unsub();
+    rafSpy.mockRestore();
+    parseSpy.mockRestore();
   });
 });

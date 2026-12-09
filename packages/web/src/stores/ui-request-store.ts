@@ -1,17 +1,8 @@
 import type { InteractiveUiRequest, WireUiRequest } from "@rspi/protocol";
 import { create } from "zustand";
 
-export interface UiNotification {
-  id: string;
-  message: string;
-  level: "info" | "warning" | "error";
-  createdAt: number;
-}
-
-export interface UiWidgetState {
-  lines: string[];
-  placement?: "aboveEditor" | "belowEditor";
-}
+export interface UiNotification { id: string; message: string; level: "info" | "warning" | "error"; createdAt: number; }
+export interface UiWidgetState { lines: string[]; placement?: "aboveEditor" | "belowEditor"; }
 
 export interface UiRequestStoreState {
   pendingDialogs: InteractiveUiRequest[];
@@ -38,230 +29,79 @@ export interface UiRequestStoreState {
   resetSessionState(): void;
 }
 
-export function isInteractiveUiRequest(request: WireUiRequest): request is InteractiveUiRequest {
-  return (
-    request.method === "confirm" ||
-    request.method === "select" ||
-    request.method === "input" ||
-    request.method === "editor"
-  );
+export const isInteractiveUiRequest = (r: WireUiRequest): r is InteractiveUiRequest =>
+  r.method === "confirm" || r.method === "select" || r.method === "input" || r.method === "editor";
+
+const PLAN_EXEC = /^(?:执行|approve|execute|proceed|run|confirm)/i;
+const PLAN_ALT = /^(?:修改|调整|取消|revise|modify|edit|cancel|reject)/i;
+
+export function isPlanConfirmation(r: InteractiveUiRequest, knownTaskIds?: Iterable<string>): boolean {
+  if (r.method !== "select") return false;
+  if (knownTaskIds) for (const id of knownTaskIds) if (id && r.title.includes(id)) return true;
+  const hasExec = r.options.some((o) => PLAN_EXEC.test(o.trim()));
+  return (hasExec && r.options.some((o) => PLAN_ALT.test(o.trim()))) || (/(?:计划|方案|plan)/i.test(r.title) && hasExec);
 }
 
-const PLAN_EXECUTE_OPTION = /^(?:执行|approve|execute|proceed|run|confirm)/i;
-const PLAN_MODIFY_OR_CANCEL_OPTION = /^(?:修改|调整|取消|revise|modify|edit|cancel|reject)/i;
+const omitKey = <T,>(obj: Record<string, T>, key: string) => { const next = { ...obj }; delete next[key]; return next; };
+const pickKeys = <T,>(obj: Record<string, T>, keep: ReadonlySet<string>) =>
+  Object.fromEntries(Object.entries(obj).filter(([k]) => keep.has(k)));
 
-export function isPlanConfirmation(
-  request: InteractiveUiRequest,
-  knownTaskIds?: Iterable<string>,
-): boolean {
-  if (request.method !== "select") return false;
-  if (knownTaskIds) {
-    for (const taskId of knownTaskIds) {
-      if (taskId && request.title.includes(taskId)) return true;
-    }
-  }
-  const hasExecute = request.options.some((opt) => PLAN_EXECUTE_OPTION.test(opt.trim()));
-  const hasAlter = request.options.some((opt) => PLAN_MODIFY_OR_CANCEL_OPTION.test(opt.trim()));
-  if (hasExecute && hasAlter) return true;
-  return /(?:计划|方案|plan)/i.test(request.title) && hasExecute;
-}
-
-let notificationSeq = 1;
-let prefillSeq = 1;
+let notifySeq = 1, prefillSeq = 1;
 
 export const useUiRequestStore = create<UiRequestStoreState>((set) => ({
-  pendingDialogs: [],
-  activeModalId: null,
-  submittingIds: {},
-  draftValues: {},
-  notifications: [],
-  statuses: {},
-  widgets: {},
-  windowTitle: null,
-  editorPrefill: null,
+  pendingDialogs: [], activeModalId: null, submittingIds: {}, draftValues: {},
+  notifications: [], statuses: {}, widgets: {}, windowTitle: null, editorPrefill: null,
 
-  receiveRequest(request) {
-    if (isInteractiveUiRequest(request)) {
-      set((state) => {
-        const exists = state.pendingDialogs.some((item) => item.id === request.id);
-        const pendingDialogs = exists
-          ? state.pendingDialogs.map((item) => (item.id === request.id ? request : item))
-          : [...state.pendingDialogs, request];
-        const submittingIds = { ...state.submittingIds };
-        delete submittingIds[request.id];
-        return {
-          pendingDialogs,
-          submittingIds,
-        };
-      });
+  receiveRequest(req) {
+    if (isInteractiveUiRequest(req)) {
+      set((s) => ({
+        pendingDialogs: s.pendingDialogs.some((x) => x.id === req.id)
+          ? s.pendingDialogs.map((x) => (x.id === req.id ? req : x))
+          : [...s.pendingDialogs, req],
+        submittingIds: omitKey(s.submittingIds, req.id),
+      }));
       return;
     }
-
-    switch (request.method) {
-      case "notify":
-        set((state) => ({
-          notifications: [
-            ...state.notifications.slice(-19),
-            {
-              id: request.id || `notify-${notificationSeq++}`,
-              message: request.message,
-              level: request.notifyType ?? "info",
-              createdAt: Date.now(),
-            },
-          ],
-        }));
-        break;
-      case "setStatus":
-        set((state) => {
-          const next = { ...state.statuses };
-          if (request.statusText === undefined || request.statusText === "") {
-            delete next[request.statusKey];
-          } else {
-            next[request.statusKey] = request.statusText;
-          }
-          return { statuses: next };
-        });
-        break;
-      case "setWidget":
-        set((state) => {
-          const next = { ...state.widgets };
-          if (!request.widgetLines || request.widgetLines.length === 0) {
-            delete next[request.widgetKey];
-          } else {
-            next[request.widgetKey] = {
-              lines: [...request.widgetLines],
-              placement: request.widgetPlacement,
-            };
-          }
-          return { widgets: next };
-        });
-        break;
-      case "setTitle":
-        set({ windowTitle: request.title });
-        break;
-      case "set_editor_text":
-        set({ editorPrefill: { seq: prefillSeq++, text: request.text } });
-        break;
-    }
+    if (req.method === "notify") {
+      set((s) => ({ notifications: [...s.notifications.slice(-19), { id: req.id || `notify-${notifySeq++}`, message: req.message, level: req.notifyType ?? "info", createdAt: Date.now() }] }));
+    } else if (req.method === "setStatus") {
+      set((s) => ({ statuses: !req.statusText ? omitKey(s.statuses, req.statusKey) : { ...s.statuses, [req.statusKey]: req.statusText } }));
+    } else if (req.method === "setWidget") {
+      set((s) => ({ widgets: !req.widgetLines?.length ? omitKey(s.widgets, req.widgetKey) : { ...s.widgets, [req.widgetKey]: { lines: [...req.widgetLines], placement: req.widgetPlacement } } }));
+    } else if (req.method === "setTitle") set({ windowTitle: req.title });
+    else if (req.method === "set_editor_text") set({ editorPrefill: { seq: prefillSeq++, text: req.text } });
   },
 
-  resolveRequest(id) {
-    set((state) => {
-      const pendingDialogs = state.pendingDialogs.filter((item) => item.id !== id);
-      const submittingIds = { ...state.submittingIds };
-      delete submittingIds[id];
-      const draftValues = { ...state.draftValues };
-      delete draftValues[id];
-      let activeModalId = state.activeModalId;
-      if (activeModalId === id) {
-        activeModalId = pendingDialogs.at(-1)?.id ?? null;
-      }
-      return { pendingDialogs, submittingIds, draftValues, activeModalId };
-    });
-  },
-
-  dismissModal() {
-    set({ activeModalId: null });
-  },
-
-  openModal(id) {
-    set((state) => ({
-      activeModalId: state.pendingDialogs.some((item) => item.id === id) ? id : state.activeModalId,
-    }));
-  },
-
-  setSubmitting(id, value) {
-    set((state) => {
-      const next = { ...state.submittingIds };
-      if (value) next[id] = true;
-      else delete next[id];
-      return { submittingIds: next };
-    });
-  },
-
-  setDraftValue(id, value) {
-    set((state) => {
-      if (!state.pendingDialogs.some((item) => item.id === id)) return state;
-      return { draftValues: { ...state.draftValues, [id]: value } };
-    });
-  },
-
-  clearSubmitting(id) {
-    set((state) => {
-      if (id === undefined) {
-        return Object.keys(state.submittingIds).length > 0 ? { submittingIds: {} } : state;
-      }
-      if (!state.submittingIds[id]) return state;
-      const next = { ...state.submittingIds };
-      delete next[id];
-      return { submittingIds: next };
-    });
-  },
-
-  clearPendingDialogs() {
-    set({
-      pendingDialogs: [],
-      activeModalId: null,
-      submittingIds: {},
-      draftValues: {},
-    });
-  },
-
-  reconcilePendingDialogs(keepIds) {
-    set((state) => {
-      const pendingDialogs = state.pendingDialogs.filter((item) => keepIds.has(item.id));
-      if (pendingDialogs.length === state.pendingDialogs.length) return state;
-      const submittingIds: Record<string, boolean> = {};
-      for (const [id, flag] of Object.entries(state.submittingIds)) {
-        if (keepIds.has(id)) submittingIds[id] = flag;
-      }
-      const draftValues: Record<string, string> = {};
-      for (const [id, val] of Object.entries(state.draftValues)) {
-        if (keepIds.has(id)) draftValues[id] = val;
-      }
-      let activeModalId = state.activeModalId;
-      if (activeModalId && !keepIds.has(activeModalId)) {
-        activeModalId = pendingDialogs.at(-1)?.id ?? null;
-      }
-      return { pendingDialogs, submittingIds, draftValues, activeModalId };
-    });
-  },
-
-  pushNotification(message, level = "info") {
-    set((state) => ({
-      notifications: [
-        ...state.notifications.slice(-19),
-        {
-          id: `local-${notificationSeq++}`,
-          message,
-          level,
-          createdAt: Date.now(),
-        },
-      ],
-    }));
-  },
-
-  dismissNotification(id) {
-    set((state) => ({
-      notifications: state.notifications.filter((item) => item.id !== id),
-    }));
-  },
-
-  consumeEditorPrefill() {
-    set({ editorPrefill: null });
-  },
-
-  resetSessionState() {
-    set({
-      pendingDialogs: [],
-      activeModalId: null,
-      submittingIds: {},
-      draftValues: {},
-      notifications: [],
-      statuses: {},
-      widgets: {},
-      windowTitle: null,
-      editorPrefill: null,
-    });
-  },
+  resolveRequest: (id) => set((s) => {
+    const pendingDialogs = s.pendingDialogs.filter((x) => x.id !== id);
+    return {
+      pendingDialogs, submittingIds: omitKey(s.submittingIds, id), draftValues: omitKey(s.draftValues, id),
+      activeModalId: s.activeModalId === id ? (pendingDialogs.at(-1)?.id ?? null) : s.activeModalId,
+    };
+  }),
+  dismissModal: () => set({ activeModalId: null }),
+  openModal: (id) => set((s) => ({ activeModalId: s.pendingDialogs.some((x) => x.id === id) ? id : s.activeModalId })),
+  setSubmitting: (id, v) => set((s) => ({ submittingIds: v ? { ...s.submittingIds, [id]: true } : omitKey(s.submittingIds, id) })),
+  setDraftValue: (id, v) => set((s) => (s.pendingDialogs.some((x) => x.id === id) ? { draftValues: { ...s.draftValues, [id]: v } } : s)),
+  clearSubmitting: (id) => set((s) => id === undefined
+    ? (Object.keys(s.submittingIds).length ? { submittingIds: {} } : s)
+    : (s.submittingIds[id] ? { submittingIds: omitKey(s.submittingIds, id) } : s)),
+  clearPendingDialogs: () => set({ pendingDialogs: [], activeModalId: null, submittingIds: {}, draftValues: {} }),
+  reconcilePendingDialogs: (keep) => set((s) => {
+    const pendingDialogs = s.pendingDialogs.filter((x) => keep.has(x.id));
+    if (pendingDialogs.length === s.pendingDialogs.length) return s;
+    return {
+      pendingDialogs, submittingIds: pickKeys(s.submittingIds, keep), draftValues: pickKeys(s.draftValues, keep),
+      activeModalId: s.activeModalId && !keep.has(s.activeModalId) ? (pendingDialogs.at(-1)?.id ?? null) : s.activeModalId,
+    };
+  }),
+  pushNotification: (message, level = "info") => set((s) => ({
+    notifications: [...s.notifications.slice(-19), { id: `local-${notifySeq++}`, message, level, createdAt: Date.now() }],
+  })),
+  dismissNotification: (id) => set((s) => ({ notifications: s.notifications.filter((x) => x.id !== id) })),
+  consumeEditorPrefill: () => set({ editorPrefill: null }),
+  resetSessionState: () => set({
+    pendingDialogs: [], activeModalId: null, submittingIds: {}, draftValues: {},
+    notifications: [], statuses: {}, widgets: {}, windowTitle: null, editorPrefill: null,
+  }),
 }));

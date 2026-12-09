@@ -1,108 +1,82 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { useAppearanceStore } from "@/stores/appearance-store";
+import { useChatStore } from "@/stores/chat-store";
 import { OceanBackdrop } from "./ocean-backdrop";
 import * as rendererModule from "./renderer";
+
+const makeRenderer = (isWebGL: boolean) => ({ isWebGL, setField: vi.fn(), resize: vi.fn(), render: vi.fn(), dispose: vi.fn() });
 
 describe("OceanBackdrop", () => {
   beforeEach(() => {
     window.localStorage.clear();
-    useAppearanceStore.setState({
-      theme: "light",
-      motion: "full",
-      resolvedTheme: "light",
-      autoDegraded: false,
-    });
+    useChatStore.getState().reset();
+    useAppearanceStore.setState({ theme: "light", motion: "full", resolvedTheme: "light", autoDegraded: false });
   });
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
+  test("jsdom 无 WebGL 时安全挂载；motion=off 不渲染；motion=static 响应主题切换重绘；工作台流式暂停", () => {
+    const first = render(<OceanBackdrop stage="welcome" />);
+    expect(screen.getByTestId("ocean-backdrop")).toHaveAttribute("data-mode", "static");
+    first.unmount();
 
-  test("jsdom 下拿不到 WebGL 时安全挂载且不抛出异常", () => {
-    render(<OceanBackdrop stage="welcome" />);
-    const canvas = screen.getByTestId("ocean-backdrop");
-    expect(canvas).toBeInTheDocument();
-    expect(canvas).toHaveAttribute("data-mode", "static");
-  });
+    const r = makeRenderer(true);
+    vi.spyOn(rendererModule, "createOceanRenderer").mockReturnValue(r);
+    useAppearanceStore.getState().setMotion("static");
+    const { rerender } = render(<OceanBackdrop stage="welcome" />);
+    expect(screen.getByTestId("ocean-backdrop")).toHaveAttribute("data-mode", "static");
+    const calls = r.render.mock.calls.length;
+    expect(calls).toBeGreaterThan(0);
+    act(() => useAppearanceStore.getState().setTheme("dark"));
+    expect(r.render.mock.calls.length).toBeGreaterThan(calls);
 
-  test("motion 为 off 时不挂载背景画布", () => {
-    useAppearanceStore.getState().setMotion("off");
-    render(<OceanBackdrop stage="welcome" />);
+    act(() => { useAppearanceStore.getState().setMotion("full"); useChatStore.setState({ streamingMessageId: "m1" }); });
+    rerender(<OceanBackdrop stage="workspace" />);
+    expect(screen.getByTestId("ocean-backdrop")).toHaveAttribute("data-mode", "paused");
+
+    act(() => useAppearanceStore.getState().setMotion("off"));
     expect(screen.queryByTestId("ocean-backdrop")).not.toBeInTheDocument();
   });
 
-  test("motion 为 static 时渲染静态粒子地图，主题切换后立刻重绘", () => {
-    const renderSpy = vi.fn();
-    vi.spyOn(rendererModule, "createOceanRenderer").mockReturnValue({
-      isWebGL: true,
-      setField: vi.fn(),
-      resize: vi.fn(),
-      render: renderSpy,
-      dispose: vi.fn(),
-    });
-    useAppearanceStore.getState().setMotion("static");
-
-    render(<OceanBackdrop stage="welcome" />);
-    const canvas = screen.getByTestId("ocean-backdrop");
-    expect(canvas).toHaveAttribute("data-mode", "static");
-    const initialCalls = renderSpy.mock.calls.length;
-    expect(initialCalls).toBeGreaterThan(0);
-
-    act(() => {
-      useAppearanceStore.getState().setTheme("dark");
-    });
-    expect(renderSpy.mock.calls.length).toBeGreaterThan(initialCalls);
-  });
-
-  test("webglcontextlost 阻止默认并回退 static；webglcontextrestored 成功恢复动画模式，失败降级 Canvas2D", () => {
-    const renderer = {
-      isWebGL: true,
-      setField: vi.fn(),
-      resize: vi.fn(),
-      render: vi.fn(),
-      restore: vi.fn(() => true),
-      dispose: vi.fn(),
-    };
-    const canvas2dFallback = {
-      isWebGL: false,
-      setField: vi.fn(),
-      resize: vi.fn(),
-      render: vi.fn(),
-      dispose: vi.fn(),
-    };
-    const createSpy = vi
-      .spyOn(rendererModule, "createOceanRenderer")
-      .mockReturnValueOnce(renderer)
-      .mockReturnValueOnce(renderer)
-      .mockReturnValueOnce(canvas2dFallback);
+  test("WebGL 初始化失败或上下文丢失恢复失败时卸载旧画布并挂载新 canvas 降级 2D", () => {
+    vi.useFakeTimers();
+    const r2d = makeRenderer(false);
+    const createSpy = vi.spyOn(rendererModule, "createOceanRenderer")
+      .mockReturnValueOnce(null)
+      .mockReturnValueOnce(r2d);
 
     const { unmount } = render(<OceanBackdrop stage="welcome" />);
-    const canvas = screen.getByTestId("ocean-backdrop");
-    expect(canvas).toHaveAttribute("data-mode", "animate");
-
-    const lostEvent = new Event("webglcontextlost", { cancelable: true });
-    fireEvent(canvas, lostEvent);
-    expect(lostEvent.defaultPrevented).toBe(true);
-    expect(canvas).toHaveAttribute("data-mode", "static");
-
-    // 恢复成功：重新 resize/field 并恢复 animate
-    renderer.resize.mockClear();
-    fireEvent(canvas, new Event("webglcontextrestored"));
-    expect(renderer.restore).toHaveBeenCalledTimes(1);
-    expect(renderer.resize).toHaveBeenCalled();
-    expect(canvas).toHaveAttribute("data-mode", "animate");
-
+    expect(createSpy).toHaveBeenCalledTimes(2);
+    const [firstCanvas, firstOpts] = createSpy.mock.calls[0];
+    const [secondCanvas, secondOpts] = createSpy.mock.calls[1];
+    expect(firstOpts?.preferCanvas2D).toBeUndefined();
+    expect(secondOpts?.preferCanvas2D).toBe(true);
+    expect(secondCanvas).not.toBe(firstCanvas);
+    expect(screen.getByTestId("ocean-backdrop")).toHaveAttribute("data-mode", "static");
     unmount();
-    expect(renderer.dispose).toHaveBeenCalledTimes(1);
 
-    // 恢复失败场景：应降级以 preferCanvas2D: true 重建渲染器
-    renderer.restore.mockReturnValueOnce(false);
-    render(<OceanBackdrop stage="welcome" />);
-    const canvas2 = screen.getByTestId("ocean-backdrop");
-    fireEvent(canvas2, new Event("webglcontextlost", { cancelable: true }));
-    fireEvent(canvas2, new Event("webglcontextrestored"));
-    expect(createSpy).toHaveBeenLastCalledWith(canvas2, { preferCanvas2D: true });
-    expect(canvas2).toHaveAttribute("data-mode", "static");
+    // 上下文丢失后成功恢复 -> 保持原画布动画；再次丢失且 1500ms 未恢复 -> 切换新画布 2D
+    let hooks: rendererModule.CreateOceanRendererOptions | undefined;
+    const rgl = makeRenderer(true);
+    createSpy.mockReset()
+      .mockImplementationOnce((_c, opt) => { hooks = opt; return rgl; })
+      .mockReturnValueOnce(r2d);
+    const view = render(<OceanBackdrop stage="welcome" />);
+    const glCanvas = screen.getByTestId("ocean-backdrop");
+    expect(glCanvas).toHaveAttribute("data-mode", "animate");
+
+    act(() => hooks?.onContextLost?.());
+    expect(glCanvas).toHaveAttribute("data-mode", "static");
+    rgl.resize.mockClear();
+    act(() => hooks?.onContextRestored?.(true));
+    expect(rgl.resize).toHaveBeenCalled();
+    expect(glCanvas).toHaveAttribute("data-mode", "animate");
+
+    act(() => { hooks?.onContextLost?.(); vi.advanceTimersByTime(1500); });
+    const swappedCanvas = screen.getByTestId("ocean-backdrop");
+    expect(swappedCanvas).not.toBe(glCanvas);
+    expect(createSpy).toHaveBeenLastCalledWith(swappedCanvas, expect.objectContaining({ preferCanvas2D: true }));
+    expect(swappedCanvas).toHaveAttribute("data-mode", "static");
+    view.unmount();
   });
 });

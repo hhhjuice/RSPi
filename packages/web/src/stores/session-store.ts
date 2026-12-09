@@ -1,11 +1,5 @@
 import type {
-  PermissionMode,
-  Project,
-  RpcExtensionUIResponse,
-  SessionListItem,
-  SessionState,
-  SlashCommandItem,
-  ThinkingLevel,
+  PermissionMode, Project, RpcExtensionUIResponse, SessionListItem, SessionState, SlashCommandItem, ThinkingLevel,
 } from "@rspi/protocol";
 import { create } from "zustand";
 import { dispatchServerMessage, extractPermissionMode, replayCustomEntries } from "@/protocol/event-router";
@@ -13,223 +7,134 @@ import { ApiError, restApi, type McpStatusResponse, type RestApi } from "@/proto
 import { SessionWsClient, type WsConnectionStatus } from "@/protocol/ws-client";
 import { useChatStore } from "@/stores/chat-store";
 import { useMapStore } from "@/stores/map-store";
-import { createNoticeHistorySync } from "@/stores/notice-history";
-import { currentRevision } from "@/stores/project-revision";
 import { loadTaskDetail, usePlanStore } from "@/stores/plan-store";
-import { useWorkspaceStore } from "@/stores/workspace-store";
+import { currentRevision } from "@/stores/project-revision";
 import { isInteractiveUiRequest, useUiRequestStore } from "@/stores/ui-request-store";
+import { useWorkspaceStore } from "@/stores/workspace-store";
 
-export interface McpSummary {
-  online: number;
-  total: number;
-  errorCount: number;
-}
-
+export interface McpSummary { online: number; total: number; errorCount: number; }
 export interface SendPromptInput {
-  text: string;
-  files?: string[];
-  images?: Array<{ type: "image"; data: string; mimeType: string }>;
-  mode?: "steer" | "followUp";
+  text: string; files?: string[]; images?: Array<{ type: "image"; data: string; mimeType: string }>; mode?: "steer" | "followUp";
 }
-
 export interface SessionStoreState {
-  projects: Project[];
-  activeProjectId: string | null;
-  sessions: SessionListItem[];
-  activeSessionId: string | null;
-  /** 最近一次由草稿创建并选中的会话，用于保留正在发送的输入。 */
-  draftSessionId: string | null;
-  connectionStatus: WsConnectionStatus;
-  lastSeq: number | null;
-  lastEntryId: string | null;
-  sessionState: SessionState | null;
-  slashCommands: SlashCommandItem[];
-  mcpSummary: McpSummary | null;
-  lastError: string | null;
-  authRequired: boolean;
-  initializing: boolean;
-  draftPermissionMode: PermissionMode;
-  draftFocusRevision: number;
-  bootstrap(): Promise<void>;
-  registerProject(rootPath: string, name?: string): Promise<Project | null>;
-  removeProject(projectId: string): Promise<void>;
-  trustProject(projectId: string, trusted: boolean): Promise<boolean>;
+  projects: Project[]; activeProjectId: string | null; sessions: SessionListItem[]; activeSessionId: string | null;
+  draftSessionId: string | null; connectionStatus: WsConnectionStatus; lastSeq: number | null; lastEntryId: string | null;
+  sessionState: SessionState | null; slashCommands: SlashCommandItem[]; mcpSummary: McpSummary | null;
+  lastError: string | null; authRequired: boolean; initializing: boolean; draftPermissionMode: PermissionMode; draftFocusRevision: number;
+  bootstrap(): Promise<void>; registerProject(rootPath: string, name?: string): Promise<Project | null>;
+  removeProject(projectId: string): Promise<void>; trustProject(projectId: string, trusted: boolean): Promise<boolean>;
   loadMcpStatus(projectId?: string): Promise<McpStatusResponse>;
-  selectProject(projectId: string, preferredSessionId?: string | null): Promise<void>;
-  startNewSession(): void;
-  createSession(name?: string): Promise<SessionListItem | null>;
-  selectSession(sessionId: string, options?: { autoResume?: boolean }): Promise<void>;
-  resumeSession(sessionId?: string): Promise<boolean>;
-  closeSession(sessionId: string): Promise<void>;
-  renameSession(sessionId: string, name: string): Promise<boolean>;
-  archiveSession(sessionId: string, archived: boolean): Promise<boolean>;
-  deleteSession(sessionId: string): Promise<boolean>;
-  refreshSessions(): Promise<void>;
-  reconnect(): void;
-  sendPrompt(input: SendPromptInput): Promise<boolean>;
-  abortRun(): boolean;
-  respondUi(response: RpcExtensionUIResponse): boolean;
-  compactSession(customInstructions?: string): Promise<boolean>;
+  selectProject(projectId: string, preferredSessionId?: string | null, preloadedSessions?: Promise<SessionListItem[]>): Promise<void>;
+  startNewSession(): void; createSession(name?: string): Promise<SessionListItem | null>;
+  selectSession(sessionId: string, options?: { autoResume?: boolean }): Promise<void>; resumeSession(sessionId?: string): Promise<boolean>;
+  closeSession(sessionId: string): Promise<void>; renameSession(sessionId: string, name: string): Promise<boolean>;
+  archiveSession(sessionId: string, archived: boolean): Promise<boolean>; deleteSession(sessionId: string): Promise<boolean>;
+  refreshSessions(): Promise<void>; reconnect(): void; sendPrompt(input: SendPromptInput): Promise<boolean>;
+  abortRun(): boolean; respondUi(response: RpcExtensionUIResponse): boolean; compactSession(customInstructions?: string): Promise<boolean>;
   selectModel(provider: string, modelId: string, thinkingLevel?: ThinkingLevel): Promise<boolean>;
-  setThinkingLevel(level: ThinkingLevel): Promise<boolean>;
-  setPermissionMode(mode: PermissionMode): Promise<boolean>;
-  clearError(): void;
-  dispose(): void;
+  setThinkingLevel(level: ThinkingLevel): Promise<boolean>; setPermissionMode(mode: PermissionMode): Promise<boolean>;
+  clearError(): void; dispose(): void;
 }
 
-interface TransportConfig {
-  api: RestApi;
-  WebSocketImpl?: typeof WebSocket;
-  wsBaseUrl?: string;
-  sidebarRefreshMs: number;
-}
-
-const SELECTION_STORAGE_KEY = "rspi.web.selection";
-
-let transport: TransportConfig = {
-  api: restApi,
-  sidebarRefreshMs: 15_000,
-};
-
-let activeClient: SessionWsClient | null = null;
-let sidebarTimer: ReturnType<typeof setInterval> | null = null;
-let bootstrapGeneration = 0;
-let projectGeneration = 0;
-let projectListRequest = 0;
-let mcpStatusRequest = 0;
-let sessionGeneration = 0;
-let sessionListRequest = 0;
+interface TransportConfig { api: RestApi; WebSocketImpl?: typeof WebSocket; wsBaseUrl?: string; sidebarRefreshMs: number; }
+const SELECTION_KEY = "rspi.web.selection";
+let transport: TransportConfig = { api: restApi, sidebarRefreshMs: 15_000 };
+let activeClient: SessionWsClient | null = null, sidebarTimer: ReturnType<typeof setInterval> | null = null;
+let bootGen = 0, projGen = 0, projReq = 0, mcpReq = 0, sessGen = 0, sessListReq = 0;
 let noticeHistory: ReturnType<typeof createNoticeHistorySync> | null = null;
 let sessionLoad: { ready: Promise<void>; finish: () => void } | null = null;
-let connectionWaiters: Array<(connected: boolean) => void> = [];
-let pendingCreateSession: { projectId: string; promise: Promise<SessionListItem | null> } | null = null;
-let pendingResumeSession: {
-  project: number;
-  selection: number;
-  sessionId: string;
-  promise: Promise<boolean>;
-} | null = null;
+let connWaiters: Array<(ok: boolean) => void> = [];
+let pendingCreate: { projectId: string; promise: Promise<SessionListItem | null> } | null = null;
+let pendingResume: { project: number; selection: number; sessionId: string; promise: Promise<boolean> } | null = null;
+let draftModel: { provider: string; modelId: string; thinkingLevel?: ThinkingLevel } | null = null;
+let draftThinking: ThinkingLevel | null = null;
+const cursorRef: { lastSeq: number | null; lastEntryId: string | null } = { lastSeq: null, lastEntryId: null };
 
-function isSessionArchived(sessionId: string | null | undefined): boolean {
-  if (!sessionId) return false;
-  return Boolean(useSessionStore.getState().sessions.find((item) => item.id === sessionId)?.archived);
-}
-
-export function configureSessionTransport(config: Partial<TransportConfig>): void {
-  transport = {
-    api: config.api ?? restApi,
-    WebSocketImpl: config.WebSocketImpl,
-    wsBaseUrl: config.wsBaseUrl,
-    sidebarRefreshMs: config.sidebarRefreshMs ?? 15_000,
-  };
-}
-
-function readStoredSelection(): { projectId?: string; sessionId?: string } {
-  if (typeof window !== "undefined") {
-    const hash = window.location.hash;
-    const match = /^#\/projects\/([^/]+)(?:\/sessions\/([^/?#]+))?/.exec(hash);
-    if (match) {
-      try {
-        return {
-          projectId: decodeURIComponent(match[1]),
-          sessionId: match[2] ? decodeURIComponent(match[2]) : undefined,
-        };
-      } catch {
-        // 忽略畸形 URL hash
-      }
-    }
+export function createNoticeHistorySync(sessionId: string, api: RestApi, isCurrent: () => boolean) {
+  let cursor: string | undefined, dirty = false, syncing = false;
+  async function sync(): Promise<void> {
+    if (syncing || !dirty || !isCurrent()) return;
+    syncing = true;
     try {
-      const raw = window.localStorage.getItem(SELECTION_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { projectId?: string; sessionId?: string };
-        return { projectId: parsed.projectId, sessionId: parsed.sessionId };
+      while (dirty && isCurrent()) {
+        dirty = false;
+        let since = cursor, res;
+        try { res = await api.getSessionEntries(sessionId, since); } catch (e) {
+          if (!since || !(e instanceof ApiError) || e.status !== 404 || !isCurrent()) throw e;
+          since = undefined; res = await api.getSessionEntries(sessionId);
+        }
+        if (!isCurrent()) return;
+        useChatStore.getState().mergeCustomNotices(res.entries);
+        cursor = res.entries.at(-1)?.id ?? since;
       }
-    } catch {
-      // 忽略损坏的本地缓存
-    }
+    } catch { dirty = true; } finally { syncing = false; }
   }
-  return {};
+  return { seed(id: string | null) { cursor ??= id ?? undefined; }, request() { dirty = true; void sync(); }, sync };
 }
 
-function persistSelection(projectId: string | null, sessionId: string | null): void {
+function setCursorRef(lastSeq: number | null | undefined, lastEntryId: string | null | undefined) {
+  if (lastSeq !== undefined) cursorRef.lastSeq = lastSeq;
+  if (lastEntryId !== undefined) cursorRef.lastEntryId = lastEntryId;
+  const s = useSessionStore.getState() as { lastSeq: number | null; lastEntryId: string | null };
+  s.lastSeq = cursorRef.lastSeq; s.lastEntryId = cursorRef.lastEntryId;
+}
+
+const isArchived = (sid: string | null | undefined): boolean => Boolean(sid && useSessionStore.getState().sessions.find((x) => x.id === sid)?.archived);
+const patchItem = (list: SessionListItem[], sid: string, fn: (x: SessionListItem) => SessionListItem) => list.map((x) => (x.id === sid ? fn(x) : x));
+
+export function configureSessionTransport(c: Partial<TransportConfig>): void {
+  transport = { api: c.api ?? restApi, WebSocketImpl: c.WebSocketImpl, wsBaseUrl: c.wsBaseUrl, sidebarRefreshMs: c.sidebarRefreshMs ?? 15_000 };
+}
+
+function readSelection(): { projectId?: string; sessionId?: string } {
+  if (typeof window === "undefined") return {};
+  const m = /^#\/projects\/([^/]+)(?:\/sessions\/([^/?#]+))?/.exec(window.location.hash);
+  if (m) { try { return { projectId: decodeURIComponent(m[1]), sessionId: m[2] ? decodeURIComponent(m[2]) : undefined }; } catch { /* ignore */ } }
+  try { const raw = window.localStorage.getItem(SELECTION_KEY); return raw ? (JSON.parse(raw) as { projectId?: string; sessionId?: string }) : {}; } catch { return {}; }
+}
+
+function persistSelection(pid: string | null, sid: string | null): void {
   if (typeof window === "undefined") return;
   try {
-    if (projectId) {
-      window.localStorage.setItem(
-        SELECTION_STORAGE_KEY,
-        JSON.stringify({ projectId, sessionId: sessionId ?? undefined }),
-      );
-      const nextHash = sessionId
-        ? `#/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}`
-        : `#/projects/${encodeURIComponent(projectId)}`;
-      if (window.location.hash !== nextHash) {
-        window.history.replaceState(null, "", nextHash);
-      }
+    if (pid) {
+      window.localStorage.setItem(SELECTION_KEY, JSON.stringify({ projectId: pid, sessionId: sid ?? undefined }));
+      const next = sid ? `#/projects/${encodeURIComponent(pid)}/sessions/${encodeURIComponent(sid)}` : `#/projects/${encodeURIComponent(pid)}`;
+      if (window.location.hash !== next) window.history.replaceState(null, "", next);
     } else {
-      window.localStorage.removeItem(SELECTION_STORAGE_KEY);
-      if (window.location.hash) {
-        window.history.replaceState(null, "", window.location.pathname + window.location.search);
-      }
+      window.localStorage.removeItem(SELECTION_KEY);
+      if (window.location.hash) window.history.replaceState(null, "", window.location.pathname + window.location.search);
     }
-  } catch {
-    // 忽略浏览器受限环境
-  }
+  } catch { /* ignore */ }
 }
 
-function flushConnectionWaiters(connected: boolean): void {
-  const pending = connectionWaiters;
-  connectionWaiters = [];
-  for (const resolve of pending) resolve(connected);
-}
-
-function disconnectClient(): void {
-  flushConnectionWaiters(false);
-  if (activeClient) {
-    const prev = activeClient;
-    activeClient = null;
-    prev.close();
-  }
-}
-
-function cancelSessionLoad(): void {
-  sessionLoad?.finish();
-  sessionLoad = null;
-}
-
-function stopSidebarTimer(): void {
-  if (sidebarTimer !== null) {
-    clearInterval(sidebarTimer);
-    sidebarTimer = null;
-  }
-}
-
-function startSidebarTimer(): void {
-  stopSidebarTimer();
+const flushWaiters = (ok: boolean) => { const list = connWaiters; connWaiters = []; for (const fn of list) fn(ok); };
+const disconnectClient = () => { flushWaiters(false); const prev = activeClient; activeClient = null; prev?.close(); };
+const cancelLoad = () => { sessionLoad?.finish(); sessionLoad = null; };
+const stopTimer = () => { if (sidebarTimer !== null) { clearInterval(sidebarTimer); sidebarTimer = null; } };
+const startTimer = () => {
+  stopTimer();
   if (transport.sidebarRefreshMs <= 0) return;
   sidebarTimer = setInterval(() => {
-    const { activeProjectId } = useSessionStore.getState();
-    if (activeProjectId) {
+    if ((typeof document === "undefined" || document.visibilityState !== "hidden") && useSessionStore.getState().activeProjectId) {
       void useSessionStore.getState().refreshSessions();
     }
   }, transport.sidebarRefreshMs);
+};
+
+function handleApiError(err: unknown, fallback: string): void {
+  const isApi = err instanceof ApiError, msg = isApi ? err.message : err instanceof Error ? err.message : fallback;
+  if (isApi && err.status === 401) { useSessionStore.setState({ authRequired: true, lastError: msg }); return; }
+  useSessionStore.setState({ lastError: msg });
+  useUiRequestStore.getState().pushNotification(msg, isApi && err.status === 503 ? "warning" : "error");
 }
 
-function handleApiError(error: unknown, fallbackMessage: string): void {
-  const isApi = error instanceof ApiError;
-  const message = isApi ? error.message : error instanceof Error ? error.message : fallbackMessage;
-  if (isApi && error.status === 401) {
-    useSessionStore.setState({ authRequired: true, lastError: message });
-    return;
-  }
-  useSessionStore.setState({ lastError: message });
-  const level = isApi && error.status === 503 ? "warning" : "error";
-  useUiRequestStore.getState().pushNotification(message, level);
+async function runApi<T>(fallbackMsg: string, fallbackVal: T, fn: () => Promise<T>): Promise<T> {
+  try { return await fn(); } catch (e) { handleApiError(e, fallbackMsg); return fallbackVal; }
 }
 
 async function refreshProjects(): Promise<Project[]> {
-  const request = ++projectListRequest;
-  const projects = await transport.api.listProjects();
-  if (request === projectListRequest) useSessionStore.setState({ projects });
+  const req = ++projReq, projects = await transport.api.listProjects();
+  if (req === projReq) useSessionStore.setState({ projects });
   return projects;
 }
 
@@ -241,164 +146,113 @@ function refreshTrustResources(): void {
   void refreshProjects().catch(() => {});
 }
 
+async function hydrateProjectResources(pid: string, token: number, replayed: string[] = []): Promise<void> {
+  const ok = () => token === projGen, atReq = currentRevision(), ids = new Set(replayed);
+  const cur = usePlanStore.getState().activeTaskId;
+  if (cur) ids.add(cur);
+  const details = [...ids].map((id) => loadTaskDetail(transport.api, pid, id, ok));
+  const tasks = transport.api.listTasks(pid).then(async (rows) => {
+    if (!ok()) return;
+    usePlanStore.getState().hydrateTasks(rows, atReq);
+    const sel = usePlanStore.getState().activeTaskId;
+    if (sel && !ids.has(sel)) await loadTaskDetail(transport.api, pid, sel, ok);
+  });
+  await Promise.allSettled([tasks, ...details]);
+}
+
+const EMPTY_SESSION = {
+  activeSessionId: null, draftSessionId: null, sessionState: null, slashCommands: [] as SlashCommandItem[],
+  connectionStatus: "idle" as WsConnectionStatus, lastSeq: null, lastEntryId: null, draftPermissionMode: "default" as PermissionMode,
+};
+
+function resetActiveSession(clearProject = false) {
+  if (clearProject) { projGen += 1; pendingCreate = null; }
+  sessGen += 1; pendingResume = null; draftModel = null; draftThinking = null;
+  cancelLoad(); noticeHistory = null; disconnectClient(); setCursorRef(null, null);
+  useChatStore.getState().reset(); useUiRequestStore.getState().resetSessionState();
+  if (clearProject) { usePlanStore.getState().reset(); useMapStore.getState().reset(); useWorkspaceStore.setState({ versions: Object.create(null), fileReference: null }); }
+}
+
+const setPermission = (sid: string, mode: PermissionMode, clearDraft = false): void =>
+  useSessionStore.setState((s) => ({
+    ...(clearDraft ? { draftPermissionMode: "default" as PermissionMode } : {}),
+    sessionState: s.activeSessionId === sid && s.sessionState ? { ...s.sessionState, permissionMode: mode } : s.sessionState,
+    sessions: patchItem(s.sessions, sid, (x) => ({ ...x, state: { ...x.state, permissionMode: mode } })),
+  }));
+
 function connectSessionWebSocket(sessionId: string): void {
   disconnectClient();
-  let connectionGeneration = 0;
-  let hasConnected = false;
-  let refreshAfterReplay = false;
-  const replayedTasks = new Set<string>();
-  let syncedPendingDialogs = false;
-  let expectedPendingUiCount: number | null = null;
-  const replayedDialogIds = new Set<string>();
+  let connGen = 0, hasConnected = false, refreshAfterReplay = false, syncedDialogs = false, expectedPendingUi: number | null = null;
+  const replayedTasks = new Set<string>(), replayedDialogIds = new Set<string>();
+  const maybeReconcile = () => {
+    if (expectedPendingUi !== null && replayedDialogIds.size >= expectedPendingUi) {
+      syncedDialogs = true; useUiRequestStore.getState().reconcilePendingDialogs(replayedDialogIds);
+    }
+  };
+
   const client = new SessionWsClient({
-    sessionId,
-    baseUrl: transport.wsBaseUrl,
-    WebSocketImpl: transport.WebSocketImpl,
-    getCursor: () => {
-      const { lastSeq, lastEntryId } = useSessionStore.getState();
-      return {
-        ...(lastSeq !== null ? { lastSeq } : {}),
-        ...(lastEntryId ? { lastEntryId } : {}),
-      };
-    },
-    onStatusChange: (status) => {
+    sessionId, baseUrl: transport.wsBaseUrl, WebSocketImpl: transport.WebSocketImpl,
+    getCursor: () => ({ ...(cursorRef.lastSeq !== null ? { lastSeq: cursorRef.lastSeq } : {}), ...(cursorRef.lastEntryId ? { lastEntryId: cursorRef.lastEntryId } : {}) }),
+    onStatusChange(status) {
       if (activeClient !== client) return;
-      connectionGeneration += 1;
-      if (status === "reconnecting" || status === "closed") {
-        useUiRequestStore.getState().clearSubmitting();
-      }
-      const isReclaimed = useSessionStore.getState().sessionState?.status === "reclaimed";
-      const effectiveStatus = status === "closed" && isReclaimed ? "dormant" : status;
-      useSessionStore.setState({ connectionStatus: effectiveStatus });
-      if (effectiveStatus === "connected") {
-        syncedPendingDialogs = false;
-        expectedPendingUiCount = null;
-        replayedDialogIds.clear();
-        refreshAfterReplay = hasConnected;
-        hasConnected = true;
-        replayedTasks.clear();
-        useWorkspaceStore.setState(s => ({ reconnectVersion: s.reconnectVersion + 1 }));
-        flushConnectionWaiters(true);
-        void noticeHistory?.sync();
-        const commandToken = sessionGeneration;
-        void transport.api
-          .getSessionCommands?.(sessionId)
-          ?.then(({ commands }) => {
-            if (commandToken === sessionGeneration && useSessionStore.getState().activeSessionId === sessionId) {
-              useSessionStore.setState({ slashCommands: commands });
-            }
-          })
-          .catch(() => {});
-      } else if (effectiveStatus === "closed" || effectiveStatus === "dormant") {
-        flushConnectionWaiters(false);
-      }
+      connGen += 1;
+      if (status === "reconnecting" || status === "closed") { useUiRequestStore.getState().clearSubmitting(); useChatStore.getState().clearStreamingDraft(); }
+      const eff: WsConnectionStatus = status === "closed" && useSessionStore.getState().sessionState?.status === "reclaimed" ? "dormant" : status;
+      useSessionStore.setState({ connectionStatus: eff });
+      if (eff === "connected") {
+        syncedDialogs = false; expectedPendingUi = null; replayedDialogIds.clear();
+        refreshAfterReplay = hasConnected; hasConnected = true; replayedTasks.clear();
+        useWorkspaceStore.setState((s) => ({ reconnectVersion: s.reconnectVersion + 1 }));
+        flushWaiters(true); void noticeHistory?.sync();
+        const cmdToken = sessGen;
+        void transport.api.getSessionCommands?.(sessionId)?.then(({ commands }) => {
+          if (cmdToken === sessGen && useSessionStore.getState().activeSessionId === sessionId) useSessionStore.setState({ slashCommands: commands });
+        }).catch(() => {});
+      } else if (eff === "closed" || eff === "dormant") flushWaiters(false);
     },
-    onMessage: (frame) => {
+    onMessage(frame) {
       if (activeClient !== client) return;
       dispatchServerMessage(sessionId, frame, {
-        onProjectTrustChange: refreshTrustResources,
-        onCursor: ({ lastSeq, lastEntryId }) => {
-          useSessionStore.setState((state) => ({
-            lastSeq: lastSeq !== undefined ? lastSeq : state.lastSeq,
-            lastEntryId: lastEntryId !== undefined ? lastEntryId : state.lastEntryId,
-          }));
-        },
-        onLedgerReplay(taskId) {
-          refreshAfterReplay = true;
-          if (taskId) replayedTasks.add(taskId);
-        },
-        onSessionState: (sid, nextState) => {
-          // Subscribe sends session_state after replay and its buffered tail.
+        batched: true, onProjectTrustChange: refreshTrustResources,
+        onCursor: ({ lastSeq, lastEntryId }) => setCursorRef(lastSeq, lastEntryId),
+        onLedgerReplay: (tid) => { refreshAfterReplay = true; if (tid) replayedTasks.add(tid); },
+        onSessionState(sid, nextState) {
           const pid = useSessionStore.getState().activeProjectId;
-          if (refreshAfterReplay && pid) {
-            refreshAfterReplay = false;
-            void hydrateProjectResources(pid, projectGeneration, [...replayedTasks]);
-            replayedTasks.clear();
-          }
-          const isCurrent = useSessionStore.getState().activeSessionId === sid;
-          useSessionStore.setState((state) => ({
-            sessionState: state.activeSessionId === sid ? nextState : state.sessionState,
-            sessions: state.sessions.map((item) =>
-              item.id === sid ? { ...item, state: nextState } : item,
-            ),
-            ...(nextState.status === "reclaimed" && state.activeSessionId === sid
-              ? { connectionStatus: "dormant" as WsConnectionStatus }
-              : {}),
+          if (refreshAfterReplay && pid) { refreshAfterReplay = false; void hydrateProjectResources(pid, projGen, [...replayedTasks]); replayedTasks.clear(); }
+          const isCur = useSessionStore.getState().activeSessionId === sid;
+          useSessionStore.setState((s) => ({
+            sessionState: s.activeSessionId === sid ? nextState : s.sessionState,
+            sessions: patchItem(s.sessions, sid, (x) => ({ ...x, state: nextState })),
+            ...(nextState.status === "reclaimed" && s.activeSessionId === sid ? { connectionStatus: "dormant" as WsConnectionStatus } : {}),
           }));
-          if (nextState.status === "reclaimed" && isCurrent) {
-            disconnectClient();
-            useSessionStore.setState({ connectionStatus: "dormant" });
-          }
+          if (nextState.status === "reclaimed" && isCur) { disconnectClient(); useSessionStore.setState({ connectionStatus: "dormant" }); }
         },
-        onSessionRenamed: (sid, name) => {
-          useSessionStore.setState((state) => ({
-            sessions: state.sessions.map((item) =>
-              item.id === sid ? { ...item, name } : item,
-            ),
-          }));
-        },
-        onPermissionMode: (sid, permissionMode) => {
-          useSessionStore.setState((state) => ({
-            sessionState:
-              state.activeSessionId === sid && state.sessionState
-                ? { ...state.sessionState, permissionMode }
-                : state.sessionState,
-            sessions: state.sessions.map((item) =>
-              item.id === sid ? { ...item, state: { ...item.state, permissionMode } } : item,
-            ),
-          }));
-        },
-        onCommandError: (message) => {
-          useSessionStore.setState({ lastError: message });
-        },
-        onRefreshSessions: () => {
-          void useSessionStore.getState().refreshSessions();
-        },
+        onSessionRenamed: (sid, name) => useSessionStore.setState((s) => ({ sessions: patchItem(s.sessions, sid, (x) => ({ ...x, name })) })),
+        onPermissionMode: (sid, mode) => setPermission(sid, mode),
+        onCommandError: (lastError) => useSessionStore.setState({ lastError }),
+        onRefreshSessions: () => void useSessionStore.getState().refreshSessions(),
         onCustomMessageEnd: () => noticeHistory?.request(),
       });
-      if (!syncedPendingDialogs) {
-        if (frame.type === "ui_request" && isInteractiveUiRequest(frame.request)) {
-          replayedDialogIds.add(frame.request.id);
-          if (expectedPendingUiCount !== null && replayedDialogIds.size >= expectedPendingUiCount) {
-            syncedPendingDialogs = true;
-            useUiRequestStore.getState().reconcilePendingDialogs(replayedDialogIds);
-          }
-        } else if (frame.type === "ui_resolved") {
-          replayedDialogIds.delete(frame.id);
-        } else if (frame.type === "session_state") {
-          if (frame.state.status === "reclaimed" || frame.state.pendingUiCount === 0) {
-            syncedPendingDialogs = true;
-          } else if (typeof frame.state.pendingUiCount === "number") {
-            expectedPendingUiCount = frame.state.pendingUiCount;
-            if (replayedDialogIds.size >= expectedPendingUiCount) {
-              syncedPendingDialogs = true;
-              useUiRequestStore.getState().reconcilePendingDialogs(replayedDialogIds);
-            }
-          }
+      if (!syncedDialogs) {
+        if (frame.type === "ui_request" && isInteractiveUiRequest(frame.request)) { replayedDialogIds.add(frame.request.id); maybeReconcile(); }
+        else if (frame.type === "ui_resolved") replayedDialogIds.delete(frame.id);
+        else if (frame.type === "session_state") {
+          if (frame.state.status === "reclaimed" || frame.state.pendingUiCount === 0) syncedDialogs = true;
+          else if (typeof frame.state.pendingUiCount === "number") { expectedPendingUi = frame.state.pendingUiCount; maybeReconcile(); }
         }
       }
     },
-    onSync: async () => {
+    async onSync() {
       if (activeClient !== client) return;
       void noticeHistory?.sync();
-      const generation = connectionGeneration;
-      const wasDisconnected = client.isDisconnected();
+      if (!client.isDisconnected()) return;
+      const gen = connGen;
       try {
         const latest = await transport.api.getSession(sessionId);
-        if (activeClient !== client || generation !== connectionGeneration
-          || !wasDisconnected || !client.isDisconnected() || latest.state.status !== "reclaimed") return;
-        useSessionStore.setState((state) => ({
-          sessionState: state.activeSessionId === sessionId ? latest.state : state.sessionState,
-          sessions: state.sessions.map((item) =>
-            item.id === sessionId ? latest : item,
-          ),
-        }));
-        useUiRequestStore.getState().clearPendingDialogs();
-        disconnectClient();
-        useSessionStore.setState({ connectionStatus: "dormant" });
-      } catch {
-        // 网络抖动时等待重连循环恢复
-      }
+        if (activeClient !== client || gen !== connGen || !client.isDisconnected() || latest.state.status !== "reclaimed") return;
+        useSessionStore.setState((s) => ({ sessionState: s.activeSessionId === sessionId ? latest.state : s.sessionState, sessions: patchItem(s.sessions, sessionId, () => latest) }));
+        useUiRequestStore.getState().clearPendingDialogs(); disconnectClient(); useSessionStore.setState({ connectionStatus: "dormant" });
+      } catch { /* ignore */ }
     },
   });
   activeClient = client;
@@ -406,913 +260,344 @@ function connectSessionWebSocket(sessionId: string): void {
 }
 
 function waitForConnected(timeoutMs = 10_000): Promise<boolean> {
-  if (useSessionStore.getState().connectionStatus === "connected" && activeClient) {
-    return Promise.resolve(true);
-  }
+  if (useSessionStore.getState().connectionStatus === "connected" && activeClient) return Promise.resolve(true);
+  if (!activeClient) return Promise.resolve(false);
   return new Promise<boolean>((resolve) => {
     let settled = false;
-    const done = (result: boolean) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      connectionWaiters = connectionWaiters.filter((fn) => fn !== done);
-      resolve(result);
-    };
-    const timer = setTimeout(() => done(false), timeoutMs);
-    connectionWaiters.push(done);
+    const done = (ok: boolean) => { if (!settled) { settled = true; clearTimeout(t); connWaiters = connWaiters.filter((fn) => fn !== done); resolve(ok); } };
+    const t = setTimeout(() => done(false), timeoutMs);
+    connWaiters.push(done);
   });
 }
 
-async function hydrateProjectResources(projectId: string, token: number, replayedTasks: string[] = []): Promise<void> {
-  const api = transport.api;
-  const isCurrent = () => token === projectGeneration;
-  const atRequest = currentRevision();
-  const ids = new Set(replayedTasks);
-  const currentTask = usePlanStore.getState().activeTaskId;
-  if (currentTask) ids.add(currentTask);
-  const details = [...ids].map(id => loadTaskDetail(api, projectId, id, isCurrent));
-  const tasks = api.listTasks(projectId).then(async rows => {
-    if (!isCurrent()) return;
-    usePlanStore.getState().hydrateTasks(rows, atRequest);
-    const selected = usePlanStore.getState().activeTaskId;
-    if (selected && !ids.has(selected)) await loadTaskDetail(api, projectId, selected, isCurrent);
+async function withConnectedClient(sid: string, selection: number, errMsg: string | null, fn: (c: SessionWsClient) => boolean): Promise<boolean> {
+  if (sessionLoad) { await sessionLoad.ready; if (selection !== sessGen || isArchived(sid)) return false; }
+  const st = useSessionStore.getState();
+  if (!activeClient || st.connectionStatus === "dormant" || st.connectionStatus === "closed" || st.sessionState?.status === "reclaimed") {
+    if (!(await st.resumeSession(sid)) || selection !== sessGen) return false;
+  }
+  if (!(await waitForConnected()) || !activeClient || selection !== sessGen || isArchived(sid)) {
+    if (errMsg && selection === sessGen && !isArchived(sid)) { useSessionStore.setState({ lastError: errMsg }); useUiRequestStore.getState().pushNotification(errMsg, "warning"); }
+    return false;
+  }
+  return fn(activeClient);
+}
+
+async function leaveActiveSession(next: SessionListItem | null) {
+  if (next) { await useSessionStore.getState().selectSession(next.id); return; }
+  resetActiveSession(false); useSessionStore.setState(EMPTY_SESSION); persistSelection(useSessionStore.getState().activeProjectId, null);
+}
+
+async function syncModelPref(
+  saveRest: () => Promise<unknown>, fallback: string, onDraft: () => void,
+  sendWs: (c: SessionWsClient) => boolean, patchState: Partial<SessionState>,
+): Promise<boolean> {
+  const sid = useSessionStore.getState().activeSessionId, selection = sessGen;
+  const saved = await runApi(fallback, false, async () => { await saveRest(); useWorkspaceStore.getState().invalidate(["settings/models"], false); return true; });
+  if (!saved) return false;
+  if (!sid) { onDraft(); return true; }
+  if (isArchived(sid)) return true;
+  if (selection !== sessGen) return false;
+  return withConnectedClient(sid, selection, null, (c) => {
+    const sent = sendWs(c);
+    if (sent) useSessionStore.setState((s) => ({ sessionState: s.sessionState && { ...s.sessionState, ...patchState } }));
+    return sent;
   });
-  await Promise.allSettled([tasks, ...details]);
 }
 
 export const useSessionStore = create<SessionStoreState>((set, get) => ({
-  projects: [],
-  activeProjectId: null,
-  sessions: [],
-  activeSessionId: null,
-  draftSessionId: null,
-  connectionStatus: "idle",
-  lastSeq: null,
-  lastEntryId: null,
-  sessionState: null,
-  slashCommands: [],
-  mcpSummary: null,
-  lastError: null,
-  authRequired: false,
-  initializing: false,
-  draftPermissionMode: "default",
-  draftFocusRevision: 0,
+  projects: [], activeProjectId: null, sessions: [], ...EMPTY_SESSION,
+  mcpSummary: null, lastError: null, authRequired: false, initializing: false, draftFocusRevision: 0,
 
   async bootstrap() {
-    const token = ++bootstrapGeneration;
-    const initialProjectGeneration = projectGeneration;
+    const token = ++bootGen, initProj = projGen, stored = readSelection();
     set({ initializing: true, lastError: null, authRequired: false });
-    const stored = readStoredSelection();
-
+    const specSessions = stored.projectId ? transport.api.listSessions(stored.projectId).catch(() => null) : null;
     try {
       const projects = await refreshProjects();
-      if (token !== bootstrapGeneration) return;
+      if (token !== bootGen) return;
       set({ authRequired: false });
-      if (initialProjectGeneration !== projectGeneration) return;
-      const chosenProject =
-        projects.find((p) => p.id === stored.projectId) ?? projects[0] ?? null;
-      if (chosenProject) {
-        await get().selectProject(chosenProject.id, stored.sessionId ?? null);
-        if (token === bootstrapGeneration && get().activeProjectId !== null) {
-          startSidebarTimer();
-        }
-      } else {
-        persistSelection(null, null);
-        void get().loadMcpStatus().catch(() => {});
-      }
-    } catch (error) {
-      if (token === bootstrapGeneration) handleApiError(error, "初始化项目列表失败");
-    } finally {
-      if (token === bootstrapGeneration) {
-        set({ initializing: false });
-      }
-    }
+      if (initProj !== projGen) return;
+      const chosen = projects.find((p) => p.id === stored.projectId) ?? projects[0] ?? null;
+      if (chosen) {
+        const preloaded = specSessions && chosen.id === stored.projectId ? specSessions.then((rows) => rows ?? transport.api.listSessions(chosen.id)) : undefined;
+        await get().selectProject(chosen.id, stored.sessionId ?? null, preloaded);
+        if (token === bootGen && get().activeProjectId !== null) startTimer();
+      } else { persistSelection(null, null); void get().loadMcpStatus().catch(() => {}); }
+    } catch (e) { if (token === bootGen) handleApiError(e, "初始化项目列表失败"); }
+    finally { if (token === bootGen) set({ initializing: false }); }
   },
 
-  async registerProject(rootPath, name) {
-    try {
-      const created = await transport.api.registerProject(rootPath, name);
-      await refreshProjects();
-      set({ lastError: null });
-      await get().selectProject(created.id, null);
-      startSidebarTimer();
-      return created;
-    } catch (error) {
-      handleApiError(error, "登记项目失败");
-      return null;
-    }
-  },
+  registerProject: (rootPath, name) => runApi("登记项目失败", null, async () => {
+    const created = await transport.api.registerProject(rootPath, name);
+    await refreshProjects(); set({ lastError: null });
+    await get().selectProject(created.id, null); startTimer();
+    return created;
+  }),
 
-  async removeProject(projectId) {
-    try {
-      await transport.api.removeProject(projectId);
-      const projects = await refreshProjects();
-      const wasActive = get().activeProjectId === projectId;
-      set({ lastError: null });
-      if (wasActive) {
-        projectGeneration += 1;
-        sessionGeneration += 1;
-        pendingCreateSession = null;
-        pendingResumeSession = null;
-        cancelSessionLoad();
-        noticeHistory = null;
-        disconnectClient();
-        useChatStore.getState().reset();
-        useUiRequestStore.getState().resetSessionState();
-        usePlanStore.getState().reset();
-        useMapStore.getState().reset();
-        useWorkspaceStore.setState({ versions: Object.create(null), fileReference: null });
-        const nextProject = projects[0] ?? null;
-        if (nextProject) {
-          await get().selectProject(nextProject.id, null);
-        } else {
-          stopSidebarTimer();
-          set({
-            activeProjectId: null,
-            sessions: [],
-            activeSessionId: null,
-            draftSessionId: null,
-            sessionState: null,
-            slashCommands: [],
-            connectionStatus: "idle",
-            mcpSummary: null,
-            lastSeq: null,
-            lastEntryId: null,
-          });
-          persistSelection(null, null);
-          void get().loadMcpStatus().catch(() => {});
-        }
-      }
-    } catch (error) {
-      handleApiError(error, "移除项目失败");
-    }
-  },
+  removeProject: (projectId) => runApi("移除项目失败", undefined, async () => {
+    await transport.api.removeProject(projectId);
+    const projects = await refreshProjects(), wasActive = get().activeProjectId === projectId;
+    set({ lastError: null });
+    if (!wasActive) return;
+    resetActiveSession(true);
+    if (projects[0]) await get().selectProject(projects[0].id, null);
+    else { stopTimer(); set({ activeProjectId: null, sessions: [], mcpSummary: null, ...EMPTY_SESSION }); persistSelection(null, null); void get().loadMcpStatus().catch(() => {}); }
+  }),
 
-  async trustProject(projectId, trusted) {
-    const generation = bootstrapGeneration;
-    try {
+  trustProject: (projectId, trusted) => {
+    const gen = bootGen;
+    return runApi("更新项目信任状态失败", false, async () => {
       const updated = await transport.api.setProjectTrust(projectId, trusted);
-      if (generation !== bootstrapGeneration) return true;
-      set((state) => ({
-        projects: state.projects.map((item) => (item.id === projectId ? updated : item)),
-        lastError: null,
-      }));
+      if (gen !== bootGen) return true;
+      set((s) => ({ projects: s.projects.map((x) => (x.id === projectId ? updated : x)), lastError: null }));
       refreshTrustResources();
-      useUiRequestStore
-        .getState()
-        .pushNotification(
-          updated.trusted ? "已信任该项目，新对话将启用项目配置" : "已取消项目信任",
-          "info",
-        );
+      useUiRequestStore.getState().pushNotification(updated.trusted ? "已信任该项目，新对话将启用项目配置" : "已取消项目信任", "info");
       return true;
-    } catch (error) {
-      handleApiError(error, "更新项目信任状态失败");
-      return false;
-    }
+    });
   },
 
   async loadMcpStatus(projectId) {
-    const generation = projectGeneration;
-    const selected = (get().activeProjectId ?? undefined) === projectId;
-    const request = selected ? ++mcpStatusRequest : 0;
+    const gen = projGen, selected = (get().activeProjectId ?? undefined) === projectId, req = selected ? ++mcpReq : 0;
     const report = await transport.api.getMcpSettings(projectId);
-    if (selected && generation === projectGeneration && request === mcpStatusRequest) {
-      set({
-        mcpSummary: {
-          online: report.servers.filter((server) => server.enabled && server.state === "connected").length,
-          total: report.servers.length,
-          errorCount: report.errorCount,
-        },
-      });
+    if (selected && gen === projGen && req === mcpReq) {
+      set({ mcpSummary: { online: report.servers.filter((s) => s.enabled && s.state === "connected").length, total: report.servers.length, errorCount: report.errorCount } });
     }
     return report;
   },
 
-  async selectProject(projectId, preferredSessionId = null) {
-    const token = ++projectGeneration;
-    const selection = ++sessionGeneration;
-    pendingCreateSession = null;
-    pendingResumeSession = null;
-    cancelSessionLoad();
-    noticeHistory = null;
-    disconnectClient();
-    useChatStore.getState().reset();
-    useUiRequestStore.getState().resetSessionState();
-    usePlanStore.getState().reset();
-    useMapStore.getState().reset();
-    useWorkspaceStore.setState({ versions: Object.create(null), fileReference: null });
-
-    set({
-      activeProjectId: projectId,
-      sessions: [],
-      activeSessionId: null,
-      draftSessionId: null,
-      sessionState: null,
-      slashCommands: [],
-      connectionStatus: "idle",
-      mcpSummary: null,
-      lastSeq: null,
-      lastEntryId: null,
-      lastError: null,
-      draftPermissionMode: "default",
-    });
-
+  async selectProject(projectId, preferredSessionId = null, preloadedSessions) {
+    resetActiveSession(true);
+    const token = projGen, selection = sessGen;
+    set({ activeProjectId: projectId, sessions: [], mcpSummary: null, lastError: null, ...EMPTY_SESSION });
     void get().loadMcpStatus(projectId).catch(() => {});
-
     try {
-      const sessions = await transport.api.listSessions(projectId);
-      if (token !== projectGeneration) return;
-      if (selection !== sessionGeneration) {
-        set((state) => ({
-          sessions: [
-            ...state.sessions,
-            ...sessions.filter((item) => !state.sessions.some((current) => current.id === item.id)),
-          ],
-        }));
-        return;
-      }
+      const sessions = await (preloadedSessions ?? transport.api.listSessions(projectId));
+      if (token !== projGen) return;
+      if (selection !== sessGen) { set((s) => ({ sessions: [...s.sessions, ...sessions.filter((x) => !s.sessions.some((c) => c.id === x.id))] })); return; }
       set({ sessions });
-
-      const chosen =
-        sessions.find((item) => item.id === preferredSessionId) ??
-        sessions.find((item) => !item.archived) ??
-        null;
-      if (chosen) {
-        await get().selectSession(chosen.id);
-      } else {
-        void hydrateProjectResources(projectId, token);
-        persistSelection(projectId, null);
-      }
-    } catch (error) {
-      if (token === projectGeneration) handleApiError(error, "加载项目会话失败");
-    }
+      const chosen = sessions.find((x) => x.id === preferredSessionId) ?? sessions.find((x) => !x.archived) ?? null;
+      if (chosen) await get().selectSession(chosen.id);
+      else { void hydrateProjectResources(projectId, token); persistSelection(projectId, null); }
+    } catch (e) { if (token === projGen) handleApiError(e, "加载项目会话失败"); }
   },
 
   startNewSession() {
-    const projectId = get().activeProjectId;
-    if (!projectId) return;
-    sessionGeneration += 1;
-    pendingCreateSession = null;
-    pendingResumeSession = null;
+    const pid = get().activeProjectId;
+    if (!pid) return;
+    pendingCreate = null;
     if (get().activeSessionId === null) {
-      set((state) => ({
-        draftSessionId: null,
-        lastError: null,
-        draftFocusRevision: state.draftFocusRevision + 1,
-      }));
+      sessGen += 1; pendingResume = null; draftModel = null; draftThinking = null;
+      set((s) => ({ draftSessionId: null, lastError: null, draftFocusRevision: s.draftFocusRevision + 1 }));
       return;
     }
-    cancelSessionLoad();
-    noticeHistory = null;
-    disconnectClient();
-    useChatStore.getState().reset();
-    useUiRequestStore.getState().resetSessionState();
-    set((state) => ({
-      activeSessionId: null,
-      draftSessionId: null,
-      sessionState: null,
-      slashCommands: [],
-      connectionStatus: "idle",
-      lastSeq: null,
-      lastEntryId: null,
-      lastError: null,
-      draftPermissionMode: "default",
-      draftFocusRevision: state.draftFocusRevision + 1,
-    }));
-    persistSelection(projectId, null);
+    resetActiveSession(false);
+    set((s) => ({ ...EMPTY_SESSION, lastError: null, draftFocusRevision: s.draftFocusRevision + 1 }));
+    persistSelection(pid, null);
   },
 
   async createSession(name) {
-    const projectId = get().activeProjectId;
-    if (!projectId) return null;
-    if (!name && pendingCreateSession?.projectId === projectId) {
-      return pendingCreateSession.promise;
-    }
-    const project = projectGeneration;
-    const selection = sessionGeneration;
-    const task = (async (): Promise<SessionListItem | null> => {
-      try {
-        const created = await transport.api.createSession(projectId, name);
-        if (project !== projectGeneration || get().activeProjectId !== projectId) return created;
-        set((state) => ({
-          sessions: [created, ...state.sessions.filter((item) => item.id !== created.id)],
-          lastError: null,
-        }));
-        if (selection !== sessionGeneration) return created;
-        await get().selectSession(created.id, { autoResume: true });
-        if (get().activeSessionId === created.id) {
-          await get().resumeSession(created.id);
-        }
-        return created;
-      } catch (error) {
-        handleApiError(error, "创建会话失败");
-        return null;
-      }
-    })();
-    if (!name) {
-      pendingCreateSession = { projectId, promise: task };
-    }
-    try {
-      return await task;
-    } finally {
-      if (pendingCreateSession?.promise === task) {
-        pendingCreateSession = null;
-      }
-    }
+    const pid = get().activeProjectId;
+    if (!pid) return null;
+    if (!name && pendingCreate?.projectId === pid) return pendingCreate.promise;
+    const project = projGen, selection = sessGen;
+    const task = runApi<SessionListItem | null>("创建会话失败", null, async () => {
+      const created = await transport.api.createSession(pid, name);
+      if (project !== projGen || get().activeProjectId !== pid) return created;
+      set((s) => ({ sessions: [created, ...s.sessions.filter((x) => x.id !== created.id)], lastError: null }));
+      if (selection !== sessGen) return created;
+      await get().selectSession(created.id, { autoResume: true });
+      if (get().activeSessionId === created.id && !(await get().resumeSession(created.id))) flushWaiters(false);
+      return created;
+    });
+    if (!name) pendingCreate = { projectId: pid, promise: task };
+    try { return await task; } finally { if (pendingCreate?.promise === task) pendingCreate = null; }
   },
 
   async selectSession(sessionId, options) {
-    const autoResume = options?.autoResume === true;
-    const token = ++sessionGeneration;
-    pendingResumeSession = null;
-    cancelSessionLoad();
+    const autoResume = options?.autoResume === true, token = ++sessGen;
+    pendingResume = null; cancelLoad();
     let finish!: () => void;
-    const ready = new Promise<void>((resolve) => { finish = resolve; });
-    const load = { ready, finish };
+    const load = { ready: new Promise<void>((r) => { finish = r; }), finish };
     sessionLoad = load;
-    const noticeSync = createNoticeHistorySync(sessionId, transport.api, () => token === sessionGeneration);
+    const noticeSync = createNoticeHistorySync(sessionId, transport.api, () => token === sessGen);
     noticeHistory = noticeSync;
-    disconnectClient();
-    useChatStore.getState().reset();
-    useUiRequestStore.getState().resetSessionState();
+    disconnectClient(); setCursorRef(null, null);
+    useChatStore.getState().reset(); useUiRequestStore.getState().resetSessionState();
 
-    const projectId = get().activeProjectId;
-    const summary = get().sessions.find((item) => item.id === sessionId) ?? null;
-
+    const pid = get().activeProjectId, summary = get().sessions.find((x) => x.id === sessionId) ?? null;
     set({
-      activeSessionId: sessionId,
-      draftSessionId: autoResume && get().activeSessionId === null ? sessionId : null,
-      sessionState: summary?.state ?? null,
-      slashCommands: [],
-      connectionStatus: autoResume ? "connecting" : "idle",
-      lastSeq: null,
-      lastEntryId: null,
-      lastError: null,
+      activeSessionId: sessionId, draftSessionId: autoResume && get().activeSessionId === null ? sessionId : null,
+      sessionState: summary?.state ?? null, slashCommands: [], connectionStatus: autoResume ? "connecting" : "idle",
+      lastSeq: null, lastEntryId: null, lastError: null,
     });
-    persistSelection(projectId, sessionId);
-    if (projectId) void hydrateProjectResources(projectId, projectGeneration);
+    persistSelection(pid, sessionId);
+    if (pid) void hydrateProjectResources(pid, projGen);
 
     try {
-      const [entriesResult, freshSummary] = await Promise.all([
-        transport.api.getSessionEntries(sessionId),
-        transport.api.getSession(sessionId).catch(() => summary),
-      ]);
-      if (token !== sessionGeneration) return;
-
-      useChatStore.getState().hydrateEntries(entriesResult.entries, entriesResult.leafId);
-      replayCustomEntries(entriesResult.entries);
-
-      const lastEntryId = entriesResult.entries.at(-1)?.id ?? null;
-      noticeSync.seed(lastEntryId);
-      const historyPermissionMode = extractPermissionMode(entriesResult.entries);
-      const baseState = freshSummary?.state ?? summary?.state ?? { status: "reclaimed" as const };
-      const resolvedState: SessionState = {
-        ...baseState,
-        permissionMode: baseState.permissionMode ?? historyPermissionMode ?? "default",
-      };
-
-      set((state) => ({
-        lastEntryId,
-        lastSeq: lastEntryId ? 0 : null,
-        sessionState: resolvedState,
-        sessions: freshSummary
-          ? state.sessions.map((item) => (item.id === sessionId ? freshSummary : item))
-          : state.sessions,
-      }));
-
-      if (Boolean(freshSummary?.archived ?? summary?.archived)) {
-        // 已归档对话为只读模式，不建立活跃连接或唤醒进程
-        set({ connectionStatus: "idle" });
-        return;
-      }
-
-      if (resolvedState.status === "reclaimed") {
-        // 冷会话采用惰性只读浏览，不占用 maxSessions=4 进程槽位；新建会话直接过渡到连接中，避免闪现休眠态
-        set({ connectionStatus: autoResume ? "connecting" : "dormant" });
-        return;
-      }
-
+      const [entriesRes, fresh] = await Promise.all([transport.api.getSessionEntries(sessionId), transport.api.getSession(sessionId).catch(() => summary)]);
+      if (token !== sessGen) return;
+      useChatStore.getState().hydrateEntries(entriesRes.entries, entriesRes.leafId);
+      replayCustomEntries(entriesRes.entries);
+      const lastEntryId = entriesRes.entries.at(-1)?.id ?? null;
+      noticeSync.seed(lastEntryId); setCursorRef(lastEntryId ? 0 : null, lastEntryId);
+      const base = fresh?.state ?? summary?.state ?? { status: "reclaimed" as const };
+      const resolvedState: SessionState = { ...base, permissionMode: base.permissionMode ?? extractPermissionMode(entriesRes.entries) ?? "default" };
+      set((s) => ({ lastEntryId, lastSeq: lastEntryId ? 0 : null, sessionState: resolvedState, sessions: fresh ? patchItem(s.sessions, sessionId, () => fresh) : s.sessions }));
+      if (Boolean(fresh?.archived ?? summary?.archived)) { set({ connectionStatus: "idle" }); return; }
+      if (resolvedState.status === "reclaimed") { set({ connectionStatus: autoResume ? "connecting" : "dormant" }); return; }
       connectSessionWebSocket(sessionId);
-    } catch (error) {
-      if (token === sessionGeneration) handleApiError(error, "加载会话历史失败");
-    } finally {
-      load.finish();
-      if (sessionLoad === load) sessionLoad = null;
-    }
+    } catch (e) { if (token === sessGen) handleApiError(e, "加载会话历史失败"); }
+    finally { load.finish(); if (sessionLoad === load) sessionLoad = null; }
   },
 
   async resumeSession(sessionId) {
-    const targetId = sessionId ?? get().activeSessionId;
-    if (!targetId || isSessionArchived(targetId)) return false;
-    const project = projectGeneration;
-    const selection = sessionGeneration;
-    if (
-      pendingResumeSession &&
-      pendingResumeSession.project === project &&
-      pendingResumeSession.selection === selection &&
-      pendingResumeSession.sessionId === targetId
-    ) {
-      return pendingResumeSession.promise;
-    }
-    const wasActive = get().activeSessionId === targetId;
+    const sid = sessionId ?? get().activeSessionId;
+    if (!sid || isArchived(sid)) return false;
+    const project = projGen, selection = sessGen;
+    if (pendingResume && pendingResume.project === project && pendingResume.selection === selection && pendingResume.sessionId === sid) return pendingResume.promise;
+    const wasActive = get().activeSessionId === sid;
     const task = (async (): Promise<boolean> => {
-      if (wasActive && sessionLoad) {
-        await sessionLoad.ready;
-        if (selection !== sessionGeneration) return false;
-      }
+      if (wasActive && sessionLoad) { await sessionLoad.ready; if (selection !== sessGen) return false; }
       try {
-        const opened = await transport.api.openSession(targetId);
-        if (project !== projectGeneration) return false;
-        const isCurrent = wasActive && selection === sessionGeneration && get().activeSessionId === targetId;
-        set((state) => ({
-          lastError: null,
-          sessionState: isCurrent ? opened.state : state.sessionState,
-          sessions: state.sessions.map((item) =>
-            item.id === targetId && (isCurrent || state.activeSessionId !== targetId) ? opened : item,
-          ),
-        }));
-        if (isCurrent) {
-          connectSessionWebSocket(targetId);
-        }
+        const opened = await transport.api.openSession(sid);
+        if (project !== projGen) return false;
+        const isCur = wasActive && selection === sessGen && get().activeSessionId === sid;
+        set((s) => ({ lastError: null, sessionState: isCur ? opened.state : s.sessionState, sessions: s.sessions.map((x) => (x.id === sid && (isCur || s.activeSessionId !== sid) ? opened : x)) }));
+        if (isCur) connectSessionWebSocket(sid);
         return true;
-      } catch (error) {
-        if (project === projectGeneration && selection === sessionGeneration) {
-          handleApiError(error, "恢复会话失败");
-        }
-        if (selection === sessionGeneration && get().activeSessionId === targetId && !activeClient) {
-          set({ connectionStatus: "dormant" });
-        }
+      } catch (e) {
+        if (project === projGen && selection === sessGen) handleApiError(e, "恢复会话失败");
+        if (selection === sessGen && get().activeSessionId === sid && !activeClient) { set({ connectionStatus: "dormant" }); flushWaiters(false); }
         return false;
       }
     })();
-    pendingResumeSession = { project, selection, sessionId: targetId, promise: task };
-    try {
-      return await task;
-    } finally {
-      if (pendingResumeSession?.promise === task) {
-        pendingResumeSession = null;
-      }
-    }
+    pendingResume = { project, selection, sessionId: sid, promise: task };
+    try { return await task; } finally { if (pendingResume?.promise === task) pendingResume = null; }
   },
 
-  async closeSession(sessionId) {
-    try {
-      await transport.api.closeSession(sessionId);
-      if (get().activeSessionId === sessionId) {
-        disconnectClient();
-        useUiRequestStore.getState().resetSessionState();
-        set({
-          connectionStatus: "dormant",
-          sessionState: { status: "reclaimed", pendingUiCount: 0 },
-        });
-      }
-      set((state) => ({
-        sessions: state.sessions.map((item) =>
-          item.id === sessionId
-            ? { ...item, state: { ...item.state, status: "reclaimed", pendingUiCount: 0 } }
-            : item,
-        ),
-      }));
-    } catch (error) {
-      handleApiError(error, "未能关闭对话，请重试");
-    }
-  },
+  closeSession: (sid) => runApi("未能关闭对话，请重试", undefined, async () => {
+    await transport.api.closeSession(sid);
+    if (get().activeSessionId === sid) { disconnectClient(); useUiRequestStore.getState().resetSessionState(); set({ connectionStatus: "dormant", sessionState: { status: "reclaimed", pendingUiCount: 0 } }); }
+    set((s) => ({ sessions: patchItem(s.sessions, sid, (x) => ({ ...x, state: { ...x.state, status: "reclaimed", pendingUiCount: 0 } })) }));
+  }),
 
-  async renameSession(sessionId, name) {
-    const trimmed = name.trim();
-    if (!trimmed) return false;
-    try {
-      const updated = await transport.api.updateSession(sessionId, { name: trimmed });
-      set((state) => ({
-        lastError: null,
-        sessions: state.sessions.map((item) =>
-          item.id === sessionId ? { ...item, name: updated.name, updatedAt: updated.updatedAt } : item,
-        ),
-      }));
-      return true;
-    } catch (error) {
-      handleApiError(error, "重命名对话失败");
-      return false;
-    }
-  },
+  renameSession: (sid, name) => !name.trim() ? Promise.resolve(false) : runApi("重命名对话失败", false, async () => {
+    const u = await transport.api.updateSession(sid, { name: name.trim() });
+    set((s) => ({ lastError: null, sessions: patchItem(s.sessions, sid, (x) => ({ ...x, name: u.name, updatedAt: u.updatedAt })) }));
+    return true;
+  }),
 
-  async archiveSession(sessionId, archived) {
-    try {
-      const updated = await transport.api.updateSession(sessionId, { archived });
-      const wasActive = get().activeSessionId === sessionId;
-      set((state) => ({
-        lastError: null,
-        sessions: state.sessions.map((item) =>
-          item.id === sessionId
-            ? {
-                ...item,
-                archived: updated.archived,
-                state: archived ? { ...item.state, status: "reclaimed", pendingUiCount: 0 } : item.state,
-              }
-            : item,
-        ),
-      }));
-      if (archived && wasActive) {
-        const next = get().sessions.find((item) => item.id !== sessionId && !item.archived);
-        if (next) {
-          await get().selectSession(next.id);
-        } else {
-          sessionGeneration += 1;
-          pendingResumeSession = null;
-          cancelSessionLoad();
-          noticeHistory = null;
-          disconnectClient();
-          useChatStore.getState().reset();
-          useUiRequestStore.getState().resetSessionState();
-          const projectId = get().activeProjectId;
-          set({
-            activeSessionId: null,
-            draftSessionId: null,
-            sessionState: null,
-            slashCommands: [],
-            connectionStatus: "idle",
-            lastSeq: null,
-            lastEntryId: null,
-            draftPermissionMode: "default",
-          });
-          persistSelection(projectId, null);
-        }
-      } else if (!archived && wasActive && !activeClient) {
-        set({ connectionStatus: "dormant" });
-      }
-      useUiRequestStore
-        .getState()
-        .pushNotification(archived ? "对话已归档" : "已恢复到对话列表", "info");
-      return true;
-    } catch (error) {
-      handleApiError(error, archived ? "归档对话失败" : "恢复对话失败");
-      return false;
-    }
-  },
+  archiveSession: (sid, archived) => runApi(archived ? "归档对话失败" : "恢复对话失败", false, async () => {
+    const u = await transport.api.updateSession(sid, { archived }), wasActive = get().activeSessionId === sid;
+    set((s) => ({ lastError: null, sessions: patchItem(s.sessions, sid, (x) => ({ ...x, archived: u.archived, state: archived ? { ...x.state, status: "reclaimed", pendingUiCount: 0 } : x.state })) }));
+    if (archived && wasActive) await leaveActiveSession(get().sessions.find((x) => x.id !== sid && !x.archived) ?? null);
+    else if (!archived && wasActive && !activeClient) set({ connectionStatus: "dormant" });
+    useUiRequestStore.getState().pushNotification(archived ? "对话已归档" : "已恢复到对话列表", "info");
+    return true;
+  }),
 
-  async deleteSession(sessionId) {
-    try {
-      await transport.api.deleteSession(sessionId);
-      const wasActive = get().activeSessionId === sessionId;
-      const remaining = get().sessions.filter((item) => item.id !== sessionId);
-      set({ sessions: remaining, lastError: null });
-      if (wasActive) {
-        const next = remaining.find((item) => !item.archived) ?? null;
-        if (next) {
-          await get().selectSession(next.id);
-        } else {
-          sessionGeneration += 1;
-          pendingResumeSession = null;
-          cancelSessionLoad();
-          noticeHistory = null;
-          disconnectClient();
-          useChatStore.getState().reset();
-          useUiRequestStore.getState().resetSessionState();
-          const projectId = get().activeProjectId;
-          set({
-            activeSessionId: null,
-            draftSessionId: null,
-            sessionState: null,
-            slashCommands: [],
-            connectionStatus: "idle",
-            lastSeq: null,
-            lastEntryId: null,
-            draftPermissionMode: "default",
-          });
-          persistSelection(projectId, null);
-        }
-      }
-      useUiRequestStore.getState().pushNotification("对话已删除", "info");
-      return true;
-    } catch (error) {
-      handleApiError(error, "删除对话失败");
-      return false;
-    }
-  },
+  deleteSession: (sid) => runApi("删除对话失败", false, async () => {
+    await transport.api.deleteSession(sid);
+    const wasActive = get().activeSessionId === sid, remaining = get().sessions.filter((x) => x.id !== sid);
+    set({ sessions: remaining, lastError: null });
+    if (wasActive) await leaveActiveSession(remaining.find((x) => !x.archived) ?? null);
+    useUiRequestStore.getState().pushNotification("对话已删除", "info");
+    return true;
+  }),
 
   async refreshSessions() {
-    const projectId = get().activeProjectId;
-    if (!projectId) return;
-    const project = projectGeneration;
-    const selection = sessionGeneration;
-    const canUpdateActive = !activeClient;
-    const activeState = get().sessionState;
-    const request = ++sessionListRequest;
+    const pid = get().activeProjectId;
+    if (!pid) return;
+    const project = projGen, selection = sessGen, canUpdate = !activeClient, activeState = get().sessionState, req = ++sessListReq;
     try {
-      const sessions = await transport.api.listSessions(projectId);
-      if (project !== projectGeneration || request !== sessionListRequest) return;
-      set((state) => {
-        const activeSummary = sessions.find((item) => item.id === state.activeSessionId);
-        if (canUpdateActive && !activeClient && selection === sessionGeneration && activeState === state.sessionState) {
-          return { sessions, sessionState: activeSummary?.state ?? state.sessionState };
-        }
-        const current = state.sessions.find((item) => item.id === state.activeSessionId);
-        if (!current) return { sessions };
-        return {
-          sessions: activeSummary
-            ? sessions.map((item) => item.id === current.id
-              ? { ...item, name: current.name ?? item.name, state: current.state } : item)
-            : [current, ...sessions],
-        };
+      const sessions = await transport.api.listSessions(pid);
+      if (project !== projGen || req !== sessListReq) return;
+      set((s) => {
+        const sum = sessions.find((x) => x.id === s.activeSessionId);
+        if (canUpdate && !activeClient && selection === sessGen && activeState === s.sessionState) return { sessions, sessionState: sum?.state ?? s.sessionState };
+        const cur = s.sessions.find((x) => x.id === s.activeSessionId);
+        return !cur ? { sessions } : { sessions: sum ? patchItem(sessions, cur.id, (x) => ({ ...x, name: cur.name ?? x.name, state: cur.state })) : [cur, ...sessions] };
       });
-    } catch {
-      // 后台轮询失败静默忽略，等待下次同步
-    }
+    } catch { /* ignore */ }
   },
 
   reconnect() {
     const sid = get().activeSessionId;
-    if (!sid || isSessionArchived(sid)) return;
-    if (
-      get().connectionStatus === "dormant" ||
-      get().sessionState?.status === "reclaimed" ||
-      !activeClient
-    ) {
-      void get().resumeSession(sid);
-      return;
-    }
-    activeClient.reconnectNow();
+    if (!sid || isArchived(sid)) return;
+    if (get().connectionStatus === "dormant" || get().sessionState?.status === "reclaimed" || !activeClient) void get().resumeSession(sid);
+    else activeClient.reconnectNow();
   },
 
   async sendPrompt(input) {
     let sid = get().activeSessionId;
-    if (sid && isSessionArchived(sid)) return false;
-
-    const project = projectGeneration;
-    let selection = sessionGeneration;
-    const startedFromDraft = !sid;
-
-    if (!sid) {
-      const projectId = get().activeProjectId;
-      if (!projectId) return false;
-      const created = await get().createSession();
-      if (!created || project !== projectGeneration || get().activeSessionId !== created.id) {
-        return false;
-      }
-      sid = created.id;
-      selection = sessionGeneration;
-    } else {
-      if (sessionLoad) {
-        await sessionLoad.ready;
-        if (selection !== sessionGeneration || isSessionArchived(sid)) return false;
-      }
-
-      if (
-        !activeClient ||
-        get().connectionStatus === "dormant" ||
-        get().connectionStatus === "closed" ||
-        get().sessionState?.status === "reclaimed"
-      ) {
-        const resumed = await get().resumeSession(sid);
-        if (!resumed || selection !== sessionGeneration) return false;
-      }
-    }
-
-    const ready = await waitForConnected();
-    if (!ready || !activeClient || selection !== sessionGeneration || isSessionArchived(sid)) {
-      if (selection === sessionGeneration && !isSessionArchived(sid)) {
-        const message = "连接尚未就绪，请稍后重试";
-        set({ lastError: message });
-        useUiRequestStore.getState().pushNotification(message, "warning");
-      }
-      return false;
-    }
-
-    const pendingDraftPermission =
-      (startedFromDraft || get().draftSessionId === sid) && get().draftPermissionMode !== "default"
-        ? get().draftPermissionMode
-        : null;
-    if (pendingDraftPermission) {
-      const permSent = activeClient.sendSetPermissionMode(pendingDraftPermission);
-      if (permSent) {
-        set((state) => ({
-          draftPermissionMode: "default",
-          sessionState: state.sessionState
-            ? { ...state.sessionState, permissionMode: pendingDraftPermission }
-            : state.sessionState,
-          sessions: state.sessions.map((item) =>
-            item.id === sid ? { ...item, state: { ...item.state, permissionMode: pendingDraftPermission } } : item,
-          ),
-        }));
-      }
-    }
-
-    return activeClient.sendPrompt(input);
-  },
-
-  abortRun() {
-    if (!activeClient) return false;
-    return activeClient.sendAbort();
-  },
-
-  respondUi(response) {
-    if (!activeClient) {
-      useUiRequestStore.getState().pushNotification("连接未就绪，请先重试连接", "warning");
-      return false;
-    }
-    useUiRequestStore.getState().setSubmitting(response.id, true);
-    const sent = activeClient.sendUiResponse(response);
-    if (!sent) {
-      useUiRequestStore.getState().setSubmitting(response.id, false);
-      useUiRequestStore.getState().pushNotification("连接已断开，操作未送出", "warning");
-    }
-    return sent;
-  },
-
-  async compactSession(customInstructions) {
-    const sid = get().activeSessionId;
-    if (!sid) {
-      useUiRequestStore.getState().pushNotification("当前尚无对话内容，无需压缩", "info");
-      return false;
-    }
-    if (isSessionArchived(sid)) return false;
-    const selection = sessionGeneration;
-    if (sessionLoad) {
-      await sessionLoad.ready;
-      if (selection !== sessionGeneration || isSessionArchived(sid)) return false;
-    }
-    if (
-      !activeClient ||
-      get().connectionStatus === "dormant" ||
-      get().connectionStatus === "closed" ||
-      get().sessionState?.status === "reclaimed"
-    ) {
-      const resumed = await get().resumeSession(sid);
-      if (!resumed || selection !== sessionGeneration) return false;
-    }
-    const ready = await waitForConnected();
-    if (!ready || !activeClient || selection !== sessionGeneration) {
-      if (selection === sessionGeneration) {
-        const message = "连接尚未就绪，暂无法压缩上下文";
-        set({ lastError: message });
-        useUiRequestStore.getState().pushNotification(message, "warning");
-      }
-      return false;
-    }
-    return activeClient.sendCompact(customInstructions);
-  },
-
-  async selectModel(provider, modelId, thinkingLevel) {
-    const sid = get().activeSessionId;
-    const selection = sessionGeneration;
-    try {
-      if (thinkingLevel === undefined) await transport.api.setDefaultModel(provider, modelId);
-      else await transport.api.setDefaultModel(provider, modelId, thinkingLevel);
-      useWorkspaceStore.getState().invalidate(["settings/models"], false);
-    } catch (error) {
-      handleApiError(error, "切换模型失败");
-      return false;
-    }
-
-    if (!sid || isSessionArchived(sid)) return true;
-    if (selection !== sessionGeneration) return false;
-    if (sessionLoad) {
-      await sessionLoad.ready;
-      if (selection !== sessionGeneration || isSessionArchived(sid)) return false;
-    }
-
-    if (
-      !activeClient ||
-      get().connectionStatus === "dormant" ||
-      get().connectionStatus === "closed" ||
-      get().sessionState?.status === "reclaimed"
-    ) {
-      const resumed = await get().resumeSession(sid);
-      if (!resumed || selection !== sessionGeneration) return false;
-    }
-
-    const ready = await waitForConnected();
-    if (!ready || !activeClient || selection !== sessionGeneration) return false;
-    const sent = activeClient.sendSetModel(provider, modelId, thinkingLevel);
-    if (sent) {
-      set((state) => ({
-        sessionState: state.sessionState && {
-          ...state.sessionState,
-          model: { provider, modelId },
-          ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
-        },
-      }));
-    }
-    return sent;
-  },
-
-  async setThinkingLevel(level) {
-    const sid = get().activeSessionId;
-    const selection = sessionGeneration;
-    try {
-      await transport.api.setDefaultThinkingLevel(level);
-      useWorkspaceStore.getState().invalidate(["settings/models"], false);
-    } catch (error) {
-      handleApiError(error, "更新思考强度失败");
-      return false;
-    }
-
-    if (!sid || isSessionArchived(sid)) return true;
-    if (selection !== sessionGeneration) return false;
-    if (sessionLoad) {
-      await sessionLoad.ready;
-      if (selection !== sessionGeneration || isSessionArchived(sid)) return false;
-    }
-
-    if (
-      !activeClient ||
-      get().connectionStatus === "dormant" ||
-      get().connectionStatus === "closed" ||
-      get().sessionState?.status === "reclaimed"
-    ) {
-      const resumed = await get().resumeSession(sid);
-      if (!resumed || selection !== sessionGeneration) return false;
-    }
-
-    const ready = await waitForConnected();
-    if (!ready || !activeClient || selection !== sessionGeneration) return false;
-    const sent = activeClient.sendSetThinkingLevel(level);
-    if (sent) {
-      set((state) => ({
-        sessionState: state.sessionState && { ...state.sessionState, thinkingLevel: level },
-      }));
-    }
-    return sent;
-  },
-
-  async setPermissionMode(mode) {
-    const sid = get().activeSessionId;
+    if (sid && isArchived(sid)) return false;
+    const project = projGen, startedFromDraft = !sid;
+    let selection = sessGen;
     if (!sid) {
       if (!get().activeProjectId) return false;
-      set({ draftPermissionMode: mode });
-      return true;
+      const created = await get().createSession();
+      if (!created || project !== projGen || get().activeSessionId !== created.id || !activeClient || get().connectionStatus === "dormant") return false;
+      sid = created.id; selection = sessGen;
     }
-    if (isSessionArchived(sid)) return false;
-    const selection = sessionGeneration;
-    if (sessionLoad) {
-      await sessionLoad.ready;
-      if (selection !== sessionGeneration || isSessionArchived(sid)) return false;
-    }
-
-    if (
-      !activeClient ||
-      get().connectionStatus === "dormant" ||
-      get().connectionStatus === "closed" ||
-      get().sessionState?.status === "reclaimed"
-    ) {
-      const resumed = await get().resumeSession(sid);
-      if (!resumed || selection !== sessionGeneration) return false;
-    }
-
-    const ready = await waitForConnected();
-    if (!ready || !activeClient || selection !== sessionGeneration) {
-      if (selection === sessionGeneration) {
-        const message = "连接尚未就绪，暂无法切换权限模式";
-        set({ lastError: message });
-        useUiRequestStore.getState().pushNotification(message, "warning");
+    return withConnectedClient(sid, selection, "连接尚未就绪，请稍后重试", (c) => {
+      const fromDraft = startedFromDraft || get().draftSessionId === sid;
+      if (fromDraft && draftModel) {
+        const m = draftModel; draftModel = null;
+        if (c.sendSetModel(m.provider, m.modelId, m.thinkingLevel)) {
+          set((s) => ({ sessionState: s.sessionState && { ...s.sessionState, model: { provider: m.provider, modelId: m.modelId }, ...(m.thinkingLevel ? { thinkingLevel: m.thinkingLevel } : {}) } }));
+        }
       }
-      return false;
-    }
+      if (fromDraft && draftThinking) {
+        const t = draftThinking; draftThinking = null;
+        if (c.sendSetThinkingLevel(t)) set((s) => ({ sessionState: s.sessionState && { ...s.sessionState, thinkingLevel: t } }));
+      }
+      if (fromDraft && get().draftPermissionMode !== "default" && c.sendSetPermissionMode(get().draftPermissionMode)) setPermission(sid!, get().draftPermissionMode, true);
+      return c.sendPrompt(input);
+    });
+  },
 
-    const sent = activeClient.sendSetPermissionMode(mode);
-    if (sent) {
-      set((state) => ({
-        sessionState: state.sessionState ? { ...state.sessionState, permissionMode: mode } : state.sessionState,
-        sessions: state.sessions.map((item) =>
-          item.id === sid ? { ...item, state: { ...item.state, permissionMode: mode } } : item,
-        ),
-      }));
-    }
+  abortRun: () => Boolean(activeClient?.sendAbort()),
+
+  respondUi(response) {
+    if (!activeClient) { useUiRequestStore.getState().pushNotification("连接未就绪，请先重试连接", "warning"); return false; }
+    useUiRequestStore.getState().setSubmitting(response.id, true);
+    const sent = activeClient.sendUiResponse(response);
+    if (!sent) { useUiRequestStore.getState().setSubmitting(response.id, false); useUiRequestStore.getState().pushNotification("连接已断开，操作未送出", "warning"); }
     return sent;
   },
 
-  clearError() {
-    set({ lastError: null });
+  compactSession(customInstructions) {
+    const sid = get().activeSessionId;
+    if (!sid) { useUiRequestStore.getState().pushNotification("当前尚无对话内容，无需压缩", "info"); return Promise.resolve(false); }
+    return isArchived(sid) ? Promise.resolve(false) : withConnectedClient(sid, sessGen, "连接尚未就绪，暂无法压缩上下文", (c) => c.sendCompact(customInstructions));
   },
 
-  dispose() {
-    bootstrapGeneration += 1;
-    projectGeneration += 1;
-    projectListRequest += 1;
-    sessionGeneration += 1;
-    pendingCreateSession = null;
-    pendingResumeSession = null;
-    cancelSessionLoad();
-    noticeHistory = null;
-    stopSidebarTimer();
-    disconnectClient();
-    set({
-      projects: [],
-      activeProjectId: null,
-      sessions: [],
-      activeSessionId: null,
-      draftSessionId: null,
-      connectionStatus: "idle",
-      lastSeq: null,
-      lastEntryId: null,
-      sessionState: null,
-      slashCommands: [],
-      mcpSummary: null,
-      lastError: null,
-      authRequired: false,
-      initializing: false,
-      draftPermissionMode: "default",
-      draftFocusRevision: 0,
+  selectModel: (provider, modelId, thinkingLevel) => syncModelPref(
+    () => (thinkingLevel === undefined ? transport.api.setDefaultModel(provider, modelId) : transport.api.setDefaultModel(provider, modelId, thinkingLevel)),
+    "切换模型失败", () => { draftModel = { provider, modelId, thinkingLevel }; },
+    (c) => c.sendSetModel(provider, modelId, thinkingLevel),
+    { model: { provider, modelId }, ...(thinkingLevel !== undefined ? { thinkingLevel } : {}) },
+  ),
+
+  setThinkingLevel: (level) => syncModelPref(
+    () => transport.api.setDefaultThinkingLevel(level), "更新思考强度失败", () => { draftThinking = level; },
+    (c) => c.sendSetThinkingLevel(level), { thinkingLevel: level },
+  ),
+
+  setPermissionMode(mode) {
+    const sid = get().activeSessionId;
+    if (!sid) { if (!get().activeProjectId) return Promise.resolve(false); set({ draftPermissionMode: mode }); return Promise.resolve(true); }
+    return isArchived(sid) ? Promise.resolve(false) : withConnectedClient(sid, sessGen, "连接尚未就绪，暂无法切换权限模式", (c) => {
+      const sent = c.sendSetPermissionMode(mode);
+      if (sent) setPermission(sid, mode);
+      return sent;
     });
+  },
+
+  clearError: () => set({ lastError: null }),
+  dispose() {
+    bootGen += 1; projReq += 1; resetActiveSession(true); stopTimer();
+    set({ projects: [], activeProjectId: null, sessions: [], ...EMPTY_SESSION, mcpSummary: null, lastError: null, authRequired: false, initializing: false, draftFocusRevision: 0 });
   },
 }));

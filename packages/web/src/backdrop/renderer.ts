@@ -1,62 +1,10 @@
-import type { ParticleField } from "./particle-field";
-import { lonLatToScreen, type ViewportFit } from "./projection";
+import { PARTICLE_STRIDE, type ParticleField } from "./particle-field";
+import { DEG2RAD, wrapLonDeg, type ViewportFit } from "./projection";
 import { FRAGMENT_SHADER, VERTEX_SHADER } from "./shaders";
-import type { SubsolarPoint } from "./solar";
+import { lonLatToUnitSphere, type SubsolarPoint } from "./solar";
 
-export interface BackdropPalette {
-  land: [number, number, number];
-  ocean: [number, number, number];
-  isDark: boolean;
-}
-
-export interface RenderFrameState {
-  driftDeg: number;
-  subsolar: SubsolarPoint;
-  fit: ViewportFit;
-  dpr: number;
-  palette: BackdropPalette;
-}
-
-/** 将 hex/rgb CSS 颜色字符串解析为 0..1 RGB 三元组。 */
-export function parseCssColor(input: string, fallback: [number, number, number]): [number, number, number] {
-  const s = input.trim();
-  if (s.startsWith("#")) {
-    const hex = s.slice(1);
-    if (hex.length === 3) {
-      const r = Number.parseInt(hex[0] + hex[0], 16) / 255;
-      const g = Number.parseInt(hex[1] + hex[1], 16) / 255;
-      const b = Number.parseInt(hex[2] + hex[2], 16) / 255;
-      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) return [r, g, b];
-    } else if (hex.length >= 6) {
-      const r = Number.parseInt(hex.slice(0, 2), 16) / 255;
-      const g = Number.parseInt(hex.slice(2, 4), 16) / 255;
-      const b = Number.parseInt(hex.slice(4, 6), 16) / 255;
-      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) return [r, g, b];
-    }
-  }
-  const match = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i.exec(s);
-  if (match) {
-    return [Number(match[1]) / 255, Number(match[2]) / 255, Number(match[3]) / 255];
-  }
-  return fallback;
-}
-
-/** 从当前文档根元素 CSS 变量读取粒子调色板。 */
-export function readPaletteFromDocument(isDark: boolean): BackdropPalette {
-  const fallbackLand: [number, number, number] = isDark ? [0.8, 0.9, 0.94] : [0.25, 0.26, 0.29];
-  const fallbackOcean: [number, number, number] = isDark ? [0.14, 0.28, 0.37] : [0.62, 0.64, 0.67];
-
-  if (typeof window === "undefined" || typeof document === "undefined") {
-    return { land: fallbackLand, ocean: fallbackOcean, isDark };
-  }
-  const style = window.getComputedStyle(document.documentElement);
-  return {
-    land: parseCssColor(style.getPropertyValue("--particle-land"), fallbackLand),
-    ocean: parseCssColor(style.getPropertyValue("--particle-ocean"), fallbackOcean),
-    isDark,
-  };
-}
-
+export interface BackdropPalette { land: [number, number, number]; ocean: [number, number, number]; isDark: boolean; }
+export interface RenderFrameState { driftDeg: number; subsolar: SubsolarPoint; fit: ViewportFit; dpr: number; palette: BackdropPalette; }
 export interface OceanRenderer {
   readonly isWebGL: boolean;
   setField(field: ParticleField): void;
@@ -65,287 +13,147 @@ export interface OceanRenderer {
   restore?(): boolean;
   dispose(): void;
 }
+export interface CreateOceanRendererOptions { preferCanvas2D?: boolean; onContextLost?: () => void; onContextRestored?: (restored: boolean) => void; }
 
-function compileShader(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader | null {
-  const shader = gl.createShader(type);
-  if (!shader) return null;
-  gl.shaderSource(shader, source);
-  gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    gl.deleteShader(shader);
-    return null;
+export function parseCssColor(input: string, fallback: [number, number, number]): [number, number, number] {
+  const s = input.trim();
+  if (s.startsWith("#")) {
+    const h = s.slice(1);
+    const parts = h.length === 3 ? [h[0] + h[0], h[1] + h[1], h[2] + h[2]] : h.length >= 6 ? [h.slice(0, 2), h.slice(2, 4), h.slice(4, 6)] : null;
+    if (parts) { const rgb = parts.map((p) => Number.parseInt(p, 16) / 255) as [number, number, number]; if (rgb.every(Number.isFinite)) return rgb; }
   }
-  return shader;
+  const m = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i.exec(s);
+  return m ? [Number(m[1]) / 255, Number(m[2]) / 255, Number(m[3]) / 255] : fallback;
+}
+
+export function readPaletteFromDocument(isDark: boolean): BackdropPalette {
+  const fbLand: [number, number, number] = isDark ? [0.8, 0.9, 0.94] : [0.25, 0.26, 0.29];
+  const fbOcean: [number, number, number] = isDark ? [0.14, 0.28, 0.37] : [0.62, 0.64, 0.67];
+  if (typeof window === "undefined" || typeof document === "undefined") return { land: fbLand, ocean: fbOcean, isDark };
+  const st = window.getComputedStyle(document.documentElement);
+  return { land: parseCssColor(st.getPropertyValue("--particle-land"), fbLand), ocean: parseCssColor(st.getPropertyValue("--particle-ocean"), fbOcean), isDark };
 }
 
 function createProgram(gl: WebGL2RenderingContext): WebGLProgram | null {
-  const vs = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER);
-  const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER);
-  if (!vs || !fs) {
-    if (vs) gl.deleteShader(vs);
-    if (fs) gl.deleteShader(fs);
-    return null;
-  }
-  const program = gl.createProgram();
-  if (!program) {
-    gl.deleteShader(vs);
-    gl.deleteShader(fs);
-    return null;
-  }
-  gl.attachShader(program, vs);
-  gl.attachShader(program, fs);
-  gl.linkProgram(program);
-  gl.deleteShader(vs);
-  gl.deleteShader(fs);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    gl.deleteProgram(program);
-    return null;
-  }
-  return program;
-}
-
-function resolveUniforms(gl: WebGL2RenderingContext, program: WebGLProgram) {
-  return {
-    viewport: gl.getUniformLocation(program, "uViewport"),
-    dpr: gl.getUniformLocation(program, "uDpr"),
-    scale: gl.getUniformLocation(program, "uScale"),
-    yCenter: gl.getUniformLocation(program, "uYCenter"),
-    driftDeg: gl.getUniformLocation(program, "uDriftDeg"),
-    subsolar: gl.getUniformLocation(program, "uSubsolar"),
-    landColor: gl.getUniformLocation(program, "uLandColor"),
-    oceanColor: gl.getUniformLocation(program, "uOceanColor"),
-    isDark: gl.getUniformLocation(program, "uIsDark"),
+  const compile = (type: number, src: string) => {
+    const sh = gl.createShader(type);
+    if (!sh) return null;
+    gl.shaderSource(sh, src); gl.compileShader(sh);
+    if (gl.getShaderParameter(sh, gl.COMPILE_STATUS)) return sh;
+    gl.deleteShader(sh); return null;
   };
+  const vs = compile(gl.VERTEX_SHADER, VERTEX_SHADER), fs = compile(gl.FRAGMENT_SHADER, FRAGMENT_SHADER), prog = vs && fs ? gl.createProgram() : null;
+  if (!vs || !fs || !prog) { vs && gl.deleteShader(vs); fs && gl.deleteShader(fs); return null; }
+  gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
+  gl.deleteShader(vs); gl.deleteShader(fs);
+  if (gl.getProgramParameter(prog, gl.LINK_STATUS)) return prog;
+  gl.deleteProgram(prog); return null;
 }
 
-function createWebGLRenderer(canvas: HTMLCanvasElement, gl: WebGL2RenderingContext): OceanRenderer | null {
-  let program: WebGLProgram | null = null;
-  let vao: WebGLVertexArrayObject | null = null;
-  let vbo: WebGLBuffer | null = null;
-  let u: ReturnType<typeof resolveUniforms> | null = null;
-  let particleCount = 0;
-  let lastField: ParticleField | null = null;
-  let lastSize: { width: number; height: number; dpr: number } | null = null;
-  let contextLost = gl.isContextLost();
-  let disposed = false;
+function createWebGLRenderer(canvas: HTMLCanvasElement, gl: WebGL2RenderingContext, opt?: CreateOceanRendererOptions): OceanRenderer | null {
+  let program: WebGLProgram | null = null, vao: WebGLVertexArrayObject | null = null, vbo: WebGLBuffer | null = null;
+  let u: Record<string, WebGLUniformLocation | null> | null = null;
+  let count = 0, lastField: ParticleField | null = null, lastSize: { w: number; h: number; dpr: number } | null = null;
+  let lost = gl.isContextLost(), disposed = false;
 
-  const initResources = (): boolean => {
+  const init = (): boolean => {
     if (disposed || gl.isContextLost()) return false;
-    const nextProgram = createProgram(gl);
-    if (!nextProgram) return false;
-    const nextVao = gl.createVertexArray();
-    const nextVbo = gl.createBuffer();
-    if (!nextVao || !nextVbo) {
-      if (nextVao) gl.deleteVertexArray(nextVao);
-      if (nextVbo) gl.deleteBuffer(nextVbo);
-      gl.deleteProgram(nextProgram);
-      return false;
+    const p = createProgram(gl), a = p ? gl.createVertexArray() : null, b = a ? gl.createBuffer() : null;
+    if (!p || !a || !b) { a && gl.deleteVertexArray(a); b && gl.deleteBuffer(b); p && gl.deleteProgram(p); return false; }
+    gl.bindVertexArray(a); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    const stride = PARTICLE_STRIDE * 4;
+    for (const [loc, size, off] of [[0, 2, 0], [1, 3, 8], [2, 1, 20]] as const) {
+      gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, off);
     }
-
-    gl.bindVertexArray(nextVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, nextVbo);
-    const stride = 3 * Float32Array.BYTES_PER_ELEMENT;
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, stride, 0);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 1, gl.FLOAT, false, stride, 2 * Float32Array.BYTES_PER_ELEMENT);
     gl.bindVertexArray(null);
-
-    program = nextProgram;
-    vao = nextVao;
-    vbo = nextVbo;
-    u = resolveUniforms(gl, nextProgram);
-    if (lastField) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, nextVbo);
-      gl.bufferData(gl.ARRAY_BUFFER, lastField.buffer, gl.STATIC_DRAW);
-      gl.bindBuffer(gl.ARRAY_BUFFER, null);
-    }
-    if (lastSize) {
-      const targetW = Math.max(1, Math.round(lastSize.width * lastSize.dpr));
-      const targetH = Math.max(1, Math.round(lastSize.height * lastSize.dpr));
-      gl.viewport(0, 0, targetW, targetH);
-    }
+    program = p; vao = a; vbo = b;
+    u = Object.fromEntries(["uViewport", "uDpr", "uScale", "uYCenter", "uDriftDeg", "uSubsolarVec", "uLandColor", "uOceanColor", "uIsDark"].map((k) => [k, gl.getUniformLocation(p, k)]));
+    if (lastField) { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, lastField.buffer, gl.STATIC_DRAW); gl.bindBuffer(gl.ARRAY_BUFFER, null); }
+    if (lastSize) gl.viewport(0, 0, Math.max(1, Math.round(lastSize.w * lastSize.dpr)), Math.max(1, Math.round(lastSize.h * lastSize.dpr)));
     return true;
   };
+  if (!init()) return null;
 
-  if (!initResources()) return null;
-
-  const restore = (): boolean => {
-    if (disposed || gl.isContextLost()) return false;
-    if (!contextLost && program && vao && vbo) return true;
-    contextLost = false;
-    if (!initResources()) {
-      contextLost = true;
-      return false;
-    }
-    return true;
-  };
-
-  const onContextLost = (event: Event) => {
-    event.preventDefault();
-    contextLost = true;
-    program = null;
-    vao = null;
-    vbo = null;
-    u = null;
-  };
-
-  const onContextRestored = () => {
-    restore();
-  };
-
-  canvas.addEventListener("webglcontextlost", onContextLost);
-  canvas.addEventListener("webglcontextrestored", onContextRestored);
+  const restore = () => !disposed && !gl.isContextLost() && ((!lost && Boolean(program && vao && vbo)) || ((lost = false), init() || !(lost = true)));
+  const onLost = (e: Event) => { e.preventDefault(); lost = true; program = vao = vbo = u = null; opt?.onContextLost?.(); };
+  const onRestored = () => { opt?.onContextRestored?.(restore()); };
+  canvas.addEventListener("webglcontextlost", onLost); canvas.addEventListener("webglcontextrestored", onRestored);
 
   return {
     isWebGL: true,
-
-    setField(field) {
-      lastField = field;
-      particleCount = field.count;
-      if (disposed || contextLost || gl.isContextLost() || !vbo) return;
-      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-      gl.bufferData(gl.ARRAY_BUFFER, field.buffer, gl.STATIC_DRAW);
-      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    setField(f) {
+      lastField = f; count = f.count;
+      if (!disposed && !lost && !gl.isContextLost() && vbo) { gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, f.buffer, gl.STATIC_DRAW); gl.bindBuffer(gl.ARRAY_BUFFER, null); }
     },
-
-    resize(width, height, dpr) {
-      lastSize = { width, height, dpr };
-      const targetW = Math.max(1, Math.round(width * dpr));
-      const targetH = Math.max(1, Math.round(height * dpr));
-      if (canvas.width !== targetW) canvas.width = targetW;
-      if (canvas.height !== targetH) canvas.height = targetH;
-      if (disposed || contextLost || gl.isContextLost()) return;
-      gl.viewport(0, 0, targetW, targetH);
+    resize(w, h, dpr) {
+      lastSize = { w, h, dpr };
+      const tw = Math.max(1, Math.round(w * dpr)), th = Math.max(1, Math.round(h * dpr));
+      if (canvas.width !== tw) canvas.width = tw;
+      if (canvas.height !== th) canvas.height = th;
+      if (!disposed && !lost && !gl.isContextLost()) gl.viewport(0, 0, tw, th);
     },
-
-    render(frame) {
-      if (disposed || contextLost || gl.isContextLost() || particleCount <= 0 || !program || !vao || !u) return;
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-
-      gl.useProgram(program);
-      gl.bindVertexArray(vao);
-
-      gl.uniform2f(u.viewport, frame.fit.width, frame.fit.height);
-      gl.uniform1f(u.dpr, frame.dpr);
-      gl.uniform1f(u.scale, frame.fit.scale);
-      gl.uniform1f(u.yCenter, frame.fit.yCenter);
-      gl.uniform1f(u.driftDeg, frame.driftDeg);
-      gl.uniform2f(u.subsolar, frame.subsolar.lonDeg, frame.subsolar.latDeg);
-
-      gl.uniform3fv(u.landColor, frame.palette.land);
-      gl.uniform3fv(u.oceanColor, frame.palette.ocean);
-      gl.uniform1f(u.isDark, frame.palette.isDark ? 1 : 0);
-
-      gl.drawArrays(gl.POINTS, 0, particleCount);
-      gl.bindVertexArray(null);
+    render(f) {
+      if (disposed || lost || gl.isContextLost() || count <= 0 || !program || !vao || !u) return;
+      gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.useProgram(program); gl.bindVertexArray(vao);
+      gl.uniform2f(u.uViewport, f.fit.width, f.fit.height); gl.uniform1f(u.uDpr, f.dpr);
+      gl.uniform1f(u.uScale, f.fit.scale); gl.uniform1f(u.uYCenter, f.fit.yCenter); gl.uniform1f(u.uDriftDeg, f.driftDeg);
+      gl.uniform3fv(u.uSubsolarVec, lonLatToUnitSphere(f.subsolar.lonDeg, f.subsolar.latDeg));
+      gl.uniform3fv(u.uLandColor, f.palette.land); gl.uniform3fv(u.uOceanColor, f.palette.ocean); gl.uniform1f(u.uIsDark, f.palette.isDark ? 1 : 0);
+      gl.drawArrays(gl.POINTS, 0, count); gl.bindVertexArray(null);
     },
-
     restore,
-
     dispose() {
       if (disposed) return;
       disposed = true;
-      canvas.removeEventListener("webglcontextlost", onContextLost);
-      canvas.removeEventListener("webglcontextrestored", onContextRestored);
-      if (!gl.isContextLost()) {
-        if (vbo) gl.deleteBuffer(vbo);
-        if (vao) gl.deleteVertexArray(vao);
-        if (program) gl.deleteProgram(program);
-      }
-      vbo = null;
-      vao = null;
-      program = null;
-      u = null;
+      canvas.removeEventListener("webglcontextlost", onLost); canvas.removeEventListener("webglcontextrestored", onRestored);
+      if (!gl.isContextLost()) { vbo && gl.deleteBuffer(vbo); vao && gl.deleteVertexArray(vao); program && gl.deleteProgram(program); }
+      vbo = vao = program = u = null;
     },
   };
 }
 
-function rgbToCss(rgb: [number, number, number], alpha: number): string {
-  return `rgba(${Math.round(rgb[0] * 255)}, ${Math.round(rgb[1] * 255)}, ${Math.round(rgb[2] * 255)}, ${alpha.toFixed(3)})`;
-}
+const rgbCss = (rgb: [number, number, number], a: number) => `rgba(${Math.round(rgb[0] * 255)}, ${Math.round(rgb[1] * 255)}, ${Math.round(rgb[2] * 255)}, ${a.toFixed(3)})`;
 
-/** WebGL2 不可用时的 Canvas2D 静态单帧回退。 */
 function createCanvas2DFallback(canvas: HTMLCanvasElement): OceanRenderer | null {
   let ctx: CanvasRenderingContext2D | null = null;
-  try {
-    ctx = canvas.getContext("2d");
-  } catch {
-    return null;
-  }
+  try { ctx = canvas.getContext("2d"); } catch { return null; }
   if (!ctx) return null;
-
-  let currentField: ParticleField | null = null;
-
+  let field: ParticleField | null = null;
   return {
     isWebGL: false,
-
-    setField(field) {
-      currentField = field;
-    },
-
-    resize(width, height, dpr) {
-      const targetW = Math.max(1, Math.round(width * dpr));
-      const targetH = Math.max(1, Math.round(height * dpr));
-      if (canvas.width !== targetW) canvas.width = targetW;
-      if (canvas.height !== targetH) canvas.height = targetH;
+    setField(f) { field = f; },
+    resize(w, h, dpr) {
+      const tw = Math.max(1, Math.round(w * dpr)), th = Math.max(1, Math.round(h * dpr));
+      if (canvas.width !== tw) canvas.width = tw;
+      if (canvas.height !== th) canvas.height = th;
       ctx?.setTransform(dpr, 0, 0, dpr, 0, 0);
     },
-
-    render(frame) {
-      if (!ctx || !currentField) return;
-      ctx.clearRect(0, 0, frame.fit.width, frame.fit.height);
-
-      const { buffer, count } = currentField;
-      const landStyle = rgbToCss(frame.palette.land, frame.palette.isDark ? 0.72 : 0.56);
-      const oceanStyle = rgbToCss(frame.palette.ocean, 0.3);
-
-      for (let i = 0; i < count; i++) {
-        const base = i * 3;
-        const lon = buffer[base];
-        const lat = buffer[base + 1];
-        const kind = buffer[base + 2];
-        const [sx, sy] = lonLatToScreen(lon, lat, frame.fit, frame.driftDeg);
-        if (sx < -4 || sx > frame.fit.width + 4 || sy < -4 || sy > frame.fit.height + 4) continue;
-
-        const size = kind > 0.5 ? 2.2 : 1.5;
-        ctx.fillStyle = kind > 0.5 ? landStyle : oceanStyle;
-        ctx.fillRect(sx - size * 0.5, sy - size * 0.5, size, size);
+    render(f) {
+      if (!ctx || !field) return;
+      ctx.clearRect(0, 0, f.fit.width, f.fit.height);
+      const { buffer, count } = field, halfW = f.fit.width * 0.5, halfH = f.fit.height * 0.5;
+      for (const isLand of [false, true]) {
+        ctx.fillStyle = isLand ? rgbCss(f.palette.land, f.palette.isDark ? 0.72 : 0.56) : rgbCss(f.palette.ocean, 0.3);
+        const size = isLand ? 2.2 : 1.5, half = size * 0.5;
+        for (let i = 0; i < count; i++) {
+          const b = i * PARTICLE_STRIDE;
+          if ((buffer[b + 5] > 0.5) !== isLand) continue;
+          const sx = halfW + wrapLonDeg(buffer[b] + f.driftDeg) * DEG2RAD * f.fit.scale, sy = halfH - (buffer[b + 1] - f.fit.yCenter) * f.fit.scale;
+          if (sx >= -4 && sx <= f.fit.width + 4 && sy >= -4 && sy <= f.fit.height + 4) ctx.fillRect(sx - half, sy - half, size, size);
+        }
       }
     },
-
-    dispose() {
-      currentField = null;
-    },
+    dispose() { field = null; },
   };
 }
 
-/** 创建背景渲染器：优先 WebGL2，不可用时自动降级到 Canvas2D 静态渲染。 */
-export function createOceanRenderer(
-  canvas: HTMLCanvasElement,
-  options?: { preferCanvas2D?: boolean },
-): OceanRenderer | null {
-  if (!options?.preferCanvas2D) {
-    try {
-      const gl = canvas.getContext("webgl2", {
-        alpha: true,
-        antialias: false,
-        depth: false,
-        stencil: false,
-        powerPreference: "low-power",
-        premultipliedAlpha: false,
-      });
-      if (gl) {
-        const renderer = createWebGLRenderer(canvas, gl);
-        if (renderer) return renderer;
-      }
-    } catch {
-      // 忽略 WebGL 初始化异常，回退 Canvas2D
-    }
+export function createOceanRenderer(canvas: HTMLCanvasElement, opt?: CreateOceanRendererOptions): OceanRenderer | null {
+  if (!opt?.preferCanvas2D) {
+    let gl: WebGL2RenderingContext | null = null;
+    try { gl = canvas.getContext("webgl2", { alpha: true, antialias: false, depth: false, stencil: false, powerPreference: "low-power", premultipliedAlpha: false }); } catch { gl = null; }
+    if (gl) return createWebGLRenderer(canvas, gl, opt);
   }
   return createCanvas2DFallback(canvas);
 }

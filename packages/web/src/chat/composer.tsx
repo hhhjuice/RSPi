@@ -1,24 +1,6 @@
 import type { ContextUsage, PermissionMode, SlashCommandItem, ThinkingLevel } from "@rspi/protocol";
-import {
-  type KeyboardEvent,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  ViewTransition,
-} from "react";
-import {
-  ArrowUp,
-  File as FileIcon,
-  FileImage,
-  ListPlus,
-  Loader2,
-  Plus,
-  Square,
-  X,
-  Zap,
-} from "@/components/icons";
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState, ViewTransition } from "react";
+import { ArrowUp, File as FileIcon, FileImage, ListPlus, Loader2, Plus, Square, X, Zap } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { GlassPanel } from "@/components/ui/glass-panel";
@@ -33,67 +15,37 @@ import { ModelPickerPopover } from "./model-picker-popover";
 import { PermissionModeButton } from "./permission-mode-button";
 import { ProjectReferenceDialog } from "./project-reference-dialog";
 import { SlashCommandMenu } from "./slash-command-menu";
-import {
-  extractSlashQuery,
-  filterSlashCommands,
-  mergeSlashCommands,
-  parseCompactCommand,
-  type ResolvedSlashCommand,
-} from "./slash-commands";
+import { extractSlashQuery, filterSlashCommands, mergeSlashCommands, parseCompactCommand, type ResolvedSlashCommand } from "./slash-commands";
 
-const VISION_IMAGE_MIME = /^image\/(png|jpeg|webp|gif)$/i;
-const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
+interface UploadedFile { id: string; path: string; name: string; image?: { type: "image"; data: string; mimeType: string }; }
+let uploadSeq = 1;
 
-interface UploadedComposerFile {
-  id: string;
-  path: string;
-  name: string;
-  image?: { type: "image"; data: string; mimeType: string };
-}
-
-function readImageBase64(file: File): Promise<{ type: "image"; data: string; mimeType: string } | undefined> {
-  if (!VISION_IMAGE_MIME.test(file.type) || file.size > MAX_INLINE_IMAGE_BYTES) {
-    return Promise.resolve(undefined);
-  }
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== "string") {
-        resolve(undefined);
-        return;
-      }
-      const comma = reader.result.indexOf(",");
-      if (comma < 0) {
-        resolve(undefined);
-        return;
-      }
-      resolve({
-        type: "image",
-        data: reader.result.slice(comma + 1),
-        mimeType: file.type,
-      });
-    };
-    reader.onerror = () => resolve(undefined);
-    reader.readAsDataURL(file);
+function readImageBase64(file: File): Promise<UploadedFile["image"]> {
+  if (!/^image\/(png|jpeg|webp|gif)$/i.test(file.type) || file.size > 10 * 1024 * 1024) return Promise.resolve(undefined);
+  return new Promise((res) => {
+    const r = new FileReader();
+    r.onload = () => { const s = typeof r.result === "string" ? r.result : "", i = s.indexOf(","); res(i >= 0 ? { type: "image", data: s.slice(i + 1), mimeType: file.type } : undefined); };
+    r.onerror = () => res(undefined);
+    r.readAsDataURL(file);
   });
 }
 
+function ContextRing({ percent }: { percent: number }) {
+  const c = 2 * Math.PI * 5.5;
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" className="-rotate-90 shrink-0" aria-hidden="true">
+      <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" strokeOpacity="0.16" strokeWidth="2" />
+      <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeDasharray={c} strokeDashoffset={c * (1 - Math.max(0, Math.min(100, percent)) / 100)} />
+    </svg>
+  );
+}
+
 export interface ComposerProps {
-  variant?: "docked" | "floating";
-  isRunning: boolean;
-  isDormant?: boolean;
-  disabled: boolean;
-  projectId?: string | null;
-  sessionId?: string | null;
-  draftSessionId?: string | null;
-  focusTrigger?: number;
-  currentModel?: { provider: string; modelId: string } | null;
-  thinkingLevel?: ThinkingLevel;
-  availableThinkingLevels?: readonly ThinkingLevel[];
-  permissionMode?: PermissionMode;
-  contextUsage?: ContextUsage;
-  slashCommands?: readonly SlashCommandItem[];
-  allowReferenceFiles?: boolean;
+  variant?: "docked" | "floating"; isRunning: boolean; isDormant?: boolean; disabled: boolean;
+  projectId?: string | null; sessionId?: string | null; draftSessionId?: string | null; focusTrigger?: number;
+  currentModel?: { provider: string; modelId: string } | null; thinkingLevel?: ThinkingLevel;
+  availableThinkingLevels?: readonly ThinkingLevel[]; permissionMode?: PermissionMode;
+  contextUsage?: ContextUsage; slashCommands?: readonly SlashCommandItem[]; allowReferenceFiles?: boolean;
   onSelectModel?: (provider: string, modelId: string) => Promise<boolean> | boolean;
   onSelectThinkingLevel?: (level: ThinkingLevel) => Promise<boolean> | boolean;
   onSelectPermissionMode?: (mode: PermissionMode) => Promise<boolean> | boolean;
@@ -102,543 +54,184 @@ export interface ComposerProps {
   onAbort: () => void;
 }
 
-function ContextRing({ percent }: { percent: number }) {
-  const clamped = Math.max(0, Math.min(100, percent));
-  const radius = 5.5;
-  const circumference = 2 * Math.PI * radius;
-  const offset = circumference * (1 - clamped / 100);
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" className="-rotate-90 shrink-0" aria-hidden="true">
-      <circle cx="8" cy="8" r={radius} fill="none" stroke="currentColor" strokeOpacity="0.16" strokeWidth="2" />
-      <circle
-        cx="8"
-        cy="8"
-        r={radius}
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeDasharray={circumference}
-        strokeDashoffset={offset}
-      />
-    </svg>
-  );
-}
-
-let uploadedSeq = 1;
-
 export function Composer({
-  variant = "docked",
-  isRunning,
-  disabled,
-  projectId,
-  sessionId,
-  draftSessionId,
-  focusTrigger,
-  currentModel,
-  thinkingLevel,
-  availableThinkingLevels,
-  permissionMode = "default",
-  contextUsage,
-  slashCommands = [],
-  allowReferenceFiles = false,
-  onSelectModel,
-  onSelectThinkingLevel,
-  onSelectPermissionMode,
-  onSend,
-  onCompact,
-  onAbort,
+  variant = "docked", isRunning, disabled, projectId, sessionId, draftSessionId, focusTrigger,
+  currentModel, thinkingLevel, availableThinkingLevels, permissionMode = "default", contextUsage,
+  slashCommands = [], allowReferenceFiles = false, onSelectModel, onSelectThinkingLevel, onSelectPermissionMode, onSend, onCompact, onAbort,
 }: ComposerProps) {
-  const [draft, setDraft] = useState({ text: "" });
-  const { text } = draft;
-  const [sending, setSending] = useState(false);
-  const [menuDismissed, setMenuDismissed] = useState(false);
-  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
-  const [referenceOpen, setReferenceOpen] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(0);
-  const [draggingFile, setDraggingFile] = useState(false);
-  const [uploadingCount, setUploadingCount] = useState(0);
-  const [uploadedFiles, setUploadedFiles] = useState<UploadedComposerFile[]>([]);
-  const [modelSupportsVision, setModelSupportsVision] = useState(false);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [draft, setDraft] = useState({ text: "" }), { text } = draft;
+  const [sending, setSending] = useState(false), [dismissed, setDismissed] = useState(false);
+  const [plusOpen, setPlusOpen] = useState(false), [refOpen, setRefOpen] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(0), [dragging, setDragging] = useState(false);
+  const [uploading, setUploading] = useState(0), [files, setFiles] = useState<UploadedFile[]>([]), [visionOk, setVisionOk] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null), fileInputRef = useRef<HTMLInputElement>(null);
+  const prevTargetRef = useRef({ projectId, sessionId }), targetRev = useRef(0);
 
-  const queue = useChatStore((s) => s.queue);
-  const editorPrefill = useUiRequestStore((s) => s.editorPrefill);
-  const consumeEditorPrefill = useUiRequestStore((s) => s.consumeEditorPrefill);
-  const widgets = useUiRequestStore((s) => s.widgets);
-  const statuses = useUiRequestStore((s) => s.statuses);
-  const openSettings = useLayoutStore((s) => s.openSettings);
+  const queue = useChatStore((s) => s.queue), editorPrefill = useUiRequestStore((s) => s.editorPrefill);
+  const consumePrefill = useUiRequestStore((s) => s.consumeEditorPrefill), widgets = useUiRequestStore((s) => s.widgets);
+  const statuses = useUiRequestStore((s) => s.statuses), fileRef = useWorkspaceStore((s) => s.fileReference);
 
-  const prevTargetRef = useRef({ projectId, sessionId });
-  const targetRevision = useRef(0);
   useEffect(() => {
-    const prev = prevTargetRef.current;
-    prevTargetRef.current = { projectId, sessionId };
+    const prev = prevTargetRef.current; prevTargetRef.current = { projectId, sessionId };
     if (prev.projectId === projectId && prev.sessionId === sessionId) return;
-    setPlusMenuOpen(false);
-    setReferenceOpen(false);
-    // 从草稿态 (null) 首次落盘为真实会话时，保留上传文件，交由发送成功回调清理
-    if (prev.projectId === projectId && prev.sessionId === null && sessionId === draftSessionId) {
-      return;
-    }
-    targetRevision.current++;
-    setDraft({ text: "" });
-    setMenuDismissed(false);
-    setSending(false);
-    setUploadingCount(0);
-    setUploadedFiles([]);
+    setPlusOpen(false); setRefOpen(false);
+    if (prev.projectId === projectId && prev.sessionId === null && sessionId === draftSessionId) return;
+    targetRev.current++; setDraft({ text: "" }); setDismissed(false); setSending(false); setUploading(0); setFiles([]);
   }, [projectId, sessionId, draftSessionId]);
 
+  useEffect(() => { if (focusTrigger && !disabled) textareaRef.current?.focus(); }, [focusTrigger, disabled]);
+  useEffect(() => { if (editorPrefill && !disabled) { setDraft({ text: editorPrefill.text }); setDismissed(true); setPlusOpen(false); consumePrefill(); } }, [editorPrefill, consumePrefill, disabled]);
   useEffect(() => {
-    if (!focusTrigger || disabled) return;
-    textareaRef.current?.focus();
-  }, [focusTrigger, disabled]);
-
-  useEffect(() => {
-    if (!editorPrefill || disabled) return;
-    setDraft({ text: editorPrefill.text });
-    setMenuDismissed(true);
-    setPlusMenuOpen(false);
-    consumeEditorPrefill();
-  }, [editorPrefill, consumeEditorPrefill, disabled]);
-
-  const fileReference = useWorkspaceStore((s) => s.fileReference);
-  useEffect(() => {
-    if (!fileReference || disabled) return;
-    const reference = JSON.stringify(fileReference.path);
-    setDraft((current) => ({
-      text: current.text ? current.text.trimEnd() + " " + reference : reference,
-    }));
-    useWorkspaceStore.setState({ fileReference: null });
-    textareaRef.current?.focus();
-  }, [fileReference, disabled]);
-
-  // Smooth auto-height textarea
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
-  }, [text]);
+    if (!fileRef || disabled) return;
+    const refText = JSON.stringify(fileRef.path);
+    setDraft((c) => ({ text: c.text ? `${c.text.trimEnd()} ${refText}` : refText }));
+    useWorkspaceStore.setState({ fileReference: null }); textareaRef.current?.focus();
+  }, [fileRef, disabled]);
+  useEffect(() => { const el = textareaRef.current; if (el) { el.style.height = "auto"; el.style.height = `${Math.min(el.scrollHeight, 180)}px`; } }, [text]);
 
   const allCommands = useMemo(() => mergeSlashCommands(slashCommands), [slashCommands]);
-  const slashQuery = extractSlashQuery(text);
-  const slashMenuOpen = !disabled && slashQuery !== null && !menuDismissed;
-  const menuOpen = !disabled && (plusMenuOpen || slashMenuOpen);
-  const filteredCommands = useMemo(
-    () => (slashMenuOpen && slashQuery !== null ? filterSlashCommands(allCommands, slashQuery) : allCommands),
-    [allCommands, slashMenuOpen, slashQuery],
-  );
+  const slashQuery = extractSlashQuery(text), slashOpen = !disabled && slashQuery !== null && !dismissed, menuOpen = !disabled && (plusOpen || slashOpen);
+  const filtered = useMemo(() => (slashOpen && slashQuery !== null ? filterSlashCommands(allCommands, slashQuery) : allCommands), [allCommands, slashOpen, slashQuery]);
+  useEffect(() => setActiveIdx(0), [slashQuery, plusOpen]);
+  const handleCaps = useCallback((v: boolean) => setVisionOk(v), []);
 
-  useEffect(() => {
-    setActiveIndex(0);
-  }, [slashQuery, plusMenuOpen]);
-
-  const aboveWidgets = Object.entries(widgets).filter(
-    ([, widget]) => widget.placement !== "belowEditor",
-  );
-  const extraStatuses = Object.entries(statuses);
-
-  const handleResolvedCapabilities = useCallback((supportsVision: boolean) => {
-    setModelSupportsVision(supportsVision);
-  }, []);
-
-  const executePayload = async (
-    submittedDraft: { text: string },
-    mode?: "steer" | "followUp",
-    submittedFiles: readonly UploadedComposerFile[] = uploadedFiles,
-  ) => {
+  const executePayload = async (submittedDraft: { text: string }, mode?: "steer" | "followUp", submittedFiles: readonly UploadedFile[] = files) => {
     const trimmed = submittedDraft.text.trim();
-    const hasFiles = submittedFiles.length > 0;
-    if ((!trimmed && !hasFiles) || disabled || sending || uploadingCount > 0) return;
-
-    const revision = targetRevision.current;
-    const compact = trimmed ? parseCompactCommand(trimmed) : { matched: false as const };
-    const payloadFiles = submittedFiles.map((item) => item.path);
-    const payloadImages = modelSupportsVision
-      ? submittedFiles
-          .map((item) => item.image)
-          .filter((img): img is NonNullable<UploadedComposerFile["image"]> => Boolean(img))
-      : [];
-
+    if ((!trimmed && !submittedFiles.length) || disabled || sending || uploading > 0) return;
+    const rev = targetRev.current, compact = trimmed ? parseCompactCommand(trimmed) : { matched: false as const };
+    const pFiles = submittedFiles.map((f) => f.path), pImgs = visionOk ? submittedFiles.map((f) => f.image).filter((x): x is NonNullable<UploadedFile["image"]> => Boolean(x)) : [];
     setSending(true);
     try {
-      const ok = compact.matched && onCompact
-        ? await onCompact(compact.customInstructions)
-        : await onSend({
-            text: trimmed,
-            ...(payloadFiles.length > 0 ? { files: payloadFiles } : {}),
-            ...(payloadImages.length > 0 ? { images: payloadImages } : {}),
-            ...(mode ? { mode } : {}),
-          });
-      if (ok && revision === targetRevision.current) {
-        setDraft((current) => (current === submittedDraft ? { text: "" } : current));
-        if (submittedFiles.length > 0) {
-          const sentIds = new Set(submittedFiles.map((f) => f.id));
-          setUploadedFiles((current) => current.filter((f) => !sentIds.has(f.id)));
-        }
+      const ok = compact.matched && onCompact ? await onCompact(compact.customInstructions) : await onSend({ text: trimmed, ...(pFiles.length ? { files: pFiles } : {}), ...(pImgs.length ? { images: pImgs } : {}), ...(mode ? { mode } : {}) });
+      if (ok && rev === targetRev.current) {
+        setDraft((c) => (c === submittedDraft ? { text: "" } : c));
+        if (submittedFiles.length) { const sent = new Set(submittedFiles.map((f) => f.id)); setFiles((c) => c.filter((f) => !sent.has(f.id))); }
       }
-    } finally {
-      if (revision === targetRevision.current) setSending(false);
-    }
+    } finally { if (rev === targetRev.current) setSending(false); }
   };
 
-  const submit = (mode?: "steer" | "followUp") => executePayload(draft, mode, uploadedFiles);
-
-  const selectCommand = (command: ResolvedSlashCommand, forcePrefill = false) => {
-    setPlusMenuOpen(false);
-    if (!forcePrefill && command.mode === "execute") {
+  const selectCommand = (cmd: ResolvedSlashCommand, prefill = false) => {
+    setPlusOpen(false);
+    if (!prefill && cmd.mode === "execute") {
       if (sending) return;
-      const commandDraft = { text: `/${command.name}` };
-      setDraft(commandDraft);
-      setMenuDismissed(true);
-      void executePayload(commandDraft, isRunning ? "followUp" : undefined, []);
-      return;
+      const d = { text: `/${cmd.name}` }; setDraft(d); setDismissed(true);
+      void executePayload(d, isRunning ? "followUp" : undefined, []); return;
     }
-    setDraft({ text: `/${command.name} ` });
-    setMenuDismissed(true);
-    requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (el) {
-        el.focus();
-        const len = el.value.length;
-        el.setSelectionRange(len, len);
-      }
-    });
+    setDraft({ text: `/${cmd.name} ` }); setDismissed(true);
+    requestAnimationFrame(() => { const el = textareaRef.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } });
   };
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (menuOpen && filteredCommands.length > 0) {
-      if (event.key === "ArrowDown") {
-        event.preventDefault();
-        setActiveIndex((idx) => (idx + 1) % filteredCommands.length);
-        return;
-      }
-      if (event.key === "ArrowUp") {
-        event.preventDefault();
-        setActiveIndex((idx) => (idx - 1 + filteredCommands.length) % filteredCommands.length);
-        return;
-      }
-      if (event.key === "Tab") {
-        event.preventDefault();
-        selectCommand(filteredCommands[activeIndex] ?? filteredCommands[0], true);
-        return;
-      }
-      if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-        event.preventDefault();
-        selectCommand(filteredCommands[activeIndex] ?? filteredCommands[0], false);
-        return;
-      }
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setMenuDismissed(true);
-        setPlusMenuOpen(false);
-        return;
-      }
+  const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    const enter = e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing;
+    if (menuOpen) {
+      if (e.key === "Escape") { e.preventDefault(); setDismissed(true); setPlusOpen(false); return; }
+      if (filtered.length > 0) {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); setActiveIdx((i) => (i + (e.key === "ArrowDown" ? 1 : -1) + filtered.length) % filtered.length); return; }
+        if (e.key === "Tab" || enter) { e.preventDefault(); selectCommand(filtered[activeIdx] ?? filtered[0], e.key === "Tab"); return; }
+      } else if (enter) { e.preventDefault(); return; }
     }
-
-    if (menuOpen && filteredCommands.length === 0 && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-      event.preventDefault();
-      return;
-    }
-
-    if (event.key === "Escape" && menuOpen) {
-      event.preventDefault();
-      setMenuDismissed(true);
-      setPlusMenuOpen(false);
-      return;
-    }
-
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-      event.preventDefault();
-      void submit(isRunning ? "followUp" : undefined);
-    }
+    if (enter) { e.preventDefault(); void executePayload(draft, isRunning ? "followUp" : undefined, files); }
   };
 
-  const handleUploadFiles = async (files: File[]) => {
-    if (!projectId || files.length === 0) return;
-    const revision = targetRevision.current;
-    setUploadingCount((n) => n + files.length);
-    for (const file of files) {
-      if (revision !== targetRevision.current) break;
+  const handleUpload = async (picked: File[]) => {
+    if (!projectId || !picked.length) return;
+    const rev = targetRev.current; setUploading((n) => n + picked.length);
+    for (const file of picked) {
+      if (rev !== targetRev.current) break;
       try {
-        const [{ path }, image] = await Promise.all([
-          restApi.uploadFile(projectId, file, { autoRename: true }),
-          readImageBase64(file),
-        ]);
-        if (revision !== targetRevision.current) break;
+        const [{ path }, image] = await Promise.all([restApi.uploadFile(projectId, file, { autoRename: true }), readImageBase64(file)]);
+        if (rev !== targetRev.current) break;
         const name = path.split("/").at(-1) || file.name;
         useWorkspaceStore.getState().invalidate([path]);
-        setUploadedFiles((prev) => [...prev, { id: `up-${uploadedSeq++}`, path, name, image }]);
+        setFiles((p) => [...p, { id: `up-${uploadSeq++}`, path, name, image }]);
         useUiRequestStore.getState().pushNotification(`已添加文件 ${name}`, "info");
       } catch (err) {
-        if (revision !== targetRevision.current) break;
-        const message = err instanceof Error ? err.message : "文件上传失败";
-        useUiRequestStore.getState().pushNotification(`${file.name}：${message}`, "error");
-      } finally {
-        if (revision === targetRevision.current) setUploadingCount((n) => Math.max(0, n - 1));
-      }
+        if (rev !== targetRev.current) break;
+        useUiRequestStore.getState().pushNotification(`${file.name}：${err instanceof Error ? err.message : "文件上传失败"}`, "error");
+      } finally { if (rev === targetRev.current) setUploading((n) => Math.max(0, n - 1)); }
     }
-    if (revision === targetRevision.current) textareaRef.current?.focus();
+    if (rev === targetRev.current) textareaRef.current?.focus();
   };
 
-  const canSubmit =
-    (Boolean(text.trim()) || uploadedFiles.length > 0) &&
-    !disabled &&
-    !sending &&
-    uploadingCount === 0;
-  const ctxPercent = contextUsage?.percent ?? null;
-  const hasQueue = queue.steering.length > 0 || queue.followUp.length > 0;
+  const canSubmit = (Boolean(text.trim()) || files.length > 0) && !disabled && !sending && uploading === 0;
+  const ctxPct = contextUsage?.percent ?? null, aboveWidgets = Object.entries(widgets).filter(([, w]) => w.placement !== "belowEditor");
 
   return (
     <div className={cn("shrink-0", variant === "docked" ? "px-8 pb-6 pt-2" : "pointer-events-auto w-full")}>
       <div className={cn("relative mx-auto flex flex-col gap-2", variant === "docked" && "max-w-[720px]")}>
-        {aboveWidgets.length > 0 && (
-          <div className="flex flex-col gap-1 px-5">
-            {aboveWidgets.map(([key, widget]) => (
-              <p key={key} className="truncate text-sm text-muted-foreground">
-                {widget.lines.join(" · ")}
-              </p>
-            ))}
-          </div>
-        )}
-
-        {hasQueue && (
+        {aboveWidgets.length > 0 && <div className="flex flex-col gap-1 px-5">{aboveWidgets.map(([k, w]) => <p key={k} className="truncate text-sm text-muted-foreground">{w.lines.join(" · ")}</p>)}</div>}
+        {(queue.steering.length > 0 || queue.followUp.length > 0) && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 text-sm text-muted-foreground">
-            {queue.steering.map((msg, idx) => (
-              <span key={`steer-${idx}`} className="min-w-0 truncate">
-                插话：{msg}
-              </span>
-            ))}
-            {queue.followUp.map((msg, idx) => (
-              <span key={`follow-${idx}`} className="min-w-0 truncate">
-                排队：{msg}
-              </span>
-            ))}
+            {queue.steering.map((m, i) => <span key={`s-${i}`} className="min-w-0 truncate">插话：{m}</span>)}
+            {queue.followUp.map((m, i) => <span key={`f-${i}`} className="min-w-0 truncate">排队：{m}</span>)}
           </div>
         )}
-
-        {projectId && allowReferenceFiles && (
-          <ProjectReferenceDialog
-            key={projectId}
-            projectId={projectId}
-            open={referenceOpen}
-            onOpenChange={setReferenceOpen}
-            onCloseAutoFocus={(event) => {
-              event.preventDefault();
-              textareaRef.current?.focus();
-            }}
-          />
-        )}
-
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          hidden
-          aria-label="上传文件到对话"
-          onChange={(e) => {
-            const selected = Array.from(e.target.files ?? []);
-            e.target.value = "";
-            if (selected.length > 0) void handleUploadFiles(selected);
-          }}
-        />
+        {projectId && allowReferenceFiles && <ProjectReferenceDialog key={projectId} projectId={projectId} open={refOpen} onOpenChange={setRefOpen} onCloseAutoFocus={(e) => { e.preventDefault(); textareaRef.current?.focus(); }} />}
+        <input ref={fileInputRef} type="file" multiple hidden aria-label="上传文件到对话" onChange={(e) => { const list = Array.from(e.target.files ?? []); e.target.value = ""; if (list.length) void handleUpload(list); }} />
 
         <ViewTransition name="composer">
-          <GlassPanel
-            strength="strong"
-            onDragOver={(e) => {
-              if (disabled || !projectId) return;
-              e.preventDefault();
-              setDraggingFile(true);
-            }}
-            onDragLeave={() => setDraggingFile(false)}
-            onDrop={(e) => {
-              if (disabled || !projectId) return;
-              e.preventDefault();
-              setDraggingFile(false);
-              const dropped = Array.from(e.dataTransfer.files);
-              if (dropped.length > 0) void handleUploadFiles(dropped);
-            }}
-            className={cn(
-              "rounded-3xl transition-[box-shadow] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] focus-within:ring-1 focus-within:ring-border-strong",
-              draggingFile && "ring-2 ring-border-strong",
+          <GlassPanel strength="strong"
+            onDragOver={(e) => { if (!disabled && projectId) { e.preventDefault(); setDragging(true); } }} onDragLeave={() => setDragging(false)}
+            onDrop={(e) => { if (!disabled && projectId) { e.preventDefault(); setDragging(false); void handleUpload(Array.from(e.dataTransfer.files)); } }}
+            className={cn("rounded-3xl transition-[box-shadow] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] focus-within:ring-1 focus-within:ring-border-strong", dragging && "ring-2 ring-border-strong")}>
+            {(files.length > 0 || uploading > 0) && (
+              <div className="flex flex-wrap items-center gap-2 px-5 pt-4">
+                {files.map((item) => (
+                  <Badge key={item.id} variant="outline" className="max-w-[240px] pl-1 pr-1" title={item.path}>
+                    {item.image ? <FileImage className="text-muted-foreground" /> : <FileIcon className="text-muted-foreground" />}
+                    <span className="truncate">{item.name}</span>
+                    <button type="button" aria-label={`移除文件 ${item.name}`} onClick={() => setFiles((p) => p.filter((x) => x.id !== item.id))} className="flex items-center justify-center rounded-lg text-muted-foreground transition-colors hover:text-foreground cursor-pointer"><X /></button>
+                  </Badge>
+                ))}
+                {uploading > 0 && <span className="inline-flex items-center gap-1 text-sm text-muted-foreground"><Loader2 className="animate-spin" />正在上传 {uploading} 个文件</span>}
+              </div>
             )}
-          >
-          {(uploadedFiles.length > 0 || uploadingCount > 0) && (
-            <div className="flex flex-wrap items-center gap-2 px-5 pt-4">
-              {uploadedFiles.map((item) => (
-                <Badge key={item.id} variant="outline" className="max-w-[240px] pl-1 pr-1" title={item.path}>
-                  {item.image ? (
-                    <FileImage className="text-muted-foreground" />
-                  ) : (
-                    <FileIcon className="text-muted-foreground" />
-                  )}
-                  <span className="truncate">{item.name}</span>
-                  <button
-                    type="button"
-                    aria-label={`移除文件 ${item.name}`}
-                    onClick={() => setUploadedFiles((prev) => prev.filter((file) => file.id !== item.id))}
-                    className="flex items-center justify-center rounded-lg text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
-                  >
-                    <X />
+            <textarea ref={textareaRef} value={text} disabled={disabled} rows={2} onKeyDown={handleKeyDown}
+              onChange={(e) => { setDraft({ text: e.target.value }); setDismissed(false); if (plusOpen && e.target.value.startsWith("/")) setPlusOpen(false); }}
+              placeholder={disabled ? "请先添加或选择一个项目" : isRunning ? "插话或排队" : "输入遥感分析指令"}
+              className="block max-h-[180px] min-h-[48px] w-full resize-none bg-transparent px-5 pb-2 pt-3 text-[14px] leading-relaxed text-foreground placeholder:text-placeholder focus:outline-none disabled:cursor-not-allowed" />
+            <div className="@container/model-menu relative flex items-center justify-between gap-2 px-3 pb-3">
+              <div className="flex min-w-0 items-center gap-2">
+                <Button variant="ghost" size="icon-sm" disabled={disabled} aria-label={allowReferenceFiles ? "引用文件与快捷命令" : "上传文件与快捷命令"} aria-expanded={plusOpen}
+                  onMouseDown={(e) => e.preventDefault()} onClick={() => { setPlusOpen((p) => !p); setDismissed(false); }} className={cn(plusOpen && "bg-fill text-foreground")}><Plus /></Button>
+                <ModelPickerPopover disabled={disabled} currentModel={currentModel} thinkingLevel={thinkingLevel} availableThinkingLevels={availableThinkingLevels}
+                  onSelectModel={(p, m) => (onSelectModel ? onSelectModel(p, m) : false)} onSelectThinkingLevel={(l) => (onSelectThinkingLevel ? onSelectThinkingLevel(l) : false)}
+                  onManageModels={() => useLayoutStore.getState().openSettings("model")} onResolvedModelCapabilities={handleCaps} />
+                {ctxPct !== null && (
+                  <button type="button" disabled={disabled} title={`上下文 ${ctxPct.toFixed(0)}%`} onClick={() => { setDraft({ text: "/compact " }); setDismissed(true); setPlusOpen(false); textareaRef.current?.focus(); }}
+                    className={cn("inline-flex h-8 items-center gap-1 rounded-lg px-2 text-sm tabular-nums transition-colors hover:bg-fill cursor-pointer disabled:cursor-not-allowed disabled:opacity-40", ctxPct >= 75 ? "font-medium text-foreground" : "text-muted-foreground")}>
+                    <ContextRing percent={ctxPct} /><span>{ctxPct.toFixed(0)}%</span>
                   </button>
-                </Badge>
-              ))}
-
-              {uploadingCount > 0 && (
-                <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">
-                  <Loader2 className="animate-spin" />
-                  正在上传 {uploadingCount} 个文件
-                </span>
-              )}
-            </div>
-          )}
-
-          <textarea
-            ref={textareaRef}
-            value={text}
-            onChange={(e) => {
-              setDraft({ text: e.target.value });
-              setMenuDismissed(false);
-              if (plusMenuOpen && e.target.value.startsWith("/")) {
-                setPlusMenuOpen(false);
-              }
-            }}
-            onKeyDown={handleKeyDown}
-            disabled={disabled}
-            rows={2}
-            placeholder={disabled ? "请先添加或选择一个项目" : isRunning ? "插话或排队" : "输入遥感分析指令"}
-            className="block max-h-[180px] min-h-[48px] w-full resize-none bg-transparent px-5 pb-2 pt-3 text-[14px] leading-relaxed text-foreground placeholder:text-placeholder focus:outline-none disabled:cursor-not-allowed"
-          />
-
-          <div className="@container/model-menu relative flex items-center justify-between gap-2 px-3 pb-3">
-            <div className="flex min-w-0 items-center gap-2">
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                disabled={disabled}
-                aria-label={allowReferenceFiles ? "引用文件与快捷命令" : "上传文件与快捷命令"}
-                aria-expanded={plusMenuOpen}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  setPlusMenuOpen((prev) => !prev);
-                  setMenuDismissed(false);
-                }}
-                className={cn(plusMenuOpen && "bg-fill text-foreground")}
-              >
-                <Plus />
-              </Button>
-
-              <ModelPickerPopover
-                disabled={disabled}
-                currentModel={currentModel}
-                thinkingLevel={thinkingLevel}
-                availableThinkingLevels={availableThinkingLevels}
-                onSelectModel={(provider, modelId) => (onSelectModel ? onSelectModel(provider, modelId) : false)}
-                onSelectThinkingLevel={(level) => (onSelectThinkingLevel ? onSelectThinkingLevel(level) : false)}
-                onManageModels={() => openSettings("model")}
-                onResolvedModelCapabilities={handleResolvedCapabilities}
-              />
-
-              {ctxPercent !== null && (
-                <button
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => {
-                    setDraft({ text: "/compact " });
-                    setMenuDismissed(true);
-                    setPlusMenuOpen(false);
-                    textareaRef.current?.focus();
-                  }}
-                  title={`上下文 ${ctxPercent.toFixed(0)}%`}
-                  className={cn(
-                    "inline-flex h-8 items-center gap-1 rounded-lg px-2 text-sm tabular-nums transition-colors hover:bg-fill cursor-pointer disabled:cursor-not-allowed disabled:opacity-40",
-                    ctxPercent >= 75 ? "font-medium text-foreground" : "text-muted-foreground",
-                  )}
-                >
-                  <ContextRing percent={ctxPercent} />
-                  <span>{ctxPercent.toFixed(0)}%</span>
-                </button>
-              )}
-
-              {extraStatuses.map(([key, label]) => (
-                <Badge key={key} variant="secondary" className="truncate">
-                  {label}
-                </Badge>
-              ))}
-            </div>
-
-            <div className="flex shrink-0 items-center gap-2">
-              <PermissionModeButton
-                mode={permissionMode}
-                disabled={disabled}
-                onChange={(nextMode) => (onSelectPermissionMode ? onSelectPermissionMode(nextMode) : false)}
-              />
-
-              {isRunning ? (
-                <>
-                  {canSubmit && (
-                    <div className="flex items-center gap-1">
-                      <Button variant="ghost" size="xs" onClick={() => void submit("steer")}>
-                        <Zap />
-                        插话
-                      </Button>
-                      <Button variant="ghost" size="xs" onClick={() => void submit("followUp")}>
-                        <ListPlus />
-                        排队
-                      </Button>
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    aria-label="中止"
-                    onClick={onAbort}
-                    className="flex size-10 items-center justify-center rounded-full bg-foreground text-surface-solid transition-opacity hover:opacity-90 active:scale-95 cursor-pointer"
-                  >
-                    <Square />
+                )}
+                {Object.entries(statuses).map(([k, label]) => <Badge key={k} variant="secondary" className="truncate">{label}</Badge>)}
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <PermissionModeButton mode={permissionMode} disabled={disabled} onChange={(m) => (onSelectPermissionMode ? onSelectPermissionMode(m) : false)} />
+                {isRunning ? (
+                  <>
+                    {canSubmit && (
+                      <div className="flex items-center gap-1">
+                        <Button variant="ghost" size="xs" onClick={() => void executePayload(draft, "steer", files)}><Zap />插话</Button>
+                        <Button variant="ghost" size="xs" onClick={() => void executePayload(draft, "followUp", files)}><ListPlus />排队</Button>
+                      </div>
+                    )}
+                    <button type="button" aria-label="中止" onClick={onAbort} className="flex size-10 items-center justify-center rounded-full bg-foreground text-surface-solid transition-opacity hover:opacity-90 active:scale-95 cursor-pointer"><Square /></button>
+                  </>
+                ) : (
+                  <button type="button" aria-label="发送" disabled={!canSubmit} onClick={() => void executePayload(draft, undefined, files)}
+                    className={cn("flex size-10 items-center justify-center rounded-full transition-[background-color,color,opacity,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]", canSubmit ? "bg-foreground text-surface-solid hover:opacity-90 active:scale-95 cursor-pointer" : "bg-fill text-muted-foreground cursor-not-allowed")}>
+                    <ArrowUp />
                   </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  aria-label="发送"
-                  disabled={!canSubmit}
-                  onClick={() => void submit()}
-                  className={cn(
-                    "flex size-10 items-center justify-center rounded-full transition-[background-color,color,opacity,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
-                    canSubmit
-                      ? "bg-foreground text-surface-solid hover:opacity-90 active:scale-95 cursor-pointer"
-                      : "bg-fill text-muted-foreground cursor-not-allowed",
-                  )}
-                >
-                  <ArrowUp />
-                </button>
-              )}
+                )}
+              </div>
             </div>
-          </div>
           </GlassPanel>
         </ViewTransition>
 
         {menuOpen && (
-          <SlashCommandMenu
-            commands={filteredCommands}
-            activeIndex={activeIndex}
-            onHighlight={setActiveIndex}
-            onSelect={(cmd) => selectCommand(cmd, false)}
-            showUploadAction={plusMenuOpen}
-            uploadDisabled={!projectId || uploadingCount > 0}
-            onUploadClick={() => {
-              setPlusMenuOpen(false);
-              fileInputRef.current?.click();
-            }}
-            onReferenceClick={allowReferenceFiles && projectId ? () => {
-              setPlusMenuOpen(false);
-              setReferenceOpen(true);
-            } : undefined}
-            onClose={() => setPlusMenuOpen(false)}
-          />
+          <SlashCommandMenu commands={filtered} activeIndex={activeIdx} onHighlight={setActiveIdx} onSelect={(c) => selectCommand(c, false)}
+            showUploadAction={plusOpen} uploadDisabled={!projectId || uploading > 0} onUploadClick={() => { setPlusOpen(false); fileInputRef.current?.click(); }}
+            onReferenceClick={allowReferenceFiles && projectId ? () => { setPlusOpen(false); setRefOpen(true); } : undefined} onClose={() => setPlusOpen(false)} />
         )}
       </div>
     </div>

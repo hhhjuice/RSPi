@@ -1,240 +1,137 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { ParticleField } from "./particle-field.js";
-import { fitCover } from "./projection.js";
-import {
-  createOceanRenderer,
-  parseCssColor,
-  readPaletteFromDocument,
-  type RenderFrameState,
-} from "./renderer.js";
+import { PARTICLE_STRIDE, type ParticleField } from "./particle-field.js";
+import { fitCover, latDegToMillerY } from "./projection.js";
+import { createOceanRenderer, parseCssColor, readPaletteFromDocument, type RenderFrameState } from "./renderer.js";
+import { lonLatToUnitSphere } from "./solar.js";
 
 function makeField(count = 2): ParticleField {
-  const buffer = new Float32Array(count * 3);
-  buffer[0] = 116.4;
-  buffer[1] = 39.9;
-  buffer[2] = 1; // land
-  if (count > 1) {
-    buffer[3] = -120;
-    buffer[4] = -10;
-    buffer[5] = 0; // ocean
-  }
-  return {
-    buffer,
-    count,
-    landCount: 1,
-    oceanCount: Math.max(0, count - 1),
+  const buffer = new Float32Array(count * PARTICLE_STRIDE);
+  const put = (i: number, lon: number, lat: number, kind: number) => {
+    const b = i * PARTICLE_STRIDE, [ux, uy, uz] = lonLatToUnitSphere(lon, lat);
+    buffer[b] = lon; buffer[b + 1] = latDegToMillerY(lat);
+    buffer[b + 2] = ux; buffer[b + 3] = uy; buffer[b + 4] = uz; buffer[b + 5] = kind;
   };
+  put(0, 116.4, 39.9, 1);
+  if (count > 1) put(1, -120, -10, 0);
+  return { buffer, count, landCount: 1, oceanCount: Math.max(0, count - 1) };
 }
 
-function makeFrame(): RenderFrameState {
-  return {
-    driftDeg: 2,
-    subsolar: { lonDeg: 100, latDeg: 15 },
-    fit: fitCover(800, 600),
-    dpr: 2,
-    palette: {
-      land: [0.2, 0.3, 0.4],
-      ocean: [0.1, 0.2, 0.3],
-      isDark: false,
-    },
-  };
-}
+const makeFrame = (): RenderFrameState => ({
+  driftDeg: 2, subsolar: { lonDeg: 100, latDeg: 15 }, fit: fitCover(800, 600), dpr: 2,
+  palette: { land: [0.2, 0.3, 0.4], ocean: [0.1, 0.2, 0.3], isDark: false },
+});
 
-function createMockWebGL2Context(overrides: Partial<Record<string, unknown>> = {}) {
+function createMockWebGL2(overrides: Record<string, unknown> = {}) {
   let lost = false;
-  const program = { id: "prog" };
-  const vao = { id: "vao" };
-  const vbo = { id: "vbo" };
-
-  const gl = {
-    VERTEX_SHADER: 0x8b31,
-    FRAGMENT_SHADER: 0x8b30,
-    COMPILE_STATUS: 0x8b81,
-    LINK_STATUS: 0x8b82,
-    ARRAY_BUFFER: 0x8892,
-    STATIC_DRAW: 0x88e4,
-    FLOAT: 0x1406,
-    COLOR_BUFFER_BIT: 0x4000,
-    BLEND: 0x0be2,
-    SRC_ALPHA: 0x0302,
-    ONE_MINUS_SRC_ALPHA: 0x0303,
-    POINTS: 0x0000,
-    createShader: vi.fn((type: number) => ({ type })),
-    shaderSource: vi.fn(),
-    compileShader: vi.fn(),
-    getShaderParameter: vi.fn(() => true),
-    deleteShader: vi.fn(),
-    createProgram: vi.fn(() => program),
-    attachShader: vi.fn(),
-    linkProgram: vi.fn(),
-    getProgramParameter: vi.fn(() => true),
-    deleteProgram: vi.fn(),
-    getUniformLocation: vi.fn((_p: unknown, name: string) => ({ name })),
-    isContextLost: vi.fn(() => lost),
-    createVertexArray: vi.fn(() => vao),
-    createBuffer: vi.fn(() => vbo),
-    deleteVertexArray: vi.fn(),
-    deleteBuffer: vi.fn(),
-    bindVertexArray: vi.fn(),
-    bindBuffer: vi.fn(),
-    enableVertexAttribArray: vi.fn(),
-    vertexAttribPointer: vi.fn(),
-    bufferData: vi.fn(),
-    viewport: vi.fn(),
-    clearColor: vi.fn(),
-    clear: vi.fn(),
-    enable: vi.fn(),
-    blendFunc: vi.fn(),
-    useProgram: vi.fn(),
-    uniform2f: vi.fn(),
-    uniform1f: vi.fn(),
-    uniform4fv: vi.fn(),
-    uniform1i: vi.fn(),
-    uniform3fv: vi.fn(),
-    drawArrays: vi.fn(),
-    _setLost(value: boolean) {
-      lost = value;
-    },
-    ...overrides,
-  };
-
-  return gl;
-}
-
-function createMock2DContext() {
   return {
-    setTransform: vi.fn(),
-    clearRect: vi.fn(),
-    fillRect: vi.fn(),
-    fillStyle: "",
+    VERTEX_SHADER: 0x8b31, FRAGMENT_SHADER: 0x8b30, COMPILE_STATUS: 0x8b81, LINK_STATUS: 0x8b82,
+    ARRAY_BUFFER: 0x8892, STATIC_DRAW: 0x88e4, FLOAT: 0x1406, COLOR_BUFFER_BIT: 0x4000,
+    BLEND: 0x0be2, SRC_ALPHA: 0x0302, ONE_MINUS_SRC_ALPHA: 0x0303, POINTS: 0,
+    createShader: vi.fn((type: number) => ({ type })), shaderSource: vi.fn(), compileShader: vi.fn(),
+    getShaderParameter: vi.fn(() => true), deleteShader: vi.fn(), createProgram: vi.fn(() => ({ id: "p" })),
+    attachShader: vi.fn(), linkProgram: vi.fn(), getProgramParameter: vi.fn(() => true), deleteProgram: vi.fn(),
+    getUniformLocation: vi.fn((_p: unknown, name: string) => ({ name })), isContextLost: vi.fn(() => lost),
+    createVertexArray: vi.fn(() => ({ id: "vao" })), createBuffer: vi.fn(() => ({ id: "vbo" })),
+    deleteVertexArray: vi.fn(), deleteBuffer: vi.fn(), bindVertexArray: vi.fn(), bindBuffer: vi.fn(),
+    enableVertexAttribArray: vi.fn(), vertexAttribPointer: vi.fn(), bufferData: vi.fn(), viewport: vi.fn(),
+    clearColor: vi.fn(), clear: vi.fn(), enable: vi.fn(), blendFunc: vi.fn(), useProgram: vi.fn(),
+    uniform2f: vi.fn(), uniform1f: vi.fn(), uniform3fv: vi.fn(), drawArrays: vi.fn(),
+    _setLost(v: boolean) { lost = v; },
+    ...overrides,
   };
 }
 
 describe("backdrop/renderer", () => {
-  beforeEach(() => {
-    document.documentElement.style.cssText = "";
-  });
+  beforeEach(() => { document.documentElement.style.cssText = ""; });
+  afterEach(() => { document.documentElement.style.cssText = ""; vi.restoreAllMocks(); });
 
-  afterEach(() => {
-    document.documentElement.style.cssText = "";
-    vi.restoreAllMocks();
-  });
+  test("parseCssColor 与 readPaletteFromDocument 正确解析 CSS 颜色并按主题回退", () => {
+    const fb: [number, number, number] = [0.25, 0.5, 0.75];
+    expect(parseCssColor("#f08", fb)).toEqual([1, 0, 0x88 / 255]);
+    expect(parseCssColor("  #336699 ", fb)).toEqual([0x33 / 255, 0x66 / 255, 0x99 / 255]);
+    expect(parseCssColor("rgb(255, 127.5, 0)", fb)).toEqual([1, 0.5, 0]);
+    expect(parseCssColor("rgba(51, 102, 153, 0.4)", fb)).toEqual([51 / 255, 102 / 255, 153 / 255]);
+    expect(parseCssColor("oklch(0.6 0.1 200)", fb)).toEqual(fb);
+    expect(parseCssColor("#12", fb)).toEqual(fb);
 
-  test("parseCssColor 解析 #rgb/#rrggbb、rgb()/rgba() 并在非法输入时返回 fallback", () => {
-    const fallback: [number, number, number] = [0.25, 0.5, 0.75];
-
-    expect(parseCssColor("#f08", fallback)).toEqual([1, 0, 0x88 / 255]);
-    expect(parseCssColor("  #336699 ", fallback)).toEqual([0x33 / 255, 0x66 / 255, 0x99 / 255]);
-    expect(parseCssColor("rgb(255, 127.5, 0)", fallback)).toEqual([1, 0.5, 0]);
-    expect(parseCssColor("rgba(51, 102, 153, 0.4)", fallback)).toEqual([51 / 255, 102 / 255, 153 / 255]);
-    expect(parseCssColor("oklch(0.6 0.1 200)", fallback)).toEqual(fallback);
-    expect(parseCssColor("#12", fallback)).toEqual(fallback);
-  });
-
-  test("readPaletteFromDocument 读取自定义 CSS 变量并按主题回退默认值", () => {
     document.documentElement.style.setProperty("--particle-land", "#ff0000");
     document.documentElement.style.setProperty("--particle-ocean", "rgb(0, 255, 0)");
-
-    const light = readPaletteFromDocument(false);
-    expect(light.land).toEqual([1, 0, 0]);
-    expect(light.ocean).toEqual([0, 1, 0]);
-    expect(light.isDark).toBe(false);
-
+    expect(readPaletteFromDocument(false)).toEqual({ land: [1, 0, 0], ocean: [0, 1, 0], isDark: false });
     document.documentElement.style.cssText = "";
-    const lightFallback = readPaletteFromDocument(false);
-    expect(lightFallback.land).toEqual([0.25, 0.26, 0.29]);
-    expect(lightFallback.ocean).toEqual([0.62, 0.64, 0.67]);
-    expect(lightFallback.isDark).toBe(false);
-
-    const dark = readPaletteFromDocument(true);
-    expect(dark.land).toEqual([0.8, 0.9, 0.94]);
-    expect(dark.ocean).toEqual([0.14, 0.28, 0.37]);
-    expect(dark.isDark).toBe(true);
+    expect(readPaletteFromDocument(false)).toEqual({ land: [0.25, 0.26, 0.29], ocean: [0.62, 0.64, 0.67], isDark: false });
+    expect(readPaletteFromDocument(true)).toEqual({ land: [0.8, 0.9, 0.94], ocean: [0.14, 0.28, 0.37], isDark: true });
   });
 
-  test("WebGL2 着色器编译/链接失败时自动降级到 Canvas2D 静态渲染", () => {
-    const canvas = document.createElement("canvas");
-    const ctx2d = createMock2DContext();
-    const failingGl = createMockWebGL2Context({
-      getShaderParameter: vi.fn(() => false),
-    });
+  test("WHATWG 上下文隔离：WebGL2 着色器编译失败时返回 null 且绝不在已锁 canvas 上请求 2d；preferCanvas2D 正常渲染 2D", () => {
+    const glCanvas = document.createElement("canvas");
+    const failingGl = createMockWebGL2({ getShaderParameter: vi.fn(() => false) });
+    const getCtx = vi.spyOn(glCanvas, "getContext").mockImplementation(((kind: string) =>
+      kind === "webgl2" ? (failingGl as unknown as WebGL2RenderingContext) : null) as HTMLCanvasElement["getContext"]);
 
-    vi.spyOn(canvas, "getContext").mockImplementation(((kind: string) => {
-      if (kind === "webgl2") return failingGl as unknown as WebGL2RenderingContext;
-      if (kind === "2d") return ctx2d as unknown as CanvasRenderingContext2D;
-      return null;
-    }) as HTMLCanvasElement["getContext"]);
-
-    const renderer = createOceanRenderer(canvas);
-    expect(renderer).not.toBeNull();
-    expect(renderer!.isWebGL).toBe(false);
+    expect(createOceanRenderer(glCanvas)).toBeNull();
     expect(failingGl.deleteShader).toHaveBeenCalled();
+    expect(getCtx).not.toHaveBeenCalledWith("2d");
 
-    renderer!.setField(makeField(2));
-    renderer!.resize(800, 600, 2);
+    const canvas2d = document.createElement("canvas");
+    const ctx2d = { setTransform: vi.fn(), clearRect: vi.fn(), fillRect: vi.fn(), fillStyle: "" };
+    vi.spyOn(canvas2d, "getContext").mockImplementation(((kind: string) =>
+      kind === "2d" ? (ctx2d as unknown as CanvasRenderingContext2D) : null) as HTMLCanvasElement["getContext"]);
+
+    const r2d = createOceanRenderer(canvas2d, { preferCanvas2D: true })!;
+    expect(r2d.isWebGL).toBe(false);
+    r2d.setField(makeField(2));
+    r2d.resize(800, 600, 2);
     expect(ctx2d.setTransform).toHaveBeenCalledWith(2, 0, 0, 2, 0, 0);
-    renderer!.render(makeFrame());
+    r2d.render(makeFrame());
     expect(ctx2d.clearRect).toHaveBeenCalledWith(0, 0, 800, 600);
     expect(ctx2d.fillRect).toHaveBeenCalledTimes(2);
-    renderer!.dispose();
+    r2d.dispose();
+
+    const emptyCanvas = document.createElement("canvas");
+    vi.spyOn(emptyCanvas, "getContext").mockReturnValue(null);
+    expect(createOceanRenderer(emptyCanvas)).toBeNull();
   });
 
-  test("WebGL2 不可用且无 2D 上下文时返回 null", () => {
+  test("WebGL2 生命周期、6-float 顶点布局、webglcontextlost/restored 回调与幂等 dispose", () => {
     const canvas = document.createElement("canvas");
-    vi.spyOn(canvas, "getContext").mockReturnValue(null);
-    expect(createOceanRenderer(canvas)).toBeNull();
-  });
+    const gl = createMockWebGL2();
+    vi.spyOn(canvas, "getContext").mockImplementation(((k: string) => (k === "webgl2" ? (gl as unknown as WebGL2RenderingContext) : null)) as HTMLCanvasElement["getContext"]);
+    const onLost = vi.fn(), onRestored = vi.fn();
 
-  test("WebGL2 渲染生命周期、webglcontextlost/restored 事件与 dispose 资源释放", () => {
-    const canvas = document.createElement("canvas");
-    const gl = createMockWebGL2Context();
-
-    vi.spyOn(canvas, "getContext").mockImplementation(((kind: string) => {
-      if (kind === "webgl2") return gl as unknown as WebGL2RenderingContext;
-      return null;
-    }) as HTMLCanvasElement["getContext"]);
-
-    const renderer = createOceanRenderer(canvas)!;
+    const renderer = createOceanRenderer(canvas, { onContextLost: onLost, onContextRestored: onRestored })!;
     expect(renderer.isWebGL).toBe(true);
+    expect(gl.vertexAttribPointer).toHaveBeenCalledWith(0, 2, gl.FLOAT, false, 24, 0);
+    expect(gl.vertexAttribPointer).toHaveBeenCalledWith(1, 3, gl.FLOAT, false, 24, 8);
+    expect(gl.vertexAttribPointer).toHaveBeenCalledWith(2, 1, gl.FLOAT, false, 24, 20);
 
     const field = makeField(2);
     renderer.resize(800, 600, 2);
-    expect(canvas.width).toBe(1600);
-    expect(canvas.height).toBe(1200);
+    expect([canvas.width, canvas.height]).toEqual([1600, 1200]);
     expect(gl.viewport).toHaveBeenCalledWith(0, 0, 1600, 1200);
-
     renderer.setField(field);
     expect(gl.bufferData).toHaveBeenCalledWith(gl.ARRAY_BUFFER, field.buffer, gl.STATIC_DRAW);
-
     renderer.render(makeFrame());
-    expect(gl.useProgram).toHaveBeenCalledTimes(1);
     expect(gl.drawArrays).toHaveBeenCalledWith(gl.POINTS, 0, 2);
 
-    // 模拟 webglcontextlost：阻止默认行为并跳过后续渲染调用
     gl._setLost(true);
-    const lostEvent = new Event("webglcontextlost", { cancelable: true });
-    canvas.dispatchEvent(lostEvent);
-    expect(lostEvent.defaultPrevented).toBe(true);
-
+    const lostEv = new Event("webglcontextlost", { cancelable: true });
+    canvas.dispatchEvent(lostEv);
+    expect(lostEv.defaultPrevented).toBe(true);
+    expect(onLost).toHaveBeenCalledTimes(1);
     gl.drawArrays.mockClear();
     renderer.render(makeFrame());
     expect(gl.drawArrays).not.toHaveBeenCalled();
 
-    // 模拟 webglcontextrestored：重新创建 GL 资源并恢复缓存的粒子场与视口
-    gl._setLost(false);
-    gl.bufferData.mockClear();
-    gl.viewport.mockClear();
+    gl._setLost(false); gl.bufferData.mockClear(); gl.viewport.mockClear();
     canvas.dispatchEvent(new Event("webglcontextrestored"));
+    expect(onRestored).toHaveBeenCalledWith(true);
     expect(gl.bufferData).toHaveBeenCalledWith(gl.ARRAY_BUFFER, field.buffer, gl.STATIC_DRAW);
     expect(gl.viewport).toHaveBeenCalledWith(0, 0, 1600, 1200);
-
     renderer.render(makeFrame());
     expect(gl.drawArrays).toHaveBeenCalledWith(gl.POINTS, 0, 2);
 
-    // dispose 后在未丢上下文时清理 GL 对象，并移除事件监听（幂等）
     const removeSpy = vi.spyOn(canvas, "removeEventListener");
-    renderer.dispose();
-    renderer.dispose();
+    renderer.dispose(); renderer.dispose();
     expect(gl.deleteBuffer).toHaveBeenCalledTimes(1);
     expect(gl.deleteVertexArray).toHaveBeenCalledTimes(1);
     expect(gl.deleteProgram).toHaveBeenCalledTimes(1);

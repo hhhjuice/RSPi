@@ -3,30 +3,18 @@ import { cleanup } from "@testing-library/react";
 import { afterEach } from "vitest";
 
 if (typeof window !== "undefined" && typeof window.localStorage?.getItem !== "function") {
-  const store = new Map<string, string>();
-  const memoryStorage: Storage = {
-    get length() {
-      return store.size;
-    },
-    clear() {
-      store.clear();
-    },
-    getItem(key: string) {
-      return store.has(key) ? store.get(key)! : null;
-    },
-    key(index: number) {
-      return Array.from(store.keys())[index] ?? null;
-    },
-    removeItem(key: string) {
-      store.delete(key);
-    },
-    setItem(key: string, value: string) {
-      store.set(key, String(value));
-    },
-  };
-  Object.defineProperty(window, "localStorage", { value: memoryStorage, configurable: true });
+  const m = new Map<string, string>();
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    value: {
+      get length() { return m.size; },
+      clear: () => m.clear(),
+      getItem: (k: string) => (m.has(k) ? m.get(k)! : null),
+      key: (i: number) => Array.from(m.keys())[i] ?? null,
+      removeItem: (k: string) => m.delete(k),
+      setItem: (k: string, v: string) => m.set(k, String(v)),
+    } satisfies Storage,
+  });
 }
 
-afterEach(() => {
-  cleanup();
-});
+afterEach(cleanup);

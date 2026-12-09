@@ -1,16 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, type ReactNode } from "react";
 import { Composer } from "@/chat/composer";
 import { MessageList } from "@/chat/message-list";
-import {
-  AlertCircle,
-  Archive,
-  ArchiveRestore,
-  PanelLeftOpen,
-  PanelRightOpen,
-  RefreshCw,
-  ShieldAlert,
-  WifiOff,
-} from "@/components/icons";
+import { AlertCircle, Archive, ArchiveRestore, PanelLeftOpen, PanelRightOpen, RefreshCw, ShieldAlert, WifiOff } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { GlassPanel } from "@/components/ui/glass-panel";
@@ -20,255 +11,89 @@ import { useLayoutStore } from "@/stores/layout-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useUiRequestStore } from "@/stores/ui-request-store";
 import { useWorkspaceStore } from "@/stores/workspace-store";
-import type { Stage } from "./use-stage";
+import type { Stage } from "./app";
 import { WelcomeHeader } from "./welcome-stage";
 
-export interface ChatPaneProps {
-  stage: Stage;
-}
+export interface ChatPaneProps { stage: Stage; }
 
 export function ChatPane({ stage }: ChatPaneProps) {
-  const projects = useSessionStore((s) => s.projects);
-  const activeProjectId = useSessionStore((s) => s.activeProjectId);
-  const sessions = useSessionStore((s) => s.sessions);
-  const activeSessionId = useSessionStore((s) => s.activeSessionId);
-  const draftSessionId = useSessionStore((s) => s.draftSessionId);
-  const connectionStatus = useSessionStore((s) => s.connectionStatus);
-  const sessionState = useSessionStore((s) => s.sessionState);
-  const slashCommands = useSessionStore((s) => s.slashCommands);
-  const draftPermissionMode = useSessionStore((s) => s.draftPermissionMode);
-  const draftFocusRevision = useSessionStore((s) => s.draftFocusRevision);
-  const lastError = useSessionStore((s) => s.lastError);
-  const clearError = useSessionStore((s) => s.clearError);
-  const trustProject = useSessionStore((s) => s.trustProject);
-  const reconnect = useSessionStore((s) => s.reconnect);
-  const archiveSession = useSessionStore((s) => s.archiveSession);
-  const compactSession = useSessionStore((s) => s.compactSession);
-  const sendPrompt = useSessionStore((s) => s.sendPrompt);
-  const selectModel = useSessionStore((s) => s.selectModel);
-  const setThinkingLevel = useSessionStore((s) => s.setThinkingLevel);
-  const setPermissionMode = useSessionStore((s) => s.setPermissionMode);
-  const abortRun = useSessionStore((s) => s.abortRun);
-  const respondUi = useSessionStore((s) => s.respondUi);
-  const pendingDialogs = useUiRequestStore((s) => s.pendingDialogs);
-  const openModal = useUiRequestStore((s) => s.openModal);
-
-  const sidebarCollapsed = useLayoutStore((s) => s.sidebarCollapsed);
-  const toggleSidebar = useLayoutStore((s) => s.toggleSidebar);
-  const workspaceCollapsed = useLayoutStore((s) => s.workspaceCollapsed);
-  const toggleWorkspace = useLayoutStore((s) => s.toggleWorkspace);
+  const projects = useSessionStore((s) => s.projects), activeProjectId = useSessionStore((s) => s.activeProjectId);
+  const sessions = useSessionStore((s) => s.sessions), activeSessionId = useSessionStore((s) => s.activeSessionId);
+  const draftSessionId = useSessionStore((s) => s.draftSessionId), connectionStatus = useSessionStore((s) => s.connectionStatus);
+  const sessionState = useSessionStore((s) => s.sessionState), slashCommands = useSessionStore((s) => s.slashCommands);
+  const draftPermissionMode = useSessionStore((s) => s.draftPermissionMode), draftFocusRevision = useSessionStore((s) => s.draftFocusRevision);
+  const lastError = useSessionStore((s) => s.lastError), pendingDialogs = useUiRequestStore((s) => s.pendingDialogs);
+  const sidebarCollapsed = useLayoutStore((s) => s.sidebarCollapsed), workspaceCollapsed = useLayoutStore((s) => s.workspaceCollapsed);
+  const fileReference = useWorkspaceStore((s) => s.fileReference);
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
-  const isWelcome = stage === "welcome";
-  const isArchived = Boolean(activeSession?.archived);
-  const isDraft = Boolean(activeProjectId) && !activeSessionId;
-  const fileReference = useWorkspaceStore((s) => s.fileReference);
+  const isWelcome = stage === "welcome", isArchived = Boolean(activeSession?.archived), isDraft = Boolean(activeProjectId) && !activeSessionId;
 
   useEffect(() => {
     if (!isArchived || !fileReference) return;
     useWorkspaceStore.setState({ fileReference: null });
     useUiRequestStore.getState().pushNotification("当前对话已归档，请先取消归档", "info");
   }, [isArchived, fileReference]);
-  const latestPendingDialog = pendingDialogs.at(-1);
-  const isRunning = !isArchived && sessionState?.status === "running";
-  const isDormant = !isArchived && connectionStatus === "dormant";
-  const needsTrust = Boolean(activeProject?.needsTrust);
-  const hasNotices = Boolean(latestPendingDialog) || needsTrust || Boolean(lastError);
 
-  const showTransientStatus =
-    !isArchived &&
-    (connectionStatus === "connecting" ||
-      connectionStatus === "reconnecting" ||
-      connectionStatus === "closed");
+  const actions = useSessionStore.getState(), latestPending = pendingDialogs.at(-1);
+  const notices: Array<{ key: string; icon: ReactNode; text: string; title?: string; role?: string; label: string; aria?: string; onClick: () => void }> = [];
+  if (latestPending) notices.push({ key: "p", icon: <ShieldAlert className="text-muted-foreground" />, text: `${pendingDialogs.length} 项待确认`, role: "status", label: "查看待审批", onClick: () => useUiRequestStore.getState().openModal(latestPending.id) });
+  if (activeProject?.needsTrust) notices.push({ key: "t", icon: <ShieldAlert className="text-muted-foreground" />, text: "需信任此项目", label: "信任项目", onClick: () => void actions.trustProject(activeProject.id, true) });
+  if (lastError) notices.push({ key: "e", icon: <AlertCircle className="text-destructive" />, text: lastError, title: lastError, label: "关闭", aria: "关闭错误提示", onClick: () => actions.clearError() });
+  const showTransient = !isArchived && (connectionStatus === "connecting" || connectionStatus === "reconnecting" || connectionStatus === "closed");
 
   return (
-    <GlassPanel
-      as="main"
-      strength={isWelcome ? "none" : "default"}
-      className={cn(
-        "flex flex-1 flex-col",
-        isWelcome ? "min-w-0" : "animate-panel-rise min-w-[400px] overflow-hidden rounded-3xl",
-      )}
-    >
-      {isWelcome ? (
-        <WelcomeHeader />
-      ) : (
+    <GlassPanel as="main" strength={isWelcome ? "none" : "default"} className={cn("flex flex-1 flex-col", isWelcome ? "min-w-0" : "animate-panel-rise min-w-[400px] overflow-hidden rounded-3xl")}>
+      {isWelcome ? <WelcomeHeader /> : (
         <header className="flex h-16 shrink-0 items-center justify-between gap-4 px-8">
           <div className="flex min-w-0 items-center gap-3">
-            {sidebarCollapsed && (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="-ml-2"
-                onClick={toggleSidebar}
-                aria-label="展开侧边栏"
-              >
-                <PanelLeftOpen />
-              </Button>
-            )}
-            <h1 className="truncate text-lg font-semibold text-foreground">
-              {activeSession ? activeSession.name?.trim() || "新对话" : isDraft ? "新对话" : "RSPi"}
-            </h1>
+            {sidebarCollapsed && <Button variant="ghost" size="icon-sm" className="-ml-2" onClick={() => useLayoutStore.getState().toggleSidebar()} aria-label="展开侧边栏"><PanelLeftOpen /></Button>}
+            <h1 className="truncate text-lg font-semibold text-foreground">{activeSession ? activeSession.name?.trim() || "新对话" : isDraft ? "新对话" : "RSPi"}</h1>
             {isArchived && <Badge variant="secondary">已归档</Badge>}
-            {showTransientStatus && (
+            {showTransient && (
               <span className="inline-flex shrink-0 items-center gap-1 text-sm text-muted-foreground">
-                {connectionStatus === "closed" ? (
-                  <>
-                    <WifiOff />
-                    连接已断开
-                  </>
-                ) : (
-                  <>
-                    <RefreshCw className="animate-spin" />
-                    {connectionStatus === "connecting" ? "连接中" : "重新连接中"}
-                  </>
-                )}
+                {connectionStatus === "closed" ? <><WifiOff />连接已断开</> : <><RefreshCw className="animate-spin" />{connectionStatus === "connecting" ? "连接中" : "重新连接中"}</>}
               </span>
             )}
           </div>
-
           <div className="flex shrink-0 items-center gap-2">
-            {!isArchived &&
-              (connectionStatus === "closed" || connectionStatus === "reconnecting") &&
-              activeSessionId && (
-                <Button variant="link" size="xs" onClick={reconnect}>
-                  重连
-                </Button>
-              )}
-            {workspaceCollapsed && (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="-mr-2"
-                onClick={toggleWorkspace}
-                aria-label="展开工作面板"
-              >
-                <PanelRightOpen />
-              </Button>
-            )}
+            {!isArchived && (connectionStatus === "closed" || connectionStatus === "reconnecting") && activeSessionId && <Button variant="link" size="xs" onClick={() => actions.reconnect()}>重连</Button>}
+            {workspaceCollapsed && <Button variant="ghost" size="icon-sm" className="-mr-2" onClick={() => useLayoutStore.getState().toggleWorkspace()} aria-label="展开工作面板"><PanelRightOpen /></Button>}
           </div>
         </header>
       )}
+      {!isWelcome && <MessageList readOnly={isArchived}>{!isArchived && pendingDialogs.length > 0 ? <InlineUiRequestList onRespond={actions.respondUi} /> : null}</MessageList>}
 
-      {!isWelcome && (
-        <MessageList readOnly={isArchived}>
-          {!isArchived && pendingDialogs.length > 0 ? <InlineUiRequestList onRespond={respondUi} /> : null}
-        </MessageList>
-      )}
-
-      {/* 保持同一个输入框实例，首次发送切换舞台时保留草稿与上传状态。 */}
-      <div
-        className={isWelcome
-          ? "mx-auto flex min-h-0 w-[min(720px,92vw)] flex-1 flex-col items-center justify-center gap-8 pb-20"
-          : "shrink-0"}
-      >
-        {isWelcome && (
-          <h1 className="select-none text-center text-display font-semibold text-foreground">
-            今天想分析哪片区域？
-          </h1>
-        )}
-
-        {hasNotices && (
-          <GlassPanel
-            strength={isWelcome ? "strong" : "none"}
-            className={isWelcome ? "pointer-events-auto w-full rounded-2xl px-5 py-2" : "px-8"}
-          >
+      <div className={isWelcome ? "mx-auto flex min-h-0 w-[min(720px,92vw)] flex-1 flex-col items-center justify-center gap-8 pb-20" : "shrink-0"}>
+        {isWelcome && <h1 className="select-none text-center text-display font-semibold text-foreground">今天想分析哪片区域？</h1>}
+        {notices.length > 0 && (
+          <GlassPanel strength={isWelcome ? "strong" : "none"} className={isWelcome ? "pointer-events-auto w-full rounded-2xl px-5 py-2" : "px-8"}>
             <div className={cn("mx-auto flex max-w-[720px] flex-col", isWelcome && "gap-1")}>
-              {latestPendingDialog && (
-                <div className="flex h-10 items-center gap-2 text-sm text-foreground">
-                  <ShieldAlert className="text-muted-foreground" />
-                  <span role="status" className="min-w-0 flex-1 truncate">
-                    {pendingDialogs.length} 项待确认
-                  </span>
-                  <Button
-                    variant="link"
-                    size="xs"
-                    className="px-0"
-                    onClick={() => openModal(latestPendingDialog.id)}
-                  >
-                    查看待审批
-                  </Button>
+              {notices.map((n) => (
+                <div key={n.key} className="flex min-h-10 items-center gap-2 text-sm text-foreground">
+                  {n.icon}<span role={n.role} title={n.title} className="min-w-0 flex-1 truncate">{n.text}</span>
+                  <Button variant="link" size="xs" className="px-0" aria-label={n.aria} onClick={n.onClick}>{n.label}</Button>
                 </div>
-              )}
-
-              {activeProject && needsTrust && (
-                <div className="flex h-10 items-center gap-2 text-sm text-foreground">
-                  <ShieldAlert className="text-muted-foreground" />
-                  <span className="min-w-0 flex-1 truncate">需信任此项目</span>
-                  <Button
-                    variant="link"
-                    size="xs"
-                    className="px-0"
-                    onClick={() => void trustProject(activeProject.id, true)}
-                  >
-                    信任项目
-                  </Button>
-                </div>
-              )}
-
-              {lastError && (
-                <div className="flex min-h-10 items-center gap-2 text-sm text-foreground">
-                  <AlertCircle className="text-destructive" />
-                  <span className="min-w-0 flex-1 truncate" title={lastError}>
-                    {lastError}
-                  </span>
-                  <Button
-                    variant="link"
-                    size="xs"
-                    className="px-0"
-                    aria-label="关闭错误提示"
-                    onClick={clearError}
-                  >
-                    关闭
-                  </Button>
-                </div>
-              )}
+              ))}
             </div>
           </GlassPanel>
         )}
-
         {isArchived && activeSession ? (
           <div className="shrink-0 px-8 pb-6 pt-2">
             <div className="mx-auto flex max-w-[720px] items-center justify-between gap-4 rounded-2xl bg-fill px-5 py-4">
-              <div className="flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
-                <Archive className="shrink-0" />
-                <span className="truncate">此对话已归档，无法继续交互</span>
-              </div>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => void archiveSession(activeSession.id, false)}
-              >
-                <ArchiveRestore />
-                取消归档
-              </Button>
+              <div className="flex min-w-0 items-center gap-2 text-sm text-muted-foreground"><Archive className="shrink-0" /><span className="truncate">此对话已归档，无法继续交互</span></div>
+              <Button size="sm" variant="secondary" onClick={() => void actions.archiveSession(activeSession.id, false)}><ArchiveRestore />取消归档</Button>
             </div>
           </div>
         ) : (
-          <Composer
-            variant={isWelcome ? "floating" : "docked"}
-            isRunning={isRunning}
-            isDormant={isDormant}
-            disabled={!activeProjectId}
-            projectId={activeProjectId}
-            sessionId={activeSessionId}
-            draftSessionId={draftSessionId}
-            focusTrigger={draftFocusRevision}
-            currentModel={sessionState?.model ?? null}
-            thinkingLevel={sessionState?.thinkingLevel}
-            availableThinkingLevels={sessionState?.availableThinkingLevels}
-            permissionMode={activeSessionId ? (sessionState?.permissionMode ?? "default") : draftPermissionMode}
-            contextUsage={sessionState?.contextUsage}
-            slashCommands={slashCommands}
-            allowReferenceFiles={isWelcome}
-            onSelectModel={(provider, modelId) => selectModel(provider, modelId)}
-            onSelectThinkingLevel={(level) => setThinkingLevel(level)}
-            onSelectPermissionMode={(mode) => setPermissionMode(mode)}
-            onSend={(input) => sendPrompt(input)}
-            onCompact={(instructions) => compactSession(instructions)}
-            onAbort={abortRun}
-          />
+          <Composer variant={isWelcome ? "floating" : "docked"} isRunning={!isArchived && sessionState?.status === "running"} isDormant={!isArchived && connectionStatus === "dormant"}
+            disabled={!activeProjectId} projectId={activeProjectId} sessionId={activeSessionId} draftSessionId={draftSessionId} focusTrigger={draftFocusRevision}
+            currentModel={sessionState?.model ?? null} thinkingLevel={sessionState?.thinkingLevel} availableThinkingLevels={sessionState?.availableThinkingLevels}
+            permissionMode={activeSessionId ? (sessionState?.permissionMode ?? "default") : draftPermissionMode} contextUsage={sessionState?.contextUsage}
+            slashCommands={slashCommands} allowReferenceFiles={isWelcome} onSelectModel={(p, m) => actions.selectModel(p, m)}
+            onSelectThinkingLevel={(l) => actions.setThinkingLevel(l)} onSelectPermissionMode={(m) => actions.setPermissionMode(m)}
+            onSend={(i) => actions.sendPrompt(i)} onCompact={(c) => actions.compactSession(c)} onAbort={actions.abortRun} />
         )}
       </div>
     </GlassPanel>

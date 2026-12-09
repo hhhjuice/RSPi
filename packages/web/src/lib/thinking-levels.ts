@@ -9,18 +9,3 @@ export const THINKING_LEVEL_META: Record<ThinkingLevel, { label: string; shortLa
   xhigh: { label: "极高", shortLabel: "极高", hint: "更充分的多步推理与核验" },
   max: { label: "最大", shortLabel: "最大", hint: "最大推理深度" },
 };
-
-export const ALL_THINKING_LEVELS: readonly ThinkingLevel[] = [
-  "off",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-];
-
-export function formatThinkingLevel(level: ThinkingLevel | undefined): string {
-  if (!level) return "";
-  return THINKING_LEVEL_META[level]?.label ?? level;
-}

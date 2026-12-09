@@ -4,28 +4,23 @@ import type { MapSettingsResponse, TiandituStyle, TiandituTokenSource } from "@/
 export type BasemapKind = "none" | "osm" | "tianditu";
 export type OnlineMapStyle = "img" | "vec";
 export type { TiandituStyle, TiandituTokenSource };
+export type Bounds = [number, number, number, number];
 
-function envTiandituToken(): string | null {
-  const raw = import.meta.env.VITE_TIANDITU_TOKEN;
-  return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+export interface MapViewDetails {
+  viewId: string; assetId: string; parentAssetId: string; path: string;
+  width: number; height: number; bbox: Bounds; pixelWindow: Bounds;
+  crs: string | null; frame: "pixel" | "projected" | "geographic";
 }
 
 export interface MapLayerItem {
-  id: string;
-  name: string;
-  kind: "raster" | "vector" | "view";
-  visible: boolean;
-  opacity: number;
-  order: number;
-  filePath?: string;
-  viewMetadata?: MapViewDetails;
+  id: string; name: string; kind: "raster" | "vector" | "view";
+  visible: boolean; opacity: number; order: number; filePath?: string; viewMetadata?: MapViewDetails;
 }
 
 export interface MapStoreState {
   layers: MapLayerItem[];
   focusedLayerId?: string;
   focusRevision: number;
-  focusLayer(id: string): void;
   basemap: BasemapKind;
   onlineStyle: OnlineMapStyle;
   tiandituToken: string | null;
@@ -33,7 +28,8 @@ export interface MapStoreState {
   tiandituStyle: TiandituStyle;
   defaultTiandituStyle: TiandituStyle;
   tiandituLoaded: boolean;
-  focusBboxWgs84: [number, number, number, number] | null;
+  focusBboxWgs84: Bounds | null;
+  focusLayer(id: string): void;
   upsertLayer(layer: MapLayerItem): void;
   removeLayer(id: string): void;
   removeLayersByPath(path: string): void;
@@ -45,277 +41,99 @@ export interface MapStoreState {
   setOnlineStyle(style: OnlineMapStyle): void;
   setTiandituStyle(style: TiandituStyle): void;
   applyMapSettings(settings: MapSettingsResponse, options?: { syncDefaultStyle?: boolean }): void;
-  focusBbox(bbox: [number, number, number, number] | null): void;
+  focusBbox(bbox: Bounds | null): void;
   reset(): void;
   resetSettings(): void;
 }
 
-function clampOpacity(value: number): number {
-  if (!Number.isFinite(value)) return 1;
-  return Math.max(0, Math.min(1, value));
-}
-
-const initialEnvToken = envTiandituToken();
+const envToken = () => { const raw = import.meta.env.VITE_TIANDITU_TOKEN; return typeof raw === "string" && raw.trim() ? raw.trim() : null; };
+const clampOpacity = (v: number) => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 1);
+const initialToken = envToken();
 
 export const useMapStore = create<MapStoreState>((set) => ({
-  layers: [],
-  basemap: "none",
-  onlineStyle: "img",
-  tiandituToken: initialEnvToken,
-  tiandituTokenSource: initialEnvToken ? "env" : "none",
-  tiandituStyle: "img",
-  defaultTiandituStyle: "img",
-  tiandituLoaded: false,
-  focusBboxWgs84: null,
+  layers: [], focusRevision: 0, basemap: "none", onlineStyle: "img",
+  tiandituToken: initialToken, tiandituTokenSource: initialToken ? "env" : "none",
+  tiandituStyle: "img", defaultTiandituStyle: "img", tiandituLoaded: false, focusBboxWgs84: null,
 
-  focusRevision: 0,
-  focusLayer(id) {
-    set((state) => ({ focusedLayerId: id, focusRevision: state.focusRevision + 1 }));
-  },
-
-  upsertLayer(layer) {
-    set((state) => {
-      const normalized = { ...layer, opacity: clampOpacity(layer.opacity) };
-      const exists = state.layers.some((item) => item.id === layer.id);
-      const layers = exists
-        ? state.layers.map((item) => (item.id === layer.id ? normalized : item))
-        : [...state.layers, normalized];
-      return { layers: layers.sort((a, b) => a.order - b.order) };
-    });
-  },
-
-  removeLayer(id) {
-    set((state) => {
-      const layers = state.layers.filter((item) => item.id !== id);
-      const wasFocused = state.focusedLayerId === id;
-      const nextFocused = wasFocused ? layers.at(-1)?.id : state.focusedLayerId;
-      return {
-        layers,
-        focusedLayerId: nextFocused,
-        focusRevision: wasFocused || layers.length === 0 ? state.focusRevision + 1 : state.focusRevision,
-      };
-    });
-  },
-
-  removeLayersByPath(path) {
-    set((state) => {
-      const layers = state.layers.filter(
-        (item) => item.filePath !== path && item.viewMetadata?.path !== path,
-      );
-      if (layers.length === state.layers.length) return state;
-      const focusedStillPresent = layers.some((item) => item.id === state.focusedLayerId);
-      return {
-        layers,
-        focusedLayerId: focusedStillPresent ? state.focusedLayerId : layers.at(-1)?.id,
-        focusRevision: state.focusRevision + 1,
-      };
-    });
-  },
-
-  clearLayers() {
-    set((state) => ({
-      layers: [],
-      focusedLayerId: undefined,
-      focusRevision: state.focusRevision + 1,
-      focusBboxWgs84: null,
-    }));
-  },
-
-  toggleLayer(id) {
-    set((state) => ({
-      layers: state.layers.map((item) => (item.id === id ? { ...item, visible: !item.visible } : item)),
-    }));
-  },
-
-  setOpacity(id, opacity) {
-    const clamped = clampOpacity(opacity);
-    set((state) => ({
-      layers: state.layers.map((item) => (item.id === id ? { ...item, opacity: clamped } : item)),
-    }));
-  },
-
-  reorderLayers(orderedIds) {
-    set((state) => {
-      const byId = new Map(state.layers.map((layer) => [layer.id, layer]));
-      const reordered: MapLayerItem[] = [];
-      for (const id of orderedIds) {
-        const layer = byId.get(id);
-        if (layer) {
-          reordered.push({ ...layer, order: reordered.length });
-          byId.delete(id);
-        }
-      }
-      for (const remaining of byId.values()) {
-        reordered.push({ ...remaining, order: reordered.length });
-      }
-      return { layers: reordered };
-    });
-  },
-
-  setBasemap(basemap) {
-    set({ basemap });
-  },
-
-  setOnlineStyle(style) {
-    set({ onlineStyle: style });
-  },
-
-  setTiandituStyle(style) {
-    set({ tiandituStyle: style });
-  },
-
-  applyMapSettings(settings, options) {
-    set((state) => {
-      const serverToken = settings.tiandituToken?.trim() || null;
-      const fallbackToken = envTiandituToken();
-      const effectiveToken = serverToken ?? fallbackToken;
-      const effectiveSource: TiandituTokenSource = serverToken
-        ? settings.tiandituTokenSource === "config"
-          ? "config"
-          : "env"
-        : fallbackToken
-          ? "env"
-          : "none";
-      const nextStyle =
-        options?.syncDefaultStyle || !state.tiandituLoaded
-          ? settings.tiandituStyle
-          : state.tiandituStyle;
-      const nextBasemap = !effectiveToken && state.basemap === "tianditu" ? "none" : state.basemap;
-      return {
-        tiandituToken: effectiveToken,
-        tiandituTokenSource: effectiveSource,
-        defaultTiandituStyle: settings.tiandituStyle,
-        tiandituStyle: nextStyle,
-        tiandituLoaded: true,
-        basemap: nextBasemap,
-      };
-    });
-  },
-
-  focusBbox(bbox) {
-    set({ focusBboxWgs84: bbox });
-  },
-
-  reset() {
-    set((state) => ({
-      layers: [],
-      focusedLayerId: undefined,
-      focusRevision: 0,
-      basemap: "none",
-      onlineStyle: "img",
-      tiandituStyle: state.defaultTiandituStyle,
-      focusBboxWgs84: null,
-    }));
-  },
-
-  resetSettings() {
-    const fallback = envTiandituToken();
-    set({
-      tiandituToken: fallback,
-      tiandituTokenSource: fallback ? "env" : "none",
-      tiandituStyle: "img",
-      defaultTiandituStyle: "img",
-      tiandituLoaded: false,
-    });
-  },
+  focusLayer: (id) => set((s) => ({ focusedLayerId: id, focusRevision: s.focusRevision + 1 })),
+  upsertLayer: (layer) => set((s) => {
+    const norm = { ...layer, opacity: clampOpacity(layer.opacity) };
+    const layers = s.layers.some((x) => x.id === layer.id)
+      ? s.layers.map((x) => (x.id === layer.id ? norm : x))
+      : [...s.layers, norm];
+    return { layers: layers.sort((a, b) => a.order - b.order) };
+  }),
+  removeLayer: (id) => set((s) => {
+    const layers = s.layers.filter((x) => x.id !== id);
+    const wasFocused = s.focusedLayerId === id;
+    return { layers, focusedLayerId: wasFocused ? layers.at(-1)?.id : s.focusedLayerId, focusRevision: wasFocused || !layers.length ? s.focusRevision + 1 : s.focusRevision };
+  }),
+  removeLayersByPath: (path) => set((s) => {
+    const layers = s.layers.filter((x) => x.filePath !== path && x.viewMetadata?.path !== path);
+    if (layers.length === s.layers.length) return s;
+    const keep = layers.some((x) => x.id === s.focusedLayerId);
+    return { layers, focusedLayerId: keep ? s.focusedLayerId : layers.at(-1)?.id, focusRevision: s.focusRevision + 1 };
+  }),
+  clearLayers: () => set((s) => ({ layers: [], focusedLayerId: undefined, focusRevision: s.focusRevision + 1, focusBboxWgs84: null })),
+  toggleLayer: (id) => set((s) => ({ layers: s.layers.map((x) => (x.id === id ? { ...x, visible: !x.visible } : x)) })),
+  setOpacity: (id, opacity) => set((s) => ({ layers: s.layers.map((x) => (x.id === id ? { ...x, opacity: clampOpacity(opacity) } : x)) })),
+  reorderLayers: (orderedIds) => set((s) => {
+    const byId = new Map(s.layers.map((l) => [l.id, l]));
+    const next: MapLayerItem[] = [];
+    for (const id of orderedIds) { const l = byId.get(id); if (l) { next.push({ ...l, order: next.length }); byId.delete(id); } }
+    for (const rem of byId.values()) next.push({ ...rem, order: next.length });
+    return { layers: next };
+  }),
+  setBasemap: (basemap) => set({ basemap }),
+  setOnlineStyle: (onlineStyle) => set({ onlineStyle }),
+  setTiandituStyle: (tiandituStyle) => set({ tiandituStyle }),
+  applyMapSettings: (settings, options) => set((s) => {
+    const srv = settings.tiandituToken?.trim() || null;
+    const fb = envToken();
+    const token = srv ?? fb;
+    const source: TiandituTokenSource = srv ? (settings.tiandituTokenSource === "config" ? "config" : "env") : fb ? "env" : "none";
+    return {
+      tiandituToken: token, tiandituTokenSource: source, defaultTiandituStyle: settings.tiandituStyle,
+      tiandituStyle: options?.syncDefaultStyle || !s.tiandituLoaded ? settings.tiandituStyle : s.tiandituStyle,
+      tiandituLoaded: true, basemap: !token && s.basemap === "tianditu" ? "none" : s.basemap,
+    };
+  }),
+  focusBbox: (focusBboxWgs84) => set({ focusBboxWgs84 }),
+  reset: () => set((s) => ({ layers: [], focusedLayerId: undefined, focusRevision: 0, basemap: "none", onlineStyle: "img", tiandituStyle: s.defaultTiandituStyle, focusBboxWgs84: null })),
+  resetSettings: () => { const fb = envToken(); set({ tiandituToken: fb, tiandituTokenSource: fb ? "env" : "none", tiandituStyle: "img", defaultTiandituStyle: "img", tiandituLoaded: false }); },
 }));
 
-export type Bounds = [number, number, number, number];
-export interface MapViewDetails {
-  viewId: string;
-  assetId: string;
-  parentAssetId: string;
-  path: string;
-  width: number;
-  height: number;
-  bbox: Bounds;
-  pixelWindow: Bounds;
-  crs: string | null;
-  frame: "pixel" | "projected" | "geographic";
-}
-
-export function validBounds(value: unknown): value is Bounds {
-  return Array.isArray(value) && value.length === 4 && value.every(Number.isFinite);
-}
+export const validBounds = (v: unknown): v is Bounds => Array.isArray(v) && v.length === 4 && v.every(Number.isFinite);
 
 export function openMapView(details: unknown): boolean {
   if (!details || typeof details !== "object") return false;
-  const view = details as MapViewDetails;
+  const v = details as MapViewDetails;
   if (
-    ![view.viewId, view.assetId, view.parentAssetId, view.path].every(
-      (key) => typeof key === "string" && key.length > 0,
-    ) ||
-    !validBounds(view.bbox) ||
-    !validBounds(view.pixelWindow) ||
-    !view.width ||
-    !view.height ||
-    !["pixel", "geographic", "projected"].includes(view.frame) ||
-    !(view.crs === null || /^EPSG:\d+$/.test(view.crs))
-  )
-    return false;
-  const state = useMapStore.getState();
-  const id = view.assetId;
-  state.upsertLayer({
-    id,
-    name: view.path.split("/").at(-1)!,
-    kind: "view",
-    filePath: view.path,
-    viewMetadata: view,
-    visible: true,
-    opacity: 1,
-    order: state.layers.find((layer) => layer.id === id)?.order ?? state.layers.length,
+    ![v.viewId, v.assetId, v.parentAssetId, v.path].every((k) => typeof k === "string" && k.length > 0) ||
+    !validBounds(v.bbox) || !validBounds(v.pixelWindow) || !v.width || !v.height ||
+    !["pixel", "geographic", "projected"].includes(v.frame) || !(v.crs === null || /^EPSG:\d+$/.test(v.crs))
+  ) return false;
+  const s = useMapStore.getState();
+  s.upsertLayer({
+    id: v.assetId, name: v.path.split("/").at(-1)!, kind: "view", filePath: v.path, viewMetadata: v,
+    visible: true, opacity: 1, order: s.layers.find((l) => l.id === v.assetId)?.order ?? s.layers.length,
   });
-  state.focusLayer(id);
+  s.focusLayer(v.assetId);
   return true;
 }
 
+const FILE_KIND_RULES: ReadonlyArray<[RegExp, MapLayerItem["kind"]]> = [
+  [/\.(geojson|json)$/i, "vector"],
+  [/\.(png|jpe?g|webp|bmp|gif)$/i, "view"],
+  [/\.tiff?$/i, "raster"],
+];
+
 export function openMapFile(path: string): "opened" | "unsupported" {
-  const name = path.split("/").at(-1) ?? path;
-  const state = useMapStore.getState();
+  const kind = FILE_KIND_RULES.find(([rx]) => rx.test(path))?.[1];
+  if (!kind) return "unsupported";
+  const s = useMapStore.getState();
   const id = `file:${path}`;
-  const order = state.layers.find((layer) => layer.id === id)?.order ?? state.layers.length;
-
-  if (/\.(geojson|json)$/i.test(path)) {
-    state.upsertLayer({
-      id,
-      name,
-      kind: "vector",
-      filePath: path,
-      visible: true,
-      opacity: 1,
-      order,
-    });
-    state.focusLayer(id);
-    return "opened";
-  }
-
-  if (/\.(png|jpe?g|webp|bmp|gif)$/i.test(path)) {
-    state.upsertLayer({
-      id,
-      name,
-      kind: "view",
-      filePath: path,
-      visible: true,
-      opacity: 1,
-      order,
-    });
-    state.focusLayer(id);
-    return "opened";
-  }
-
-  if (/\.tiff?$/i.test(path)) {
-    state.upsertLayer({
-      id,
-      name,
-      kind: "raster",
-      filePath: path,
-      visible: true,
-      opacity: 1,
-      order,
-    });
-    state.focusLayer(id);
-    return "opened";
-  }
-
-  return "unsupported";
+  s.upsertLayer({ id, name: path.split("/").at(-1) ?? path, kind, filePath: path, visible: true, opacity: 1, order: s.layers.find((l) => l.id === id)?.order ?? s.layers.length });
+  s.focusLayer(id);
+  return "opened";
 }

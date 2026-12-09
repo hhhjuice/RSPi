@@ -1,20 +1,12 @@
 import type { Plan, SessionEntry } from "@rspi/protocol";
 import { create } from "zustand";
 import type { RestApi, TaskDetail, TaskSummary } from "@/protocol/rest";
-
 import { currentRevision, reconcileRecord, reconcileRows, type ProjectRevision } from "./project-revision";
 
-export interface ReportSummary {
-  path: string;
-  summary: string;
-  artifacts?: string[];
-}
-
+export interface ReportSummary { path: string; summary: string; artifacts?: string[]; }
 export interface PlanStoreState {
-  tasks: TaskSummary[];
-  activeTaskId: string | null;
-  plansByTaskId: Record<string, Plan>;
-  reportsByTaskId: Record<string, ReportSummary>;
+  tasks: TaskSummary[]; activeTaskId: string | null;
+  plansByTaskId: Record<string, Plan>; reportsByTaskId: Record<string, ReportSummary>;
   hydrateTasks(tasks: readonly TaskSummary[], revision?: ProjectRevision): void;
   setTaskDetail(detail: TaskDetail, revision?: ProjectRevision): void;
   applyEntry(entry: SessionEntry, revision?: ProjectRevision): void;
@@ -22,101 +14,54 @@ export interface PlanStoreState {
   reset(): void;
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function parseReport(data: Record<string, unknown>): ReportSummary | undefined {
-  if (typeof data.path !== "string") return;
-  return {
-    path: data.path,
-    summary: typeof data.summary === "string" ? data.summary : "",
-    ...(Array.isArray(data.artifacts)
-      ? { artifacts: data.artifacts.filter((path): path is string => typeof path === "string") }
-      : {}),
-  };
-}
-
-function upsertTask(tasks: TaskSummary[], next: TaskSummary, revision: ProjectRevision): TaskSummary[] {
-  const previous = tasks.find(t => t.taskId === next.taskId);
-  const accepted = reconcileRecord(previous, next, revision);
-  if (!previous) return [accepted, ...tasks];
-  return accepted === previous ? tasks : tasks.map(t => t === previous ? accepted : t);
-}
+const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+const parseReport = (d: Record<string, unknown>): ReportSummary | undefined => typeof d.path !== "string" ? undefined : {
+  path: d.path, summary: typeof d.summary === "string" ? d.summary : "",
+  ...(Array.isArray(d.artifacts) ? { artifacts: d.artifacts.filter((p): p is string => typeof p === "string") } : {}),
+};
+const upsertTask = (tasks: TaskSummary[], next: TaskSummary, rev: ProjectRevision) => {
+  const prev = tasks.find((t) => t.taskId === next.taskId);
+  const acc = reconcileRecord(prev, next, rev);
+  return !prev ? [acc, ...tasks] : acc === prev ? tasks : tasks.map((t) => (t === prev ? acc : t));
+};
 
 export const usePlanStore = create<PlanStoreState>((set) => ({
-  tasks: [],
-  activeTaskId: null,
-  plansByTaskId: {},
-  reportsByTaskId: {},
-
-  hydrateTasks(tasks, revision) {
-    set(state => {
-      const rows = reconcileRows(revision ? state.tasks : [], tasks, task => task.taskId, revision ?? currentRevision());
-      return {
-        tasks: rows,
-        activeTaskId: rows.some(task => task.taskId === state.activeTaskId) ? state.activeTaskId : (rows[0]?.taskId ?? null),
-      };
-    });
-  },
-
-  setTaskDetail(detail, revision = currentRevision()) {
-    const { taskId, goal, status, plan, manifest } = detail;
-    const report = isObject(manifest) && isObject(manifest.report) ? parseReport(manifest.report) : undefined;
-    set(state => ({
-      tasks: upsertTask(state.tasks, { taskId, goal, status }, revision),
-      reportsByTaskId: report
-        ? { ...state.reportsByTaskId, [taskId]: reconcileRecord(state.reportsByTaskId[taskId], report, revision) }
-        : state.reportsByTaskId,
-      plansByTaskId: plan
-        ? { ...state.plansByTaskId, [taskId]: reconcileRecord(state.plansByTaskId[taskId], plan, revision) }
-        : state.plansByTaskId,
+  tasks: [], activeTaskId: null, plansByTaskId: {}, reportsByTaskId: {},
+  hydrateTasks: (tasks, rev) => set((s) => {
+    const rows = reconcileRows(rev ? s.tasks : [], tasks, (t) => t.taskId, rev ?? currentRevision());
+    return { tasks: rows, activeTaskId: rows.some((t) => t.taskId === s.activeTaskId) ? s.activeTaskId : (rows[0]?.taskId ?? null) };
+  }),
+  setTaskDetail: ({ taskId, goal, status, plan, manifest }, rev = currentRevision()) => {
+    const report = isObj(manifest) && isObj(manifest.report) ? parseReport(manifest.report) : undefined;
+    set((s) => ({
+      tasks: upsertTask(s.tasks, { taskId, goal, status }, rev),
+      reportsByTaskId: report ? { ...s.reportsByTaskId, [taskId]: reconcileRecord(s.reportsByTaskId[taskId], report, rev) } : s.reportsByTaskId,
+      plansByTaskId: plan ? { ...s.plansByTaskId, [taskId]: reconcileRecord(s.plansByTaskId[taskId], plan, rev) } : s.plansByTaskId,
     }));
   },
-
-  applyEntry(entry, revision = currentRevision()) {
-    if (entry.type !== "custom" || !isObject(entry.data)) return;
+  applyEntry: (entry, rev = currentRevision()) => {
+    if (entry.type !== "custom" || !isObj(entry.data) || typeof entry.data.taskId !== "string") return;
     const { taskId, goal, status } = entry.data;
-    if (typeof taskId !== "string") return;
     if (entry.customType === "rspi-report") {
       const report = parseReport(entry.data);
-      if (report) set(state => ({
-        reportsByTaskId: { ...state.reportsByTaskId, [taskId]: reconcileRecord(state.reportsByTaskId[taskId], report, revision) },
-      }));
+      if (report) set((s) => ({ reportsByTaskId: { ...s.reportsByTaskId, [taskId]: reconcileRecord(s.reportsByTaskId[taskId], report, rev) } }));
       return;
     }
-    if (typeof status !== "string" || !["rspi-plan", "rspi-task"].includes(entry.customType)) return;
-    const plan = entry.customType === "rspi-plan" ? entry.data as unknown as Plan : undefined;
+    if (typeof status !== "string" || (entry.customType !== "rspi-plan" && entry.customType !== "rspi-task")) return;
+    const plan = entry.customType === "rspi-plan" ? (entry.data as unknown as Plan) : undefined;
     if (plan && !Array.isArray(plan.steps)) return;
-    set(state => {
-      const previous = state.tasks.find(t => t.taskId === taskId);
-      const summary = { taskId, goal: typeof goal === "string" ? goal : previous?.goal ?? taskId, status };
-      return {
-        activeTaskId: revision.order > 0 && (plan || status === "running") ? taskId : state.activeTaskId ?? taskId,
-        tasks: upsertTask(state.tasks, summary, revision),
-        plansByTaskId: plan
-          ? { ...state.plansByTaskId, [taskId]: reconcileRecord(state.plansByTaskId[taskId], plan, revision) }
-          : state.plansByTaskId,
-      };
-    });
+    set((s) => ({
+      activeTaskId: rev.order > 0 && (plan || status === "running") ? taskId : (s.activeTaskId ?? taskId),
+      tasks: upsertTask(s.tasks, { taskId, goal: typeof goal === "string" ? goal : (s.tasks.find((t) => t.taskId === taskId)?.goal ?? taskId), status }, rev),
+      plansByTaskId: plan ? { ...s.plansByTaskId, [taskId]: reconcileRecord(s.plansByTaskId[taskId], plan, rev) } : s.plansByTaskId,
+    }));
   },
-
-  setActiveTask(taskId) {
-    set({ activeTaskId: taskId });
-  },
-
-  reset() {
-    set({
-      tasks: [],
-      activeTaskId: null,
-      plansByTaskId: {},
-      reportsByTaskId: {},
-    });
-  },
+  setActiveTask: (activeTaskId) => set({ activeTaskId }),
+  reset: () => set({ tasks: [], activeTaskId: null, plansByTaskId: {}, reportsByTaskId: {} }),
 }));
 
 export async function loadTaskDetail(api: Pick<RestApi, "getTask">, projectId: string, taskId: string, isCurrent: () => boolean) {
-  const atRequest = currentRevision();
+  const atReq = currentRevision();
   const detail = await api.getTask(projectId, taskId);
-  if (isCurrent()) usePlanStore.getState().setTaskDetail(detail, atRequest);
+  if (isCurrent()) usePlanStore.getState().setTaskDetail(detail, atReq);
 }

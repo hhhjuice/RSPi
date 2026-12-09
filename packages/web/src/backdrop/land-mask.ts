@@ -1,12 +1,7 @@
-/**
- * 世界陆地二值掩膜（Miller 圆柱投影，1024×512）。
- * 由 scripts/gen-land-mask.mjs 基于 Natural Earth 110m（world-atlas）离线生成，运行时零依赖。
- */
-
 export const LAND_MASK_WIDTH = 1024;
 export const LAND_MASK_HEIGHT = 512;
 
-// 交替行程编码（从 0=海洋 开始，LEB128 变长整数）后 Base64 编码
+// Natural Earth 110m (Miller 1024×512) 交替行程编码 (LEB128 + Base64)
 const ENCODED_RLE = [
   "mJsCC+4HJfkGBVAGBSvfBi07PtYGODBGyQYFAzwrSMcGCQE8IAIJRcQGSQ4LBwkFK9cGTAkXARICNwcEvAZGDDIBQAwOogZDDnIF",
   "F6MGRAtxAhyWBgcGQQiRAbICB94DCwY8CJABtwECegzaAxAGNgiQAW4BPwkBB3UQ1wMWEyIHkQFjCQIJPQl2FdQDGgIIAyQHiQFq",
@@ -97,42 +92,21 @@ const ENCODED_RLE = [
 
 let cachedMask: Uint8Array | null = null;
 
-function decodeBase64(b64: string): Uint8Array {
-  const binary = atob(b64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
-
-/** 解码并返回长度 524288 的 Uint8Array（1=陆地，0=海洋）。结果带缓存。 */
 export function decodeLandMask(): Uint8Array {
   if (cachedMask) return cachedMask;
-  const bytes = decodeBase64(ENCODED_RLE);
+  const bin = atob(ENCODED_RLE);
   const total = LAND_MASK_WIDTH * LAND_MASK_HEIGHT;
   const mask = new Uint8Array(total);
-  let pos = 0;
-  let idx = 0;
-  let value = 0;
-
-  while (idx < bytes.length && pos < total) {
-    let run = 0;
-    let shift = 0;
-    while (idx < bytes.length) {
-      const byte = bytes[idx++];
-      run |= (byte & 0x7f) << shift;
-      if ((byte & 0x80) === 0) break;
+  for (let idx = 0, pos = 0, val = 0; idx < bin.length && pos < total; val ^= 1) {
+    let run = 0, shift = 0;
+    while (idx < bin.length) {
+      const b = bin.charCodeAt(idx++);
+      run |= (b & 0x7f) << shift;
+      if ((b & 0x80) === 0) break;
       shift += 7;
     }
-    if (value === 1 && run > 0) {
-      const end = Math.min(total, pos + run);
-      mask.fill(1, pos, end);
-    }
+    if (val === 1 && run > 0) mask.fill(1, pos, Math.min(total, pos + run));
     pos += run;
-    value = value === 0 ? 1 : 0;
   }
-
-  cachedMask = mask;
-  return mask;
+  return (cachedMask = mask);
 }

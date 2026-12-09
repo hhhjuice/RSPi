@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { GlassPanel } from "@/components/ui/glass-panel";
 import { UiRequestModal } from "@/dialogs/ui-request-modal";
 import { subscribeSystemTheme } from "@/stores/appearance-store";
+import { useChatStore } from "@/stores/chat-store";
 import { fitWorkspaceWidth, useLayoutStore } from "@/stores/layout-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useUiRequestStore } from "@/stores/ui-request-store";
@@ -13,29 +14,18 @@ import { ResizeHandle } from "./resize-handle";
 import { SessionSidebar } from "./session-sidebar";
 import { SettingsModal } from "./settings-modal";
 import { ToastHost } from "./toast-host";
-import { useStage } from "./use-stage";
 import { WorkspacePanel, type WorkspaceTabId } from "./workspace-panel";
 
-export interface AppProps {
-  autoBootstrap?: boolean;
-}
-
-/** 窗口尺寸变化时触发重渲染，以便按可用宽度重新夹取工作区宽度。 */
-function useViewportWidth(): number {
-  const [width, setWidth] = useState(() => (typeof window === "undefined" ? 0 : window.innerWidth));
-  useEffect(() => {
-    const handleResize = () => setWidth(window.innerWidth);
-    window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
-  }, []);
-  return width;
-}
+export interface AppProps { autoBootstrap?: boolean; }
+export type Stage = "welcome" | "workspace";
 
 export function App({ autoBootstrap = true }: AppProps) {
   const bootstrap = useSessionStore((s) => s.bootstrap);
   const dispose = useSessionStore((s) => s.dispose);
   const respondUi = useSessionStore((s) => s.respondUi);
   const authRequired = useSessionStore((s) => s.authRequired);
+  const activeSessionId = useSessionStore((s) => s.activeSessionId);
+  const hasItems = useChatStore((s) => s.items.length > 0);
   const windowTitle = useUiRequestStore((s) => s.windowTitle);
 
   const sidebarWidth = useLayoutStore((s) => s.sidebarWidth);
@@ -48,43 +38,35 @@ export function App({ autoBootstrap = true }: AppProps) {
   const resetWorkspaceWidth = useLayoutStore((s) => s.resetWorkspaceWidth);
   const setWorkspaceCollapsed = useLayoutStore((s) => s.setWorkspaceCollapsed);
 
-  const stage = useStage();
+  const stage: Stage = activeSessionId || hasItems ? "workspace" : "welcome";
   const [activeTab, setActiveTab] = useState<WorkspaceTabId>("map");
+  const [, setVw] = useState(() => (typeof window === "undefined" ? 0 : window.innerWidth));
 
-  // 订阅系统深浅色切换
   useEffect(() => subscribeSystemTheme(), []);
-
-  // 订阅窗口宽度：变化时重新计算工作区可用宽度，避免对话栏被挤压
-  useViewportWidth();
-  const fittedWorkspaceWidth = fitWorkspaceWidth(workspaceWidth, sidebarWidth, sidebarCollapsed);
-
+  useEffect(() => {
+    const onResize = () => setVw(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   useEffect(() => {
     if (!autoBootstrap) return;
     void bootstrap();
-    return () => {
-      dispose();
-    };
+    return () => dispose();
   }, [autoBootstrap, bootstrap, dispose]);
+  useEffect(() => { if (windowTitle) document.title = windowTitle; }, [windowTitle]);
 
-  useEffect(() => {
-    if (windowTitle) document.title = windowTitle;
-  }, [windowTitle]);
+  const fittedWidth = fitWorkspaceWidth(workspaceWidth, sidebarWidth, sidebarCollapsed);
 
   if (authRequired) {
     return (
       <div className="relative flex h-full w-full items-center justify-center overflow-hidden p-6 text-foreground">
         <OceanBackdrop stage="welcome" />
-        <GlassPanel
-          strength="strong"
-          className="relative z-10 flex w-full max-w-sm flex-col items-center gap-8 rounded-4xl p-10 text-center"
-        >
+        <GlassPanel strength="strong" className="relative z-10 flex w-full max-w-sm flex-col items-center gap-8 rounded-4xl p-10 text-center">
           <div className="flex flex-col items-center gap-4">
             <KeyRound className="text-primary" />
             <h1 className="text-lg font-semibold text-foreground">需要访问口令</h1>
           </div>
-          <Button className="w-full" onClick={() => void bootstrap()}>
-            重新验证
-          </Button>
+          <Button className="w-full" onClick={() => void bootstrap()}>重新验证</Button>
         </GlassPanel>
       </div>
     );
@@ -93,48 +75,21 @@ export function App({ autoBootstrap = true }: AppProps) {
   return (
     <div className="relative h-full w-full overflow-hidden text-foreground">
       <OceanBackdrop stage={stage} />
-
-      <div
-        className={stage === "welcome"
-          ? "pointer-events-none relative z-10 flex h-full w-full"
-          : "relative z-10 flex h-full w-full overflow-hidden p-3"}
-      >
+      <div className={stage === "welcome" ? "pointer-events-none relative z-10 flex h-full w-full" : "relative z-10 flex h-full w-full overflow-hidden p-3"}>
         {stage === "workspace" && !sidebarCollapsed && (
           <>
             <SessionSidebar width={sidebarWidth} />
-            <ResizeHandle
-              direction="right"
-              label="调节左侧对话栏宽度"
-              currentWidth={sidebarWidth}
-              onResize={setSidebarWidth}
-              onReset={resetSidebarWidth}
-            />
+            <ResizeHandle direction="right" label="调节左侧对话栏宽度" currentWidth={sidebarWidth} onResize={setSidebarWidth} onReset={resetSidebarWidth} />
           </>
         )}
-
         <ChatPane stage={stage} />
-
         {stage === "workspace" && !workspaceCollapsed && (
-          <ResizeHandle
-            direction="left"
-            label="调节右侧工作面板宽度"
-            currentWidth={fittedWorkspaceWidth}
-            onResize={setWorkspaceWidth}
-            onReset={resetWorkspaceWidth}
-          />
+          <ResizeHandle direction="left" label="调节右侧工作面板宽度" currentWidth={fittedWidth} onResize={setWorkspaceWidth} onReset={resetWorkspaceWidth} />
         )}
-
         {stage === "workspace" && (
-          <WorkspacePanel
-            width={fittedWorkspaceWidth}
-            collapsed={workspaceCollapsed}
-            onCollapsedChange={setWorkspaceCollapsed}
-            activeTab={activeTab}
-            onTabChange={setActiveTab}
-          />
+          <WorkspacePanel width={fittedWidth} collapsed={workspaceCollapsed} onCollapsedChange={setWorkspaceCollapsed} activeTab={activeTab} onTabChange={setActiveTab} />
         )}
       </div>
-
       <SettingsModal />
       <UiRequestModal onRespond={respondUi} />
       <ToastHost />

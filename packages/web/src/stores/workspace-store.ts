@@ -1,6 +1,5 @@
 import { create } from "zustand";
 
-/** Version only the changed file and its ancestors so mounted readers can refetch. */
 interface WorkspaceState {
   versions: Record<string, number>;
   reconnectVersion: number;
@@ -16,27 +15,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   reconnectVersion: 0,
   invalidate(paths, includeDirectories = true) {
     const keys = new Set<string>();
-    for (const path of paths) {
-      if (!includeDirectories) {
-        keys.add(path);
-        continue;
-      }
+    for (const p of paths) {
+      if (!includeDirectories) { keys.add(p); continue; }
       keys.add(".");
-      const parts = path.split("/").filter((part) => part && part !== ".");
+      const parts = p.split("/").filter((seg) => seg && seg !== ".");
       for (let i = 1; i <= parts.length; i++) keys.add(parts.slice(0, i).join("/"));
     }
-    set((state) => {
-      const versions: Record<string, number> = Object.assign(Object.create(null), state.versions);
-      for (const key of keys) versions[key] = (versions[key] ?? 0) + 1;
+    set((s) => {
+      const versions: Record<string, number> = Object.assign(Object.create(null), s.versions);
+      for (const k of keys) versions[k] = (versions[k] ?? 0) + 1;
       return { versions };
     });
   },
   mapRequest: 0,
-  showMap: () => set((state) => ({ mapRequest: state.mapRequest + 1 })),
+  showMap: () => set((s) => ({ mapRequest: s.mapRequest + 1 })),
   fileReference: null,
   insertFile: (path) => set({ fileReference: { path } }),
 }));
 
-export function useWorkspaceVersion(key: string): number {
-  return useWorkspaceStore((s) => s.reconnectVersion + (s.versions[key] ?? 0));
-}
+export const useWorkspaceVersion = (key: string) => useWorkspaceStore((s) => s.reconnectVersion + (s.versions[key] ?? 0));
