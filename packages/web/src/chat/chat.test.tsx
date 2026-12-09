@@ -199,15 +199,15 @@ describe("Composer & Slash Command Popover", () => {
       />,
     );
 
-    // 不再直接暴露底部 /plan 与 /todos 按钮
+    // 不再暴露 /todos 命令或底部 /plan 按钮
     expect(screen.queryByRole("button", { name: "/plan" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "/todos" })).not.toBeInTheDocument();
 
     const input = screen.getByRole("textbox");
     await user.type(input, "/");
     expect(screen.getByRole("listbox", { name: "快捷命令列表" })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /\/compact/ })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /\/plan/ })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /\/todos/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("option", { name: /\/export/ })).not.toBeInTheDocument();
 
     // 按 Esc 关闭面板
@@ -217,7 +217,7 @@ describe("Composer & Slash Command Popover", () => {
     // 模糊筛选 /plan 并回车直接执行
     await user.clear(input);
     await user.type(input, "/pl{Enter}");
-    expect(onSend).toHaveBeenCalledWith({ text: "/plan", attachments: [] });
+    expect(onSend).toHaveBeenCalledWith({ text: "/plan" });
     expect(input).toHaveValue("");
 
     // 输入 /co 选中 /compact 回填，补充保留说明后回车触发 onCompact 而非 onSend
@@ -243,7 +243,7 @@ describe("Composer & Slash Command Popover", () => {
     render(<Composer isRunning={false} isDormant disabled={false} onSend={onSend} onAbort={() => {}} />);
     const input = screen.getByRole("textbox");
     await user.type(input, `${submitted}{Enter}`);
-    expect(onSend).toHaveBeenCalledWith({ text: expected, attachments: [] });
+    expect(onSend).toHaveBeenCalledWith({ text: expected });
     if (source === "edit") {
       await user.clear(input);
       await user.type(input, "后续草稿");
@@ -269,7 +269,7 @@ describe("Composer & Slash Command Popover", () => {
 
     await user.type(input, "/pl{Enter}");
 
-    expect(onSend).toHaveBeenCalledWith({ text: "/plan", attachments: [] });
+    expect(onSend).toHaveBeenCalledWith({ text: "/plan" });
     expect(input).toHaveValue("/plan");
   });
 
@@ -286,7 +286,7 @@ describe("Composer & Slash Command Popover", () => {
     await user.type(textarea, "第一行{Shift>}{Enter}{/Shift}第二行");
     expect(onSend).not.toHaveBeenCalled();
     await user.type(textarea, "{Enter}");
-    expect(onSend).toHaveBeenCalledWith({ text: "第一行\n第二行", attachments: [] });
+    expect(onSend).toHaveBeenCalledWith({ text: "第一行\n第二行" });
 
     useChatStore.setState({ queue: { steering: ["优先看波段 4"], followUp: ["导出报告"] } });
     rerender(
@@ -305,12 +305,12 @@ describe("Composer & Slash Command Popover", () => {
 
     await user.type(textarea, "改成假彩色");
     await user.click(screen.getByRole("button", { name: /插话/ }));
-    expect(onSend).toHaveBeenCalledWith({ text: "改成假彩色", attachments: [], mode: "steer" });
+    expect(onSend).toHaveBeenCalledWith({ text: "改成假彩色", mode: "steer" });
     expect(screen.queryByRole("button", { name: /插话/ })).not.toBeInTheDocument();
 
     await user.type(textarea, "完成后写报告");
     await user.click(screen.getByRole("button", { name: /排队/ }));
-    expect(onSend).toHaveBeenCalledWith({ text: "完成后写报告", attachments: [], mode: "followUp" });
+    expect(onSend).toHaveBeenCalledWith({ text: "完成后写报告", mode: "followUp" });
 
     await user.click(abortButton);
     expect(onAbort).toHaveBeenCalledTimes(1);
@@ -368,7 +368,6 @@ describe("Composer & Slash Command Popover", () => {
     await user.click(screen.getByRole("button", { name: "发送" }));
     expect(onSend).toHaveBeenCalledWith({
       text: "",
-      attachments: [],
       files: ["inputs/scene.tif"],
     });
   });

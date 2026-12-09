@@ -3,7 +3,6 @@ import { Loader2, PanelRightClose } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { GlassPanel } from "@/components/ui/glass-panel";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { AssetPanel } from "@/panels/asset-panel";
 import { FilePanel } from "@/panels/file-panel";
 import { PlanPanel } from "@/panels/plan-panel";
 import { DEFAULT_WORKSPACE_WIDTH } from "@/stores/layout-store";
@@ -18,7 +17,6 @@ const ReportPanel = lazy(() =>
 const tabs = [
   ["map", "地图"],
   ["plan", "计划"],
-  ["assets", "资产"],
   ["files", "文件"],
   ["report", "报告"],
 ] as const;
@@ -31,7 +29,6 @@ export interface WorkspacePanelProps {
   onCollapsedChange?: (collapsed: boolean) => void;
   activeTab: WorkspaceTabId;
   onTabChange: (tab: WorkspaceTabId) => void;
-  onInsertAssetRef?: (assetId: string) => void;
 }
 
 export function WorkspacePanel({
@@ -40,7 +37,6 @@ export function WorkspacePanel({
   onCollapsedChange,
   activeTab,
   onTabChange,
-  onInsertAssetRef,
 }: WorkspacePanelProps) {
   const projectId = useSessionStore((s) => s.activeProjectId);
 
@@ -116,13 +112,6 @@ export function WorkspacePanel({
             >
               {activeTab === "map" && <MapPanel projectId={projectId} />}
               {activeTab === "plan" && <PlanPanel projectId={projectId} />}
-              {activeTab === "assets" && (
-                <AssetPanel
-                  projectId={projectId}
-                  onReference={onInsertAssetRef}
-                  onMap={() => onTabChange("map")}
-                />
-              )}
               {activeTab === "files" && (
                 <FilePanel projectId={projectId} onOpenMap={() => onTabChange("map")} />
               )}

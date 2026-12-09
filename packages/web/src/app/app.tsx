@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { OceanBackdrop } from "@/backdrop/ocean-backdrop";
 import { KeyRound } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { GlassPanel } from "@/components/ui/glass-panel";
 import { UiRequestModal } from "@/dialogs/ui-request-modal";
 import { subscribeSystemTheme } from "@/stores/appearance-store";
-import { useAssetStore } from "@/stores/asset-store";
 import { fitWorkspaceWidth, useLayoutStore } from "@/stores/layout-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useUiRequestStore } from "@/stores/ui-request-store";
@@ -37,14 +36,7 @@ export function App({ autoBootstrap = true }: AppProps) {
   const dispose = useSessionStore((s) => s.dispose);
   const respondUi = useSessionStore((s) => s.respondUi);
   const authRequired = useSessionStore((s) => s.authRequired);
-  const activeProjectId = useSessionStore((s) => s.activeProjectId);
-  const activeSessionId = useSessionStore((s) => s.activeSessionId);
-  const draftSessionId = useSessionStore((s) => s.draftSessionId);
-  const activeSessionArchived = useSessionStore(
-    (s) => Boolean(s.sessions.find((item) => item.id === s.activeSessionId)?.archived),
-  );
   const windowTitle = useUiRequestStore((s) => s.windowTitle);
-  const selectAsset = useAssetStore((s) => s.selectAsset);
 
   const sidebarWidth = useLayoutStore((s) => s.sidebarWidth);
   const sidebarCollapsed = useLayoutStore((s) => s.sidebarCollapsed);
@@ -58,7 +50,6 @@ export function App({ autoBootstrap = true }: AppProps) {
 
   const stage = useStage();
   const [activeTab, setActiveTab] = useState<WorkspaceTabId>("map");
-  const [attachments, setAttachments] = useState<Array<{ assetId: string }>>([]);
 
   // 订阅系统深浅色切换
   useEffect(() => subscribeSystemTheme(), []);
@@ -66,23 +57,6 @@ export function App({ autoBootstrap = true }: AppProps) {
   // 订阅窗口宽度：变化时重新计算工作区可用宽度，避免对话栏被挤压
   useViewportWidth();
   const fittedWorkspaceWidth = fitWorkspaceWidth(workspaceWidth, sidebarWidth, sidebarCollapsed);
-
-  const prevSelectionRef = useRef({ activeProjectId, activeSessionId });
-  useEffect(() => {
-    const prev = prevSelectionRef.current;
-    prevSelectionRef.current = { activeProjectId, activeSessionId };
-    if (prev.activeProjectId === activeProjectId && prev.activeSessionId === activeSessionId) return;
-    // 草稿态 (null) 首次发送落盘为真实会话时保留引用，待发送成功后再清理
-    if (
-      prev.activeProjectId === activeProjectId &&
-      prev.activeSessionId === null &&
-      activeSessionId !== null &&
-      activeSessionId === draftSessionId
-    ) {
-      return;
-    }
-    setAttachments([]);
-  }, [activeProjectId, activeSessionId, draftSessionId]);
 
   useEffect(() => {
     if (!autoBootstrap) return;
@@ -95,33 +69,6 @@ export function App({ autoBootstrap = true }: AppProps) {
   useEffect(() => {
     if (windowTitle) document.title = windowTitle;
   }, [windowTitle]);
-
-  const handleInsertAssetRef = (assetId: string) => {
-    if (activeSessionArchived) {
-      useUiRequestStore.getState().pushNotification("当前对话已归档，请先取消归档", "info");
-      return;
-    }
-    setAttachments((prev) =>
-      prev.some((attachment) => attachment.assetId === assetId)
-        ? prev
-        : [...prev, { assetId }],
-    );
-  };
-
-  const handleRemoveAttachment = (assetId: string) => {
-    setAttachments((prev) => prev.filter((attachment) => attachment.assetId !== assetId));
-  };
-
-  const handleAttachmentsSent = (assetIds: readonly string[]) => {
-    const submitted = attachments.filter((attachment) => assetIds.includes(attachment.assetId));
-    setAttachments((prev) => prev.filter((attachment) => !submitted.includes(attachment)));
-  };
-
-  const handleOpenAsset = (assetId: string) => {
-    selectAsset(assetId);
-    setWorkspaceCollapsed(false);
-    setActiveTab("assets");
-  };
 
   if (authRequired) {
     return (
@@ -165,14 +112,7 @@ export function App({ autoBootstrap = true }: AppProps) {
           </>
         )}
 
-        <ChatPane
-          stage={stage}
-          attachments={attachments.map((attachment) => attachment.assetId)}
-          onRemoveAttachment={handleRemoveAttachment}
-          onAttachmentsSent={handleAttachmentsSent}
-          onOpenAsset={handleOpenAsset}
-          onReferenceAsset={handleInsertAssetRef}
-        />
+        <ChatPane stage={stage} />
 
         {stage === "workspace" && !workspaceCollapsed && (
           <ResizeHandle
@@ -191,7 +131,6 @@ export function App({ autoBootstrap = true }: AppProps) {
             onCollapsedChange={setWorkspaceCollapsed}
             activeTab={activeTab}
             onTabChange={setActiveTab}
-            onInsertAssetRef={handleInsertAssetRef}
           />
         )}
       </div>

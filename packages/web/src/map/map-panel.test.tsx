@@ -1,13 +1,14 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import TileLayer from "ol/layer/Tile.js";
+import Group from "ol/layer/Group.js";
 import VectorLayer from "ol/layer/Vector.js";
 import VectorSource from "ol/source/Vector.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { restApi } from "@/protocol/rest";
-import { useAssetStore } from "@/stores/asset-store";
 import { useLayoutStore } from "@/stores/layout-store";
-import { openMapAsset, useMapStore } from "@/stores/map-store";
+import { openMapFile, useMapStore } from "@/stores/map-store";
+import { useSessionStore } from "@/stores/session-store";
+import { useUiRequestStore } from "@/stores/ui-request-store";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 
 const loadLayerMock = vi.hoisted(() => vi.fn());
@@ -24,15 +25,27 @@ import { MapPanel } from "./map-panel";
 
 describe("MapPanel 底图切换与天地图引导", () => {
   beforeEach(() => {
-    useAssetStore.getState().reset();
     useMapStore.getState().resetSettings();
     useMapStore.getState().reset();
     useLayoutStore.getState().reset();
+    useSessionStore.setState({ activeProjectId: "p1" });
+    useUiRequestStore.getState().resetSessionState();
     useWorkspaceStore.setState({ versions: Object.create(null), reconnectVersion: 0 });
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  test("空地图态仅渲染 1 个「添加影像」按钮", () => {
+    vi.spyOn(restApi, "getMapSettings").mockResolvedValue({
+      tiandituToken: null,
+      tiandituTokenSource: "none",
+      tiandituStyle: "img",
+    });
+
+    render(<MapPanel projectId="p1" />);
+    expect(screen.getAllByRole("button", { name: "添加影像" })).toHaveLength(1);
   });
 
   test("将街道改名为在线地图，未配置天地图 Key 时点击天地图跳转至地图设置", async () => {
@@ -126,10 +139,11 @@ describe("MapPanel with ResizeObserver (mountMap 真实渲染器路径)", () => 
   beforeEach(() => {
     MockResizeObserver.instances = [];
     loadLayerMock.mockReset();
-    useAssetStore.getState().reset();
     useMapStore.getState().resetSettings();
     useMapStore.getState().reset();
     useLayoutStore.getState().reset();
+    useSessionStore.setState({ activeProjectId: "p1" });
+    useUiRequestStore.getState().resetSessionState();
     useWorkspaceStore.setState({ versions: Object.create(null), reconnectVersion: 0 });
     vi.stubGlobal("ResizeObserver", MockResizeObserver);
 
@@ -202,34 +216,29 @@ describe("MapPanel with ResizeObserver (mountMap 真实渲染器路径)", () => 
     expect(ro.disconnected).toBe(true);
   });
 
-  test("覆盖 tileloaderror WebGL 降级、本地上传添加、图层顺序调整与移除释放", async () => {
+  test("点击添加影像直接触发本地上传并打开 GeoTIFF/GeoJSON，支持图层顺序调整与移除释放", async () => {
     const user = userEvent.setup();
     vi.spyOn(restApi, "getMapSettings").mockResolvedValue({
       tiandituToken: null,
       tiandituTokenSource: "none",
       tiandituStyle: "img",
     });
-    const uploadSpy = vi.spyOn(restApi, "uploadFile").mockResolvedValue({ path: "inputs/scene2.geojson" });
+    const uploadSpy = vi
+      .spyOn(restApi, "uploadFile")
+      .mockResolvedValueOnce({ path: "inputs/scene2-1.geojson" })
+      .mockResolvedValueOnce({ path: "inputs/raw.hdf" });
 
-    const errorHandlers = new Map<string, () => void>();
     const disposes: Array<ReturnType<typeof vi.fn>> = [];
     const windows: Array<ReturnType<typeof vi.fn>> = [];
 
-    loadLayerMock.mockImplementation(async (_project: string, item: { id: string; kind: string }, _sig: AbortSignal, webgl: boolean) => {
+    loadLayerMock.mockImplementation(async (_project: string, item: { id: string; kind: string }) => {
       const dispose = vi.fn();
       const windowFn = vi.fn(async () => undefined);
       disposes.push(dispose);
       windows.push(windowFn);
       if (item.kind === "raster") {
-        const fakeSource = {
-          once(event: string, cb: () => void) {
-            errorHandlers.set(`${item.id}:${String(webgl)}:${event}`, cb);
-          },
-        };
-        const layer = new TileLayer({ zIndex: 0 });
-        vi.spyOn(layer, "getSource").mockReturnValue(fakeSource as never);
         return {
-          layer,
+          layer: new Group(),
           frame: "EPSG:3857",
           extent: [-100, -100, 100, 100],
           window: windowFn,
@@ -245,46 +254,88 @@ describe("MapPanel with ResizeObserver (mountMap 真实渲染器路径)", () => 
       };
     });
 
-    openMapAsset({
-      assetId: "r1",
-      kind: "raster",
-      localPath: "inputs/r1.tif",
-    });
+    openMapFile("inputs/r1.tif");
 
     render(<MapPanel projectId="p1" />);
-    await waitFor(() => expect(loadLayerMock).toHaveBeenCalledWith("p1", expect.objectContaining({ id: "r1" }), expect.any(AbortSignal), true));
+    await waitFor(() =>
+      expect(loadLayerMock).toHaveBeenCalledWith(
+        "p1",
+        expect.objectContaining({ id: "file:inputs/r1.tif", kind: "raster", filePath: "inputs/r1.tif" }),
+        expect.any(AbortSignal),
+      ),
+    );
 
-    // 触发 tileloaderror：清理直渲层并用 direct=false 回退加载
-    const onError = errorHandlers.get("r1:true:tileloaderror");
-    expect(onError).toBeDefined();
-    await act(async () => {
-      onError!();
-    });
-    await waitFor(() => expect(loadLayerMock).toHaveBeenCalledWith("p1", expect.objectContaining({ id: "r1" }), expect.any(AbortSignal), false));
-    expect(disposes[0]).toHaveBeenCalledTimes(1);
+    // 点击「添加影像」直接触发隐藏 file input，不再弹出已勘查资产下拉菜单
+    const fileInput = screen.getByLabelText("上传地图影像文件") as HTMLInputElement;
+    const clickSpy = vi.spyOn(fileInput, "click");
+    await user.click(screen.getByRole("button", { name: "添加影像" }));
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 
-    // 触发 ResizeObserver 赋予地图尺寸后，上传本地文件并调整图层顺序与移除
+    // 触发 ResizeObserver 赋予地图尺寸后，上传本地 GeoJSON 文件并调整图层顺序与移除
     act(() => {
       MockResizeObserver.instances[0]?.trigger(640, 480);
     });
 
-    const fileInput = screen.getByLabelText("上传地图影像文件") as HTMLInputElement;
     const vecFile = new File(['{"type":"FeatureCollection","features":[]}'], "scene2.geojson", {
       type: "application/geo+json",
     });
     await act(async () => {
       fireEvent.change(fileInput, { target: { files: [vecFile] } });
     });
-    await waitFor(() => expect(uploadSpy).toHaveBeenCalledWith("p1", vecFile));
+    await waitFor(() => expect(uploadSpy).toHaveBeenCalledWith("p1", vecFile, { autoRename: true }));
     await waitFor(() => expect(useMapStore.getState().layers).toHaveLength(2));
+    expect(useUiRequestStore.getState().notifications.at(-1)?.message).toContain("scene2-1.geojson");
 
     // 图层管理默认展开，直接验证下移调整顺序与移除图层及资源释放
-    await user.click(screen.getByRole("button", { name: "下移 scene2.geojson" }));
-    expect(useMapStore.getState().layers.map((l) => l.name)).toEqual(["scene2.geojson", "r1.tif"]);
+    await user.click(screen.getByRole("button", { name: "下移 scene2-1.geojson" }));
+    expect(useMapStore.getState().layers.map((l) => l.name)).toEqual(["scene2-1.geojson", "r1.tif"]);
 
     const countBeforeRemove = disposes.length;
-    await user.click(screen.getByRole("button", { name: "移除 scene2.geojson" }));
+    await user.click(screen.getByRole("button", { name: "移除 scene2-1.geojson" }));
     expect(useMapStore.getState().layers.map((l) => l.name)).toEqual(["r1.tif"]);
     expect(countBeforeRemove).toBeGreaterThanOrEqual(2);
+
+    // 上传暂不支持预览的栅格格式（如 .hdf）不新增图层并提示交由助手处理
+    const hdfFile = new File(["hdf"], "raw.hdf");
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files: [hdfFile] } });
+    });
+    await waitFor(() => expect(uploadSpy).toHaveBeenCalledWith("p1", hdfFile, { autoRename: true }));
+    expect(useMapStore.getState().layers.map((l) => l.name)).toEqual(["r1.tif"]);
+    expect(useUiRequestStore.getState().notifications.at(-1)?.message).toContain("暂不支持直接在地图中预览");
+  });
+
+  test("跨项目切换期间上传完成不写入新项目地图状态与通知", async () => {
+    vi.spyOn(restApi, "getMapSettings").mockResolvedValue({
+      tiandituToken: null,
+      tiandituTokenSource: "none",
+      tiandituStyle: "img",
+    });
+    let resolveUpload!: (value: { path: string }) => void;
+    const uploadSpy = vi.spyOn(restApi, "uploadFile").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveUpload = resolve;
+        }),
+    );
+
+    render(<MapPanel projectId="p1" />);
+    const fileInput = screen.getByLabelText("上传地图影像文件") as HTMLInputElement;
+    const tifFile = new File(["tiff"], "huge.tif");
+
+    fireEvent.change(fileInput, { target: { files: [tifFile] } });
+    await waitFor(() => expect(uploadSpy).toHaveBeenCalledWith("p1", tifFile, { autoRename: true }));
+
+    // 上传尚未返回时切换至项目 p2
+    act(() => {
+      useSessionStore.setState({ activeProjectId: "p2" });
+    });
+    await act(async () => {
+      resolveUpload({ path: "inputs/huge.tif" });
+    });
+
+    expect(useMapStore.getState().layers).toHaveLength(0);
+    expect(useUiRequestStore.getState().notifications).toHaveLength(0);
   });
 });

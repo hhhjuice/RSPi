@@ -10,7 +10,6 @@ import type { ToolCallState } from "@/stores/chat-store";
 
 export interface ToolCardProps {
   toolCall: ToolCallState;
-  onOpenAsset?: (assetId: string) => void;
 }
 
 interface ContentBlock {
@@ -29,7 +28,6 @@ const FRIENDLY_TOOL_NAMES: Record<string, string> = {
   geo_vector_measure: "矢量几何量算",
   geo_vector_relation: "空间关系分析",
   asset_list: "查询项目资产",
-  asset_stage: "同步分析数据",
   asset_register: "登记影像资产",
   plan_create: "制定分析计划",
   plan_update: "更新计划进度",

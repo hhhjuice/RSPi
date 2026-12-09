@@ -118,7 +118,7 @@ export function SlashCommandMenu({
             className="flex h-10 w-full items-center gap-2 rounded-xl px-3 text-left text-sm text-foreground transition-colors hover:bg-fill cursor-pointer"
           >
             <AtSign className="text-muted-foreground" />
-            <span>引用项目内容</span>
+            <span>引用项目文件</span>
           </button>
         </>
       )}

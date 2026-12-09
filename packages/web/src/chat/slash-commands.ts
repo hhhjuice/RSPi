@@ -26,13 +26,6 @@ const CURATED_COMMANDS: readonly ResolvedSlashCommand[] = [
     mode: "execute",
   },
   {
-    name: "todos",
-    title: "计划进度",
-    description: "查看当前分析计划的步骤状态",
-    source: "extension",
-    mode: "execute",
-  },
-  {
     name: "memory",
     title: "项目记忆",
     description: "查看或编辑项目背景与经验笔记",

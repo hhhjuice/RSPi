@@ -8,7 +8,6 @@ import { transformExtent } from "ol/proj.js";
 import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
-  Check,
   ChevronDown,
   ChevronUp,
   Eye,
@@ -17,16 +16,13 @@ import {
   Loader2,
   Plus,
   Trash2,
-  Upload,
 } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { cn } from "@/lib/utils";
 import { restApi } from "@/protocol/rest";
-import { useAssetStore } from "@/stores/asset-store";
 import { useLayoutStore } from "@/stores/layout-store";
 import {
-  openMapAsset,
   openMapFile,
   useMapStore,
   type BasemapKind,
@@ -34,6 +30,7 @@ import {
   type TiandituStyle,
 } from "@/stores/map-store";
 import { useUiRequestStore } from "@/stores/ui-request-store";
+import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceStore, useWorkspaceVersion } from "@/stores/workspace-store";
 import { loadLayer, world, type DisplayLayer } from "./sources";
 
@@ -73,9 +70,6 @@ function mountMap(
   onFrame: (frame: string) => void,
   notify: (id: string, error?: string) => void,
 ) {
-  const gl = document.createElement("canvas").getContext("webgl2");
-  const webgl = !!gl;
-  gl?.getExtension("WEBGL_lose_context")?.loseContext();
   const base = new TileLayer({ zIndex: -2 });
   const baseLabel = new TileLayer({ zIndex: -1 });
   const map = new OlMap({ target, layers: [base, baseLabel], view: new View({ center: [0, 0], zoom: 1 }) });
@@ -183,40 +177,32 @@ function mountMap(
     const items = useMapStore.getState().layers;
     for (const slot of slots.values()) {
       const next = items.find((item) => item.id === slot.item.id);
-      if (!next || next.asset !== slot.item.asset || next.viewMetadata !== slot.item.viewMetadata)
+      if (
+        !next ||
+        next.kind !== slot.item.kind ||
+        next.filePath !== slot.item.filePath ||
+        next.viewMetadata !== slot.item.viewMetadata
+      )
         remove(slot);
     }
     for (const item of items) {
       if (slots.has(item.id)) continue;
       const slot: Slot = { item, request: new AbortController() };
       slots.set(item.id, slot);
-      const load = async (direct: boolean) => {
+      void (async () => {
         try {
-          const display = await loadLayer(project, item, slot.request.signal, direct);
+          const display = await loadLayer(project, item, slot.request.signal);
           if (slot.request.signal.aborted) {
             display.dispose();
             return;
           }
           slot.display = display;
           map.addLayer(display.layer);
-          const source =
-            "getSource" in display.layer && typeof display.layer.getSource === "function"
-              ? display.layer.getSource()
-              : null;
-          if (direct && source && item.kind === "raster")
-            source.once("tileloaderror", () => {
-              if (slot.request.signal.aborted || slot.display !== display) return;
-              map.removeLayer(display.layer);
-              display.dispose();
-              slot.display = undefined;
-              void load(false);
-            });
           refresh();
         } catch (e) {
           if (!slot.request.signal.aborted) report(item.id, e);
         }
-      };
-      void load(webgl);
+      })();
     }
     refresh();
   }
@@ -258,14 +244,20 @@ function mountMap(
 export function MapPanel({ projectId }: { projectId: string }) {
   const target = useRef<HTMLDivElement>(null);
   const uploadInput = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(true);
   const state = useMapStore();
-  const assets = useAssetStore((s) => s.assets);
   const mapSettingsVersion = useWorkspaceVersion("settings/map");
   const [frame, setFrame] = useState(world);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [layersOpen, setLayersOpen] = useState(true);
-  const [addOpen, setAddOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -279,10 +271,6 @@ export function MapPanel({ projectId }: { projectId: string }) {
       active = false;
     };
   }, [mapSettingsVersion]);
-
-  const mappableAssets = assets.filter(
-    (a) => a.localPath && ["raster", "vector", "image"].includes(a.kind),
-  );
 
   useEffect(() => {
     if (!projectId || !target.current || typeof ResizeObserver === "undefined") return;
@@ -315,36 +303,34 @@ export function MapPanel({ projectId }: { projectId: string }) {
   const handleUploadLocal = async (files: File[]) => {
     if (files.length === 0) return;
     setUploading(true);
-    setAddOpen(false);
     try {
       for (const file of files) {
+        if (!mountedRef.current || useSessionStore.getState().activeProjectId !== projectId) return;
         try {
-          const { path } = await restApi.uploadFile(projectId, file);
+          const { path } = await restApi.uploadFile(projectId, file, { autoRename: true });
+          if (!mountedRef.current || useSessionStore.getState().activeProjectId !== projectId) return;
+          const name = path.split("/").at(-1) || file.name;
           useWorkspaceStore.getState().invalidate([path]);
           const outcome = openMapFile(path);
           if (outcome === "opened") {
-            useUiRequestStore.getState().pushNotification(`已加载 ${file.name} 到地图`, "info");
-          } else if (outcome === "needs_inspect") {
-            useUiRequestStore.getState().receiveRequest({
-              type: "extension_ui_request",
-              id: `inspect-${Date.now()}`,
-              method: "set_editor_text",
-              text: `请勘查 ${JSON.stringify(path)} 并在地图中展示。`,
-            });
+            setLayersOpen(true);
+            useUiRequestStore.getState().pushNotification(`已加载 ${name} 到地图`, "info");
+          } else {
             useUiRequestStore
               .getState()
-              .pushNotification(`已上传 ${file.name}，已为你准备好勘查指令，发送后即可加载到地图`, "info");
-          } else {
-            useUiRequestStore.getState().pushNotification(`已上传 ${file.name}`, "info");
+              .pushNotification(`已上传 ${name}，暂不支持直接在地图中预览该格式，可交由助手处理`, "info");
           }
         } catch (err) {
+          if (!mountedRef.current || useSessionStore.getState().activeProjectId !== projectId) return;
           useUiRequestStore
             .getState()
             .pushNotification(`${file.name}：${err instanceof Error ? err.message : "上传失败"}`, "error");
         }
       }
     } finally {
-      setUploading(false);
+      if (mountedRef.current) {
+        setUploading(false);
+      }
     }
   };
 
@@ -439,58 +425,15 @@ export function MapPanel({ projectId }: { projectId: string }) {
         )}
 
         <div className="pointer-events-auto ml-auto flex items-center gap-2">
-          <Button
-            className="shadow-overlay"
-            disabled={uploading}
-            aria-expanded={addOpen}
-            onClick={() => setAddOpen((v) => !v)}
-          >
-            {uploading ? <Loader2 className="animate-spin" /> : <Plus />}
-            {uploading ? "上传中…" : "添加影像"}
-          </Button>
-
-          {addOpen && (
-            <div
-              role="menu"
-              data-glass=""
-              className="glass-strong animate-popover-in absolute right-0 top-full z-30 mt-2 w-72 max-w-full rounded-2xl p-2"
+          {state.layers.length > 0 && (
+            <Button
+              className="shadow-overlay"
+              disabled={uploading}
+              onClick={() => uploadInput.current?.click()}
             >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => uploadInput.current?.click()}
-                className="flex h-10 w-full items-center gap-2 rounded-xl px-3 text-left text-sm text-foreground transition-colors hover:bg-fill focus-visible:bg-fill focus-visible:outline-none cursor-pointer"
-              >
-                <Upload className="text-muted-foreground" />
-                上传本地数据
-              </button>
-
-              {mappableAssets.length > 0 && (
-                <div className="mt-2 max-h-48 overflow-y-auto">
-                  {mappableAssets.map((asset) => {
-                    const filename = asset.localPath?.split("/").at(-1) ?? asset.assetId;
-                    const loaded = state.layers.some((l) => l.id === asset.assetId);
-                    return (
-                      <button
-                        key={asset.assetId}
-                        type="button"
-                        role="menuitem"
-                        title={asset.localPath}
-                        onClick={() => {
-                          openMapAsset(asset);
-                          setLayersOpen(true);
-                          setAddOpen(false);
-                        }}
-                        className="flex h-10 w-full items-center gap-2 rounded-xl px-3 text-left text-sm text-foreground transition-colors hover:bg-fill focus-visible:bg-fill focus-visible:outline-none cursor-pointer"
-                      >
-                        <span className="min-w-0 flex-1 truncate">{filename}</span>
-                        {loaded && <Check className="text-muted-foreground" aria-label="已加载" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+              {uploading ? <Loader2 className="animate-spin" /> : <Plus />}
+              {uploading ? "上传中…" : "添加影像"}
+            </Button>
           )}
 
           <Button
@@ -520,9 +463,13 @@ export function MapPanel({ projectId }: { projectId: string }) {
 
       {state.layers.length === 0 && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
-          <Button className="pointer-events-auto shadow-overlay" onClick={() => setAddOpen(true)}>
-            <Plus />
-            添加影像
+          <Button
+            className="pointer-events-auto shadow-overlay"
+            disabled={uploading}
+            onClick={() => uploadInput.current?.click()}
+          >
+            {uploading ? <Loader2 className="animate-spin" /> : <Plus />}
+            {uploading ? "上传中…" : "添加影像"}
           </Button>
         </div>
       )}

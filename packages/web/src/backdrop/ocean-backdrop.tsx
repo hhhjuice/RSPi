@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAppearanceStore } from "@/stores/appearance-store";
-import { useAssetStore } from "@/stores/asset-store";
 import { BACKDROP_CONFIG } from "./config";
 import { buildParticleField, type ParticleField } from "./particle-field";
 import { fitCover, type ViewportFit } from "./projection";
@@ -40,7 +39,6 @@ export function OceanBackdrop({ stage, onRippleSpawn }: OceanBackdropProps) {
   const resolvedTheme = useAppearanceStore((s) => s.resolvedTheme);
   const autoDegraded = useAppearanceStore((s) => s.autoDegraded);
   const setAutoDegraded = useAppearanceStore((s) => s.setAutoDegraded);
-  const assets = useAssetStore((s) => s.assets);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<OceanRenderer | null>(null);
@@ -115,7 +113,7 @@ export function OceanBackdrop({ stage, onRippleSpawn }: OceanBackdropProps) {
     stage,
   });
 
-  // 主题或资产范围变化时，静态模式下立刻重绘一帧
+  // 主题变化时，静态模式下立刻重绘一帧
   useEffect(() => {
     paletteRef.current = readPaletteFromDocument(resolvedTheme === "dark");
     if (quality.mode === "static" && rendererRef.current && fitRef.current) {
@@ -126,14 +124,12 @@ export function OceanBackdrop({ stage, onRippleSpawn }: OceanBackdropProps) {
         breath: 0,
         subsolar: subsolarRef.current,
         ripples: ripplesRef.current.data,
-        footprints: signalRef.current.footprints,
-        footprintCount: signalRef.current.footprintCount,
         fit: fitRef.current,
         dpr,
         palette: paletteRef.current,
       });
     }
-  }, [resolvedTheme, assets, quality.mode, signalRef]);
+  }, [resolvedTheme, quality.mode, signalRef]);
 
   // 初始化渲染器与窗口 resize 监听
   useEffect(() => {
@@ -172,8 +168,6 @@ export function OceanBackdrop({ stage, onRippleSpawn }: OceanBackdropProps) {
         breath: breathRef.current,
         subsolar: subsolarRef.current,
         ripples: ripplesRef.current.data,
-        footprints: signalRef.current.footprints,
-        footprintCount: signalRef.current.footprintCount,
         fit,
         dpr,
         palette: paletteRef.current,
@@ -260,8 +254,6 @@ export function OceanBackdrop({ stage, onRippleSpawn }: OceanBackdropProps) {
         breath: 0,
         subsolar: subsolarRef.current,
         ripples: ripplesRef.current.data,
-        footprints: signalRef.current.footprints,
-        footprintCount: signalRef.current.footprintCount,
         fit,
         dpr,
         palette: paletteRef.current,
@@ -311,8 +303,6 @@ export function OceanBackdrop({ stage, onRippleSpawn }: OceanBackdropProps) {
         breath: breathRef.current,
         subsolar: subsolarRef.current,
         ripples: ripplesRef.current.data,
-        footprints: signalRef.current.footprints,
-        footprintCount: signalRef.current.footprintCount,
         fit: currentFit,
         dpr,
         palette: paletteRef.current,

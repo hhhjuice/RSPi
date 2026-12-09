@@ -32,11 +32,6 @@ export const BACKDROP_CONFIG = {
   /** 任务完成中心涟漪振幅。 */
   rippleCompleteAmp: 1.2,
 
-  /** 资产范围微光最大同时显示槽位数。 */
-  footprintSlots: 8,
-  /** 全球尺度下单个资产最小可视高亮半宽（度），避免局部单景影像不可见。 */
-  footprintMinHalfDeg: 1.8,
-
   /** 欢迎态 / 三栏工作态背景重绘帧率上限。 */
   welcomeFpsCap: 60,
   workspaceFpsCap: 30,

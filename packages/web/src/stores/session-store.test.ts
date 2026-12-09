@@ -1,11 +1,11 @@
-import type { GeoAsset, Plan, Project, SessionEntry, SessionListItem, WsServerMessage } from "@rspi/protocol";
+import type { Plan, Project, SessionEntry, SessionListItem, WsServerMessage } from "@rspi/protocol";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ApiError, restApi, type RestApi } from "@/protocol/rest";
-import { useAssetStore } from "./asset-store.js";
 import { useChatStore } from "./chat-store.js";
 import { usePlanStore } from "./plan-store.js";
 import { configureSessionTransport, useSessionStore } from "./session-store.js";
 import { useUiRequestStore } from "./ui-request-store.js";
+import { useWorkspaceStore } from "./workspace-store.js";
 
 class MockWebSocket {
   static readonly CONNECTING = 0;
@@ -106,7 +106,6 @@ function makeMockApi(overrides: Partial<RestApi> = {}): RestApi {
       ],
       leafId: "e1",
     })),
-    listAssets: vi.fn(async () => []),
     listTasks: vi.fn(async () => []),
     getTask: vi.fn(async () => ({ taskId: "t1", goal: "g", status: "draft", plan: null, manifest: null })),
     getModelSettings: vi.fn(async () => ({ models: [], defaultModel: null })),
@@ -149,7 +148,7 @@ describe("useSessionStore & event router", () => {
     useChatStore.getState().reset();
     useUiRequestStore.getState().resetSessionState();
     usePlanStore.getState().reset();
-    useAssetStore.getState().reset();
+    useWorkspaceStore.setState({ versions: Object.create(null), reconnectVersion: 0, fileReference: null });
   });
 
   afterEach(() => {
@@ -251,12 +250,10 @@ describe("useSessionStore & event router", () => {
     });
   });
 
-  test("项目资源和 MCP 可以晚于会话选择加载，REST 快照保留实时更新", async () => {
-    const assets = deferred<Awaited<ReturnType<RestApi["listAssets"]>>>();
+  test("项目任务和 MCP 可以晚于会话选择加载，rspi-asset 条目触发文件树刷新", async () => {
     const tasks = deferred<Awaited<ReturnType<RestApi["listTasks"]>>>();
     const mcp = deferred<Awaited<ReturnType<RestApi["getMcpSettings"]>>>();
     const api = makeMockApi({
-      listAssets: async () => assets.promise,
       listTasks: async () => tasks.promise,
       getMcpSettings: async () => mcp.promise,
     });
@@ -271,41 +268,30 @@ describe("useSessionStore & event router", () => {
         type: "entry_appended",
         entry: {
           type: "custom", id: "e2", parentId: "e1", timestamp: "2026-11-26T12:00:01Z",
-          customType: "rspi-asset", data: { assetId: "a1", kind: "raster", localPath: "live.tif" },
+          customType: "rspi-asset", data: { assetId: "a1", kind: "raster", localPath: "outputs/live.tif" },
         },
       },
     });
-    assets.resolve([
-      { assetId: "a1", kind: "raster", localPath: "old.tif" },
-      { assetId: "a2", kind: "vector" },
-    ]);
     tasks.resolve([{ taskId: "t1", goal: "g", status: "draft" }]);
     mcp.resolve({ servers: [{ name: "demo", enabled: true, state: "connected", tools: [] }], errorCount: 0 });
     await vi.waitFor(() => {
       expect(api.getTask).toHaveBeenCalledWith("p1", "t1");
       expect(usePlanStore.getState().tasks.map((task) => task.taskId)).toEqual(["t1"]);
-      expect(useAssetStore.getState().assetsById).toMatchObject({
-        a1: { localPath: "live.tif" }, a2: { kind: "vector" },
-      });
+      expect(useWorkspaceStore.getState().versions["outputs/live.tif"]).toBeGreaterThan(0);
       expect(useSessionStore.getState().mcpSummary).toEqual({ online: 1, total: 1, errorCount: 0 });
     });
   });
 
-  test("切回旧会话及恢复历史时，账本、计划和报告保留项目较新版本", async () => {
-    const oldAsset: GeoAsset = { assetId: "a1", kind: "raster", dataRole: "metadata" };
-    const currentAsset: GeoAsset = { ...oldAsset, dataRole: "quantitative", spatial: { crs: "EPSG:32615", frame: "projected" },
-      remoteRefs: { lab: { server: "lab", handle: "remote:a1", status: "ready" } } };
+  test("切回旧会话及恢复历史时，计划和报告保留项目较新版本", async () => {
     const oldPlan: Plan = { taskId: "t1", goal: "勘查", status: "draft", steps: [], revisions: [], inputs: [] };
     const currentPlan: Plan = { ...oldPlan, status: "done" };
     const report = (summary: string) => ({ taskId: "t1", path: "outputs/t1/report.md", summary });
     const makeEntry = (customType: string, data: unknown): SessionEntry => ({
       type: "custom", customType, data, id: customType, parentId: null, timestamp: "2026-11-01T00:00:00Z",
     } as SessionEntry);
-    const history = [makeEntry("rspi-asset", oldAsset), makeEntry("rspi-plan", oldPlan), makeEntry("rspi-report", report("草稿"))];
-    const assets = deferred<GeoAsset[]>();
+    const history = [makeEntry("rspi-plan", oldPlan), makeEntry("rspi-report", report("草稿"))];
     const detail = deferred<Awaited<ReturnType<RestApi["getTask"]>>>();
     const api = makeMockApi({
-      listAssets: vi.fn(async () => assets.promise),
       listTasks: vi.fn(async () => [currentPlan]),
       getTask: vi.fn(async () => detail.promise),
       getSessionEntries: vi.fn(async sid => ({ entries: sid === "s1" ? history : [], leafId: null })),
@@ -313,11 +299,8 @@ describe("useSessionStore & event router", () => {
     configureMockTransport(api);
     const store = useSessionStore.getState();
     await store.bootstrap();
-    expect(useAssetStore.getState().assetsById.a1).toMatchObject(oldAsset);
-    assets.resolve([currentAsset]);
     detail.resolve({ ...currentPlan, plan: currentPlan, manifest: { report: report("终稿") } });
     const verifyCurrent = () => {
-      expect(useAssetStore.getState().assetsById.a1).toEqual(currentAsset);
       expect(usePlanStore.getState().plansByTaskId.t1.status).toBe("done");
       expect(usePlanStore.getState().tasks[0].status).toBe("done");
       expect(usePlanStore.getState().reportsByTaskId.t1.summary).toBe("终稿");
@@ -332,11 +315,17 @@ describe("useSessionStore & event router", () => {
     verifyCurrent();
     socket.emitMessage({ type: "event", replayed: true, seq: 43, payload: { type: "entry_appended", entry: history[0] } });
     verifyCurrent();
-    const freshAsset = { ...currentAsset, notes: "另一个活动会话刚补充的注释" };
-    vi.mocked(api.listAssets).mockResolvedValue([freshAsset]);
-    // After all replay frames, the handshake state triggers one current ledger read.
+    const freshDetail = {
+      ...currentPlan,
+      plan: currentPlan,
+      manifest: { report: report("另一个活动会话更新后的终稿") },
+    };
+    vi.mocked(api.getTask).mockResolvedValue(freshDetail);
+    // After all replay frames, the handshake state triggers one current task refresh.
     socket.emitMessage({ type: "session_state", state: { status: "idle" } });
-    await vi.waitFor(() => expect(useAssetStore.getState().assetsById.a1).toEqual(freshAsset));
+    await vi.waitFor(() =>
+      expect(usePlanStore.getState().reportsByTaskId.t1.summary).toBe("另一个活动会话更新后的终稿"),
+    );
   });
 
   test("任务详情读取中收到实时计划和报告时，慢响应仅补入未变化的字段", async () => {
@@ -366,23 +355,20 @@ describe("useSessionStore & event router", () => {
     expect(usePlanStore.getState().reportsByTaskId.t1.summary).toBe("在线报告");
   });
 
-  test("切换项目后丢弃先前项目的资源和任务详情", async () => {
-    const oldAssets = deferred<Awaited<ReturnType<RestApi["listAssets"]>>>();
+  test("切换项目后丢弃先前项目的任务详情", async () => {
     const oldTask = deferred<Awaited<ReturnType<RestApi["getTask"]>>>();
     const api = makeMockApi({
       listSessions: async () => [],
-      listAssets: async (projectId) => projectId === "p1" ? oldAssets.promise : [{ assetId: "new", kind: "raster" }],
       listTasks: async (projectId) => projectId === "p1" ? [{ taskId: "old", goal: "old", status: "draft" }] : [],
       getTask: vi.fn(async () => oldTask.promise),
     });
     configureMockTransport(api);
     const store = useSessionStore.getState();
     await store.selectProject("p1");
-    oldAssets.resolve([{ assetId: "old", kind: "vector" }]);
     await vi.waitFor(() => expect(api.getTask).toHaveBeenCalledWith("p1", "old"));
     await store.selectProject("p2");
     oldTask.resolve({ taskId: "old", goal: "late", status: "draft", plan: null, manifest: null });
-    await vi.waitFor(() => expect(useAssetStore.getState().assets.map((asset) => asset.assetId)).toEqual(["new"]));
+    await Promise.resolve();
     expect(usePlanStore.getState().tasks).toEqual([]);
   });
 
@@ -630,7 +616,7 @@ describe("useSessionStore & event router", () => {
       name: "洪水淹没核验",
       state: { status: "idle", pendingUiCount: 2 },
     });
-    expect(useAssetStore.getState().assetsById.a1?.localPath).toBe("data/scene.tif");
+    expect(useWorkspaceStore.getState().versions["data/scene.tif"]).toBeGreaterThan(0);
     expect(state.lastError).toBe("会话正在压缩");
     expect(useUiRequestStore.getState().notifications.at(-1)).toMatchObject({
       message: "会话正在压缩",

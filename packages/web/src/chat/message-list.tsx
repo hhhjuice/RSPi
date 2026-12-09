@@ -31,7 +31,6 @@ import { ToolCardHost } from "./tool-registry";
 export interface MessageListProps {
   children?: ReactNode;
   readOnly?: boolean;
-  onOpenAsset?: (assetId: string) => void;
   onStarterSelect?: (prompt: string) => void;
 }
 
@@ -60,11 +59,9 @@ function ThinkingBlock({ thinking }: { thinking: string; redacted?: boolean }) {
 function AssistantMessageView({
   item,
   toolCalls,
-  onOpenAsset,
 }: {
   item: AssistantChatItem;
   toolCalls: Record<string, ToolCallState>;
-  onOpenAsset?: (assetId: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const fullText = item.blocks
@@ -99,13 +96,7 @@ function AssistantMessageView({
           if (block.type === "toolCall") {
             const call = toolCalls[block.toolCallId];
             if (!call) return null;
-            return (
-              <ToolCardHost
-                key={`${item.id}-tc-${call.id}`}
-                toolCall={call}
-                onOpenAsset={onOpenAsset}
-              />
-            );
+            return <ToolCardHost key={`${item.id}-tc-${call.id}`} toolCall={call} />;
           }
           return (
             <div
@@ -192,11 +183,9 @@ function NoticeView({ item }: { item: SystemNoticeItem }) {
 function ChatItemView({
   item,
   toolCalls,
-  onOpenAsset,
 }: {
   item: ChatItem;
   toolCalls: Record<string, ToolCallState>;
-  onOpenAsset?: (assetId: string) => void;
 }) {
   if (item.kind === "user") {
     return (
@@ -222,12 +211,12 @@ function ChatItemView({
     );
   }
   if (item.kind === "assistant") {
-    return <AssistantMessageView item={item} toolCalls={toolCalls} onOpenAsset={onOpenAsset} />;
+    return <AssistantMessageView item={item} toolCalls={toolCalls} />;
   }
   return <NoticeView item={item} />;
 }
 
-export function MessageList({ children, readOnly = false, onOpenAsset, onStarterSelect }: MessageListProps) {
+export function MessageList({ children, readOnly = false, onStarterSelect }: MessageListProps) {
   const items = useChatStore((s) => s.items);
   const toolCalls = useChatStore((s) => s.toolCalls);
   const isCompacting = useChatStore((s) => s.isCompacting);
@@ -298,12 +287,7 @@ export function MessageList({ children, readOnly = false, onOpenAsset, onStarter
           )}
 
           {items.map((item) => (
-            <ChatItemView
-              key={item.id}
-              item={item}
-              toolCalls={toolCalls}
-              onOpenAsset={onOpenAsset}
-            />
+            <ChatItemView key={item.id} item={item} toolCalls={toolCalls} />
           ))}
 
           {isCompacting && (

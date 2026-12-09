@@ -11,7 +11,6 @@ import { create } from "zustand";
 import { dispatchServerMessage, extractPermissionMode, replayCustomEntries } from "@/protocol/event-router";
 import { ApiError, restApi, type McpStatusResponse, type RestApi } from "@/protocol/rest";
 import { SessionWsClient, type WsConnectionStatus } from "@/protocol/ws-client";
-import { useAssetStore } from "@/stores/asset-store";
 import { useChatStore } from "@/stores/chat-store";
 import { useMapStore } from "@/stores/map-store";
 import { createNoticeHistorySync } from "@/stores/notice-history";
@@ -28,7 +27,6 @@ export interface McpSummary {
 
 export interface SendPromptInput {
   text: string;
-  attachments?: string[];
   files?: string[];
   images?: Array<{ type: "image"; data: string; mimeType: string }>;
   mode?: "steer" | "followUp";
@@ -66,7 +64,6 @@ export interface SessionStoreState {
   renameSession(sessionId: string, name: string): Promise<boolean>;
   archiveSession(sessionId: string, archived: boolean): Promise<boolean>;
   deleteSession(sessionId: string): Promise<boolean>;
-  refreshAssets(projectId: string): Promise<void>;
   refreshSessions(): Promise<void>;
   reconnect(): void;
   sendPrompt(input: SendPromptInput): Promise<boolean>;
@@ -426,18 +423,10 @@ function waitForConnected(timeoutMs = 10_000): Promise<boolean> {
   });
 }
 
-async function loadProjectAssets(projectId: string, token: number, atRequest = currentRevision()): Promise<void> {
-  const rows = await transport.api.listAssets(projectId);
-  if (token === projectGeneration && useSessionStore.getState().activeProjectId === projectId) {
-    useAssetStore.getState().hydrateAssets(rows, atRequest);
-  }
-}
-
 async function hydrateProjectResources(projectId: string, token: number, replayedTasks: string[] = []): Promise<void> {
   const api = transport.api;
   const isCurrent = () => token === projectGeneration;
   const atRequest = currentRevision();
-  const assets = loadProjectAssets(projectId, token, atRequest);
   const ids = new Set(replayedTasks);
   const currentTask = usePlanStore.getState().activeTaskId;
   if (currentTask) ids.add(currentTask);
@@ -448,7 +437,7 @@ async function hydrateProjectResources(projectId: string, token: number, replaye
     const selected = usePlanStore.getState().activeTaskId;
     if (selected && !ids.has(selected)) await loadTaskDetail(api, projectId, selected, isCurrent);
   });
-  await Promise.allSettled([assets, tasks, ...details]);
+  await Promise.allSettled([tasks, ...details]);
 }
 
 export const useSessionStore = create<SessionStoreState>((set, get) => ({
@@ -531,7 +520,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         useChatStore.getState().reset();
         useUiRequestStore.getState().resetSessionState();
         usePlanStore.getState().reset();
-        useAssetStore.getState().reset();
         useMapStore.getState().reset();
         useWorkspaceStore.setState({ versions: Object.create(null), fileReference: null });
         const nextProject = projects[0] ?? null;
@@ -611,7 +599,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     useChatStore.getState().reset();
     useUiRequestStore.getState().resetSessionState();
     usePlanStore.getState().reset();
-    useAssetStore.getState().reset();
     useMapStore.getState().reset();
     useWorkspaceStore.setState({ versions: Object.create(null), fileReference: null });
 
@@ -1001,10 +988,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       handleApiError(error, "删除对话失败");
       return false;
     }
-  },
-
-  async refreshAssets(projectId) {
-    if (get().activeProjectId === projectId) await loadProjectAssets(projectId, projectGeneration);
   },
 
   async refreshSessions() {

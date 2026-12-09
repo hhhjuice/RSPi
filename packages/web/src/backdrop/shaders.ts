@@ -16,21 +16,17 @@ uniform float uTime;
 uniform float uBreath;
 uniform vec2 uSubsolar;
 uniform vec4 uRipples[${BACKDROP_CONFIG.rippleSlots}];
-uniform vec4 uFootprints[${BACKDROP_CONFIG.footprintSlots}];
-uniform int uFootprintCount;
 
 out float vKind;
 out float vDay;
 out float vTwilight;
 out float vRipple;
-out float vAccent;
 out float vBreath;
 
 const float PI = 3.14159265359;
 const float DEG2RAD = 0.01745329252;
 const float RIPPLE_SPEED = ${BACKDROP_CONFIG.rippleSpeedPx.toFixed(1)};
 const float RIPPLE_DURATION = ${BACKDROP_CONFIG.rippleDurationSec.toFixed(2)};
-const float MIN_HALF_DEG = ${BACKDROP_CONFIG.footprintMinHalfDeg.toFixed(2)};
 
 float latToMillerY(float latDeg) {
   float clamped = clamp(latDeg, -89.9, 89.9);
@@ -42,29 +38,6 @@ vec3 toUnitSphere(vec2 lonLatDeg) {
   float lat = lonLatDeg.y * DEG2RAD;
   float cLat = cos(lat);
   return vec3(cLat * cos(lon), cLat * sin(lon), sin(lat));
-}
-
-float shortestLonDelta(float a, float b) {
-  float d = mod(a - b + 540.0, 360.0) - 180.0;
-  return abs(d);
-}
-
-float computeFootprintGlow(vec2 lonLat) {
-  float glow = 0.0;
-  for (int i = 0; i < ${BACKDROP_CONFIG.footprintSlots}; i++) {
-    if (i >= uFootprintCount) break;
-    vec4 b = uFootprints[i];
-    float cLon = 0.5 * (b.x + b.z);
-    float cLat = 0.5 * (b.y + b.w);
-    float hLon = max(MIN_HALF_DEG, 0.5 * abs(b.z - b.x));
-    float hLat = max(MIN_HALF_DEG, 0.5 * abs(b.w - b.y));
-    float dx = max(0.0, shortestLonDelta(lonLat.x, cLon) - hLon);
-    float dy = max(0.0, abs(lonLat.y - cLat) - hLat);
-    float dist = sqrt(dx * dx + dy * dy);
-    float g = exp(-dist * dist / 3.2);
-    glow = max(glow, g);
-  }
-  return glow;
 }
 
 void main() {
@@ -112,11 +85,6 @@ void main() {
   vDay = smoothstep(-0.14, 0.24, ndotl);
   vTwilight = exp(-ndotl * ndotl * 64.0);
 
-  // 当前项目影像资产 bbox 微光（锁死在原始地理坐标上）
-  float fp = computeFootprintGlow(aLonLat);
-  float fpPulse = 0.72 + 0.28 * sin(uTime * 2.2 + aSeed * 3.14159);
-  vAccent = fp * fpPulse;
-
   vKind = aKind;
 
   // 转换到 NDC
@@ -124,9 +92,9 @@ void main() {
   ndc.y = -ndc.y;
   gl_Position = vec4(ndc, 0.0, 1.0);
 
-  // 像素点大小：陆地更实，海岸略锐，海洋纤细，涟漪和信标处微涨
+  // 像素点大小：陆地更实，海岸略锐，海洋纤细，涟漪和呼吸处微涨
   float baseSize = aKind > 0.9 ? 2.8 : (aKind > 0.5 ? 2.4 : 1.75);
-  float sizeBoost = vRipple * 1.5 + vAccent * 1.3 + vBreath * 0.45;
+  float sizeBoost = vRipple * 1.5 + vBreath * 0.45;
   gl_PointSize = (baseSize + sizeBoost) * uDpr;
 }
 `;
@@ -144,7 +112,6 @@ in float vKind;
 in float vDay;
 in float vTwilight;
 in float vRipple;
-in float vAccent;
 in float vBreath;
 
 out vec4 fragColor;
@@ -166,8 +133,6 @@ void main() {
   baseColor = mix(baseColor, uPrimaryColor, vTwilight * (uIsDark > 0.5 ? 0.2 : 0.14));
   // 涟漪经过时的冰川青 / 银白泛光
   baseColor = mix(baseColor, uRippleColor, clamp(vRipple * 0.72, 0.0, 0.85));
-  // 项目资产范围强调色信标
-  baseColor = mix(baseColor, uPrimaryColor, clamp(vAccent * 0.92, 0.0, 0.95));
 
   // 基础明暗：昼侧更亮，夜侧柔和保留轮廓
   float dayFactor = mix(uIsDark > 0.5 ? 0.56 : 0.62, 1.0, vDay);
@@ -179,7 +144,6 @@ void main() {
   float alpha = baseAlpha * dayFactor;
   alpha += vRipple * (isLand ? 0.35 : 0.55);
   alpha += vBreath * (isLand ? 0.14 : 0.18);
-  alpha += vAccent * 0.55;
   alpha = clamp(alpha, 0.0, 0.96) * mask;
 
   fragColor = vec4(baseColor, alpha);

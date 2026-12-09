@@ -128,19 +128,12 @@ export function ProjectDirectory({
                       aria-label={`在地图中打开 ${entry.name}`}
                       title="在地图中打开"
                       onClick={() => {
-                        const result = openMapFile(entry.path);
-                        if (result === "opened") {
+                        if (openMapFile(entry.path) === "opened") {
                           onOpenMap?.();
-                        } else if (result === "needs_inspect") {
-                          useUiRequestStore.getState().receiveRequest({
-                            type: "extension_ui_request",
-                            id: `inspect-${Date.now()}`,
-                            method: "set_editor_text",
-                            text: `请勘查 ${JSON.stringify(entry.path)} 并在地图中展示。`,
-                          });
+                        } else {
                           useUiRequestStore
                             .getState()
-                            .pushNotification("已填入勘查指令，发送后即可在地图中查看该影像", "info");
+                            .pushNotification("暂不支持直接在地图中预览该格式，可引用给助手处理", "info");
                         }
                       }}
                     >

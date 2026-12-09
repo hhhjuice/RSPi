@@ -1,5 +1,4 @@
 import type { PermissionMode, SessionEntry, SessionState, WsServerMessage } from "@rspi/protocol";
-import { useAssetStore } from "@/stores/asset-store";
 import { useChatStore } from "@/stores/chat-store";
 import { usePlanStore } from "@/stores/plan-store";
 import { currentRevision, historyRevision } from "@/stores/project-revision";
@@ -46,7 +45,6 @@ function invalidateWorkspace(customType: string, value: unknown): void {
 export function replayCustomEntries(entries: readonly SessionEntry[], source: "history" | "live" = "history",
   onLedgerReplay?: (taskId?: string) => void): void {
   const planStore = usePlanStore.getState();
-  const assetStore = useAssetStore.getState();
   const changedFiles = new Set<string>();
   for (const entry of entries) {
     if (entry.type !== "custom") continue;
@@ -60,9 +58,6 @@ export function replayCustomEntries(entries: readonly SessionEntry[], source: "h
       if (source === "history" && entry.data && typeof entry.data === "object" && "taskId" in entry.data && typeof entry.data.taskId === "string") {
         onLedgerReplay?.(entry.data.taskId);
       }
-    } else if (entry.customType === "rspi-asset") {
-      assetStore.applyEntry(entry, revision);
-      if (source === "history") onLedgerReplay?.();
     }
 
     const data = entry.data;

@@ -25,21 +25,9 @@ import { WelcomeHeader, WelcomeStarters } from "./welcome-stage";
 
 export interface ChatPaneProps {
   stage: Stage;
-  attachments: string[];
-  onRemoveAttachment: (assetId: string) => void;
-  onAttachmentsSent: (assetIds: readonly string[]) => void;
-  onOpenAsset?: (assetId: string) => void;
-  onReferenceAsset: (assetId: string) => void;
 }
 
-export function ChatPane({
-  stage,
-  attachments,
-  onRemoveAttachment,
-  onAttachmentsSent,
-  onOpenAsset,
-  onReferenceAsset,
-}: ChatPaneProps) {
+export function ChatPane({ stage }: ChatPaneProps) {
   const projects = useSessionStore((s) => s.projects);
   const activeProjectId = useSessionStore((s) => s.activeProjectId);
   const sessions = useSessionStore((s) => s.sessions);
@@ -175,7 +163,6 @@ export function ChatPane({
       {!isWelcome && (
         <MessageList
           readOnly={isArchived}
-          onOpenAsset={onOpenAsset}
           onStarterSelect={isArchived ? undefined : handlePrefillPrompt}
         >
           {!isArchived && pendingDialogs.length > 0 ? <InlineUiRequestList onRespond={respondUi} /> : null}
@@ -286,17 +273,11 @@ export function ChatPane({
             permissionMode={activeSessionId ? (sessionState?.permissionMode ?? "default") : draftPermissionMode}
             contextUsage={sessionState?.contextUsage}
             slashCommands={slashCommands}
-            attachments={attachments}
-            onRemoveAttachment={onRemoveAttachment}
-            onReferenceAsset={isWelcome ? onReferenceAsset : undefined}
+            allowReferenceFiles={isWelcome}
             onSelectModel={(provider, modelId) => selectModel(provider, modelId)}
             onSelectThinkingLevel={(level) => setThinkingLevel(level)}
             onSelectPermissionMode={(mode) => setPermissionMode(mode)}
-            onSend={async (input) => {
-              const ok = await sendPrompt(input);
-              if (ok && input.attachments?.length) onAttachmentsSent(input.attachments);
-              return ok;
-            }}
+            onSend={(input) => sendPrompt(input)}
             onCompact={(instructions) => compactSession(instructions)}
             onAbort={abortRun}
           />

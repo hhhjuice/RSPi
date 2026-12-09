@@ -1,4 +1,3 @@
-import { BACKDROP_CONFIG } from "./config";
 import type { ParticleField } from "./particle-field";
 import { lonLatToScreen, type ViewportFit } from "./projection";
 import { FRAGMENT_SHADER, VERTEX_SHADER } from "./shaders";
@@ -18,8 +17,6 @@ export interface RenderFrameState {
   breath: number;
   subsolar: SubsolarPoint;
   ripples: Float32Array;
-  footprints: Float32Array;
-  footprintCount: number;
   fit: ViewportFit;
   dpr: number;
   palette: BackdropPalette;
@@ -127,8 +124,6 @@ function resolveUniforms(gl: WebGL2RenderingContext, program: WebGLProgram) {
     breath: gl.getUniformLocation(program, "uBreath"),
     subsolar: gl.getUniformLocation(program, "uSubsolar"),
     ripples: gl.getUniformLocation(program, "uRipples"),
-    footprints: gl.getUniformLocation(program, "uFootprints"),
-    footprintCount: gl.getUniformLocation(program, "uFootprintCount"),
     landColor: gl.getUniformLocation(program, "uLandColor"),
     oceanColor: gl.getUniformLocation(program, "uOceanColor"),
     primaryColor: gl.getUniformLocation(program, "uPrimaryColor"),
@@ -260,8 +255,6 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, gl: WebGL2RenderingConte
       gl.uniform1f(u.breath, frame.breath);
       gl.uniform2f(u.subsolar, frame.subsolar.lonDeg, frame.subsolar.latDeg);
       gl.uniform4fv(u.ripples, frame.ripples);
-      gl.uniform4fv(u.footprints, frame.footprints);
-      gl.uniform1i(u.footprintCount, frame.footprintCount);
 
       gl.uniform3fv(u.landColor, frame.palette.land);
       gl.uniform3fv(u.oceanColor, frame.palette.ocean);
@@ -331,8 +324,6 @@ function createCanvas2DFallback(canvas: HTMLCanvasElement): OceanRenderer | null
       const { buffer, count } = currentField;
       const landStyle = rgbToCss(frame.palette.land, frame.palette.isDark ? 0.72 : 0.56);
       const oceanStyle = rgbToCss(frame.palette.ocean, 0.3);
-      const primaryStyle = rgbToCss(frame.palette.primary, 0.9);
-      const minHalf = BACKDROP_CONFIG.footprintMinHalfDeg;
 
       for (let i = 0; i < count; i++) {
         const base = i * 4;
@@ -342,21 +333,8 @@ function createCanvas2DFallback(canvas: HTMLCanvasElement): OceanRenderer | null
         const [sx, sy] = lonLatToScreen(lon, lat, frame.fit, frame.driftDeg);
         if (sx < -4 || sx > frame.fit.width + 4 || sy < -4 || sy > frame.fit.height + 4) continue;
 
-        let highlighted = false;
-        for (let f = 0; f < frame.footprintCount; f++) {
-          const fb = f * 4;
-          const cLon = 0.5 * (frame.footprints[fb] + frame.footprints[fb + 2]);
-          const cLat = 0.5 * (frame.footprints[fb + 1] + frame.footprints[fb + 3]);
-          const hLon = Math.max(minHalf, 0.5 * Math.abs(frame.footprints[fb + 2] - frame.footprints[fb]));
-          const hLat = Math.max(minHalf, 0.5 * Math.abs(frame.footprints[fb + 3] - frame.footprints[fb + 1]));
-          if (Math.abs(lon - cLon) <= hLon && Math.abs(lat - cLat) <= hLat) {
-            highlighted = true;
-            break;
-          }
-        }
-
-        const size = highlighted ? 3 : kind > 0.5 ? 2.2 : 1.5;
-        ctx.fillStyle = highlighted ? primaryStyle : kind > 0.5 ? landStyle : oceanStyle;
+        const size = kind > 0.5 ? 2.2 : 1.5;
+        ctx.fillStyle = kind > 0.5 ? landStyle : oceanStyle;
         ctx.fillRect(sx - size * 0.5, sy - size * 0.5, size, size);
       }
     },

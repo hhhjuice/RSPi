@@ -35,8 +35,6 @@ function makeFrame(): RenderFrameState {
     breath: 0.4,
     subsolar: { lonDeg: 100, latDeg: 15 },
     ripples: new Float32Array(16),
-    footprints: new Float32Array([115, 39, 117, 41]),
-    footprintCount: 1,
     fit: fitCover(800, 600),
     dpr: 2,
     palette: {

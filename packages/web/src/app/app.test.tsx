@@ -2,7 +2,6 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { restApi } from "@/protocol/rest";
-import { useAssetStore } from "@/stores/asset-store";
 import { useChatStore } from "@/stores/chat-store";
 import { useLayoutStore } from "@/stores/layout-store";
 import { useMapStore } from "@/stores/map-store";
@@ -18,12 +17,11 @@ describe("App Apple-style resizable workbench", () => {
     useChatStore.getState().reset();
     useUiRequestStore.getState().resetSessionState();
     usePlanStore.getState().reset();
-    useAssetStore.getState().reset();
     useMapStore.getState().reset();
     useLayoutStore.getState().reset();
   });
 
-  test("渲染三栏可调布局、5 个工作面板 Tab、移除终端底栏并将模型与上下文融入输入区", async () => {
+  test("渲染三栏可调布局、4 个工作面板 Tab、移除终端底栏并将模型与上下文融入输入区", async () => {
     const user = userEvent.setup();
     useSessionStore.setState({
       projects: [{ id: "p1", name: "洪水监测", rootPath: "/data/flood" }],
@@ -37,7 +35,7 @@ describe("App Apple-style resizable workbench", () => {
           state: {
             status: "running",
             pendingUiCount: 0,
-            model: { provider: "h100", modelId: "qwen3-32b" },
+            model: { provider: "local-vllm", modelId: "qwen3-32b" },
             contextUsage: { tokens: 4000, contextWindow: 32000, percent: 12.5 },
           },
         },
@@ -54,14 +52,11 @@ describe("App Apple-style resizable workbench", () => {
       sessionState: {
         status: "running",
         pendingUiCount: 0,
-        model: { provider: "h100", modelId: "qwen3-32b" },
+        model: { provider: "local-vllm", modelId: "qwen3-32b" },
         contextUsage: { tokens: 4000, contextWindow: 32000, percent: 12.5 },
       },
       mcpSummary: { online: 1, total: 1, errorCount: 0 },
     });
-    useAssetStore.getState().hydrateAssets([
-      { assetId: "a1", kind: "raster", localPath: "data/scene.tif" },
-    ]);
 
     render(<App autoBootstrap={false} />);
 
@@ -74,13 +69,12 @@ describe("App Apple-style resizable workbench", () => {
     expect(screen.queryByRole("contentinfo")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /压缩上下文/ })).not.toBeInTheDocument();
 
-    // 右侧工作面板 5 个业务 Tab，设置收敛进左下角偏好设置弹窗
-    for (const label of ["地图", "计划", "资产", "文件", "报告"]) {
+    // 右侧工作面板 4 个业务 Tab（已移除资产页签），设置收敛进左下角偏好设置弹窗
+    for (const label of ["地图", "计划", "文件", "报告"]) {
       expect(screen.getByRole("tab", { name: new RegExp(label) })).toBeInTheDocument();
     }
+    expect(screen.queryByRole("tab", { name: /资产/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: /设置/ })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("tab", { name: /资产/ }));
-    expect(screen.getByText("scene.tif")).toBeInTheDocument();
 
     // 输入区展示极简模型胶囊与上下文占比
     expect(screen.getByText("qwen3-32b")).toBeInTheDocument();
@@ -167,7 +161,7 @@ describe("App Apple-style resizable workbench", () => {
       expect(screen.getByPlaceholderText("输入遥感分析指令")).toHaveValue("分析这张影像");
       expect(screen.getByRole("button", { name: "移除文件 scene.tif" })).toBeVisible();
       await user.click(screen.getByRole("button", { name: "发送" }));
-      const payload = { text: "分析这张影像", attachments: [], files: ["inputs/scene.tif"] };
+      const payload = { text: "分析这张影像", files: ["inputs/scene.tif"] };
       expect(send.mock.calls).toEqual([[payload], [payload]]);
       expect(upload).toHaveBeenCalledTimes(1);
       expect(input).toHaveValue("");
@@ -178,10 +172,9 @@ describe("App Apple-style resizable workbench", () => {
     }
   });
 
-  test("欢迎态可将已有资产与项目子目录文件引用到首条消息", async () => {
+  test("欢迎态可将项目子目录文件引用到首条消息，且不展示资产页签", async () => {
     const user = userEvent.setup();
     const send = vi.spyOn(useSessionStore.getState(), "sendPrompt").mockResolvedValue(true);
-    const refresh = vi.spyOn(useSessionStore.getState(), "refreshAssets").mockResolvedValue(undefined);
     const read = vi.spyOn(restApi, "listDirectory").mockImplementation(async (_, path) => ({
       path,
       entries: path === "."
@@ -191,33 +184,25 @@ describe("App Apple-style resizable workbench", () => {
 
     try {
       useSessionStore.setState({ activeProjectId: "p1", activeSessionId: null });
-      useAssetStore.getState().hydrateAssets([{ assetId: "a1", kind: "raster", localPath: "asset.tif" }]);
       render(<App autoBootstrap={false} />);
 
-      const openReferences = async () => {
-        await user.click(screen.getByRole("button", { name: "添加附件与快捷命令" }));
-        await user.click(screen.getByRole("button", { name: "引用项目内容" }));
-        return within(screen.getByRole("dialog", { name: "引用项目内容" }));
-      };
       const input = screen.getByPlaceholderText("输入遥感分析指令");
       await user.type(input, "对比");
-      const assets = await openReferences();
-      await user.click(assets.getByRole("button", { name: "引用" }));
-      expect(screen.getByRole("button", { name: "移除引用 a1" })).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "引用文件与快捷命令" }));
+      await user.click(screen.getByRole("button", { name: "引用项目文件" }));
 
-      const files = await openReferences();
-      await user.click(files.getByRole("tab", { name: "文件" }));
-      await user.click(await files.findByRole("button", { name: "inputs" }));
-      await user.click(await files.findByRole("button", { name: "引用" }));
+      const dialog = within(screen.getByRole("dialog", { name: "引用项目文件" }));
+      expect(dialog.queryByRole("tab", { name: "资产" })).not.toBeInTheDocument();
+      await user.click(await dialog.findByRole("button", { name: "inputs" }));
+      await user.click(await dialog.findByRole("button", { name: "引用" }));
       expect(read).toHaveBeenCalledWith("p1", "inputs");
       expect(input).toHaveValue('对比 "inputs/场景 1.tif"');
       expect(useSessionStore.getState().activeSessionId).toBeNull();
 
       await user.click(screen.getByRole("button", { name: "发送" }));
-      expect(send).toHaveBeenCalledWith({ text: '对比 "inputs/场景 1.tif"', attachments: ["a1"] });
+      expect(send).toHaveBeenCalledWith({ text: '对比 "inputs/场景 1.tif"' });
     } finally {
       send.mockRestore();
-      refresh.mockRestore();
       read.mockRestore();
     }
   });
@@ -477,36 +462,7 @@ describe("App Apple-style resizable workbench", () => {
     expect(screen.queryByText(/Cookie/i)).not.toBeInTheDocument();
   });
 
-  test("发送旧附件后保留期间新增和重新引用的附件", async () => {
-    const user = userEvent.setup();
-    let finishSend!: (ok: boolean) => void;
-    const sendSpy = vi.spyOn(useSessionStore.getState(), "sendPrompt").mockImplementation(
-      () => new Promise<boolean>((resolve) => { finishSend = resolve; }),
-    );
-    try {
-      useSessionStore.setState({ activeProjectId: "p1", activeSessionId: "s1", connectionStatus: "dormant" });
-      useAssetStore.getState().hydrateAssets([
-        { assetId: "a1", kind: "raster" },
-        { assetId: "a2", kind: "vector" },
-      ]);
-      render(<App autoBootstrap={false} />);
-      await user.click(screen.getByRole("tab", { name: /资产/ }));
-      const [firstAsset, secondAsset] = screen.getAllByRole("button", { name: "引用" });
-      await user.click(firstAsset);
-      await user.type(screen.getByRole("textbox"), "分析影像{Enter}");
-      expect(sendSpy).toHaveBeenCalledWith({ text: "分析影像", attachments: ["a1"] });
-      await user.click(screen.getByRole("button", { name: "移除引用 a1" }));
-      await user.click(firstAsset);
-      await user.click(secondAsset);
-      await act(async () => finishSend(true));
-      expect(screen.getByText("@a1")).toBeInTheDocument();
-      expect(screen.getByText("@a2")).toBeInTheDocument();
-    } finally {
-      sendSpy.mockRestore();
-    }
-  });
-
-  test("移除项目前需二次确认，且发送消息后清空已引用的 @assetId 附件", async () => {
+  test("移除项目前需二次确认，且工作态发送消息不携带 attachments", async () => {
     const user = userEvent.setup();
     const removeSpy = vi.spyOn(useSessionStore.getState(), "removeProject").mockResolvedValue(undefined);
     const sendSpy = vi.spyOn(useSessionStore.getState(), "sendPrompt").mockResolvedValue(true);
@@ -527,9 +483,6 @@ describe("App Apple-style resizable workbench", () => {
       connectionStatus: "connected",
       sessionState: { status: "idle", pendingUiCount: 0 },
     });
-    useAssetStore.getState().hydrateAssets([
-      { assetId: "a1", kind: "raster", localPath: "data/scene.tif" },
-    ]);
 
     render(<App autoBootstrap={false} />);
 
@@ -540,14 +493,9 @@ describe("App Apple-style resizable workbench", () => {
     await user.click(within(confirmDialog).getByRole("button", { name: /确认移除/ }));
     expect(removeSpy).toHaveBeenCalledWith("p1");
 
-    await user.click(screen.getByRole("tab", { name: /资产/ }));
-    await user.click(screen.getByRole("button", { name: "引用" }));
-    expect(screen.getByText("@a1")).toBeInTheDocument();
-
     const textarea = screen.getByPlaceholderText(/输入遥感分析指令/i);
     await user.type(textarea, "分析影像{Enter}");
-    expect(sendSpy).toHaveBeenLastCalledWith({ text: "分析影像", attachments: ["a1"] });
-    expect(screen.queryByText("@a1")).not.toBeInTheDocument();
+    expect(sendSpy).toHaveBeenLastCalledWith({ text: "分析影像" });
 
     removeSpy.mockRestore();
     sendSpy.mockRestore();

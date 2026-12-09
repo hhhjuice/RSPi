@@ -2,7 +2,6 @@ import { useState, type ReactNode } from "react";
 import { AlertCircle, ExternalLink, MapPin } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { fileUrl } from "@/protocol/rest";
-import { useAssetStore } from "@/stores/asset-store";
 import { openMapView } from "@/stores/map-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceStore } from "@/stores/workspace-store";
@@ -86,31 +85,23 @@ const DISPATCH_STATUS_LABELS: Record<string, string> = {
   pending: "等待",
 };
 
-export function InspectCard({ toolCall, onOpenAsset }: ToolCardProps) {
+export function InspectCard({ toolCall }: ToolCardProps) {
   const data = resultData(toolCall);
   if (typeof data.assetId !== "string") return <DefaultToolCard toolCall={toolCall} />;
   const spatial = record(data.spatial);
   const spectral = record(data.spectral);
-  const id = data.assetId;
   return (
     <ToolFrame toolCall={toolCall}>
-      <div className="space-y-3">
-        {fields([
-          ["文件", data.localPath],
-          ["类型", KIND_LABELS[String(data.kind ?? "")] ?? data.kind],
-          ["用途", ROLE_LABELS[String(data.dataRole ?? "")] ?? data.dataRole],
-          ["坐标系", spatial.crs],
-          ["像素尺寸", spatial.width && `${spatial.width} × ${spatial.height}`],
-          ["波段数", spectral.bandCount],
-          ["数据类型", spectral.dtype],
-          ["无效值", spectral.nodata],
-        ])}
-        {onOpenAsset && (
-          <Button size="xs" variant="link" className="px-0" onClick={() => onOpenAsset(id)}>
-            查看资产详情
-          </Button>
-        )}
-      </div>
+      {fields([
+        ["文件", data.localPath],
+        ["类型", KIND_LABELS[String(data.kind ?? "")] ?? data.kind],
+        ["用途", ROLE_LABELS[String(data.dataRole ?? "")] ?? data.dataRole],
+        ["坐标系", spatial.crs],
+        ["像素尺寸", spatial.width && `${spatial.width} × ${spatial.height}`],
+        ["波段数", spectral.bandCount],
+        ["数据类型", spectral.dtype],
+        ["无效值", spectral.nodata],
+      ])}
     </ToolFrame>
   );
 }
@@ -189,49 +180,7 @@ export function PlanCard({ toolCall }: ToolCardProps) {
   );
 }
 
-export function StageCard({ toolCall }: ToolCardProps) {
-  const data = resultData(toolCall);
-  const assets = Array.isArray(data.assets) ? data.assets : [];
-  const total = typeof data.total === "number" ? data.total : 0;
-  const bytes = typeof data.bytes === "number" ? data.bytes : 0;
-  const percent = total > 0 ? Math.min(100, Math.round((bytes / total) * 100)) : 0;
-  const server = data.server ?? toolCall.args.server;
-  return (
-    <ToolFrame toolCall={toolCall}>
-      <div className="space-y-3">
-        {server ? <div className="text-sm font-medium text-foreground">{String(server)}</div> : null}
-        {toolCall.status === "running" && (
-          <div className="space-y-2">
-            <progress
-              className="sr-only"
-              aria-label="上传进度"
-              value={total > 0 ? bytes : undefined}
-              max={total || undefined}
-            />
-            <div className="h-1 w-full overflow-hidden rounded-full bg-fill-strong">
-              <div
-                className="h-full rounded-full bg-primary transition-[width] duration-200"
-                style={{ width: total > 0 ? `${percent}%` : "40%" }}
-              />
-            </div>
-            {total > 0 && (
-              <p className="tabular-nums text-sm text-muted-foreground">
-                {percent}% · {(bytes / 1024 / 1024).toFixed(1)} / {(total / 1024 / 1024).toFixed(1)} MB
-              </p>
-            )}
-          </div>
-        )}
-        {assets.length > 0 && (
-          <div className="text-sm tabular-nums text-primary">{assets.length} 项</div>
-        )}
-      </div>
-    </ToolFrame>
-  );
-}
-
 export function McpCard({ toolCall }: ToolCardProps) {
-  const pid = useSessionStore((s) => s.activeProjectId);
-  const assets = useAssetStore((s) => s.assets);
   const [showRaw, setShowRaw] = useState(false);
   const payload = toolCall.result ?? toolCall.partialResult;
   const data = record(payload);
@@ -244,13 +193,6 @@ export function McpCard({ toolCall }: ToolCardProps) {
     }
     if (block.type === "resource_link" && typeof block.uri === "string" && /^https?:\/\//i.test(block.uri))
       links.set(block.uri, typeof block.name === "string" ? block.name : block.uri);
-  }
-  if (pid) {
-    for (const a of assets) {
-      if (a.producedBy?.toolCallId === toolCall.id && a.localPath) {
-        links.set(fileUrl(pid, a.localPath, true), a.localPath.split("/").at(-1) ?? a.localPath);
-      }
-    }
   }
   if (!payload) return <DefaultToolCard toolCall={toolCall} />;
 

@@ -3,7 +3,6 @@ import { createElement, Fragment, useCallback, useMemo, type ReactNode } from "r
 import { AlertCircle, Download } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { fileUrl, restApi } from "@/protocol/rest";
-import { useAssetStore } from "@/stores/asset-store";
 import { usePlanStore, type ReportSummary } from "@/stores/plan-store";
 import { useWorkspaceVersion } from "@/stores/workspace-store";
 import { TaskSelector } from "./task-selector";
@@ -120,20 +119,14 @@ export function ReportMarkdown({ text, projectId, path }: { text: string; projec
 function ReportPreview({
   projectId,
   report,
-  taskId,
 }: {
   projectId: string;
   report: ReportSummary;
-  taskId: string;
 }) {
   const version = useWorkspaceVersion(report.path);
   const read = useCallback(() => restApi.readFile(projectId, report.path), [projectId, report]);
   const { data, error, reload } = useResource(read, version);
-  const assets = useAssetStore((s) => s.assets);
-  const artifacts = new Set([
-    ...(report.artifacts ?? []),
-    ...assets.filter((a) => a.taskId === taskId && a.producedBy && a.localPath).map((a) => a.localPath!),
-  ]);
+  const artifacts = new Set(report.artifacts ?? []);
   artifacts.delete(report.path);
 
   return (
@@ -207,7 +200,7 @@ export function ReportPanel({ projectId }: { projectId: string }) {
         }
       />
       {report && taskId ? (
-        <ReportPreview key={taskId} projectId={projectId} report={report} taskId={taskId} />
+        <ReportPreview key={taskId} projectId={projectId} report={report} />
       ) : (
         <p className="text-sm text-muted-foreground">当前任务暂无交付报告</p>
       )}

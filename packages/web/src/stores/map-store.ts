@@ -1,7 +1,5 @@
-import type { GeoAsset } from "@rspi/protocol";
 import { create } from "zustand";
 import type { MapSettingsResponse, TiandituStyle, TiandituTokenSource } from "@/protocol/rest";
-import { useAssetStore } from "./asset-store";
 
 export type BasemapKind = "none" | "osm" | "tianditu";
 export type OnlineMapStyle = "img" | "vec";
@@ -14,13 +12,12 @@ function envTiandituToken(): string | null {
 
 export interface MapLayerItem {
   id: string;
-  assetId?: string;
   name: string;
   kind: "raster" | "vector" | "view";
   visible: boolean;
   opacity: number;
   order: number;
-  asset?: GeoAsset;
+  filePath?: string;
   viewMetadata?: MapViewDetails;
 }
 
@@ -103,7 +100,7 @@ export const useMapStore = create<MapStoreState>((set) => ({
   removeLayersByPath(path) {
     set((state) => {
       const layers = state.layers.filter(
-        (item) => item.asset?.localPath !== path && item.viewMetadata?.path !== path,
+        (item) => item.filePath !== path && item.viewMetadata?.path !== path,
       );
       if (layers.length === state.layers.length) return state;
       const focusedStillPresent = layers.some((item) => item.id === state.focusedLayerId);
@@ -260,9 +257,9 @@ export function openMapView(details: unknown): boolean {
   const id = view.assetId;
   state.upsertLayer({
     id,
-    assetId: id,
     name: view.path.split("/").at(-1)!,
     kind: "view",
+    filePath: view.path,
     viewMetadata: view,
     visible: true,
     opacity: 1,
@@ -272,41 +269,21 @@ export function openMapView(details: unknown): boolean {
   return true;
 }
 
-export function openMapAsset(asset: GeoAsset): boolean {
-  if (!asset.localPath || !["raster", "vector", "image"].includes(asset.kind)) return false;
-  const state = useMapStore.getState();
-  const id = asset.assetId;
-  state.upsertLayer({
-    id,
-    assetId: id,
-    asset,
-    name: asset.localPath.split("/").at(-1)!,
-    kind: asset.kind === "image" ? "view" : asset.kind === "vector" ? "vector" : "raster",
-    visible: true,
-    opacity: 1,
-    order: state.layers.find((layer) => layer.id === id)?.order ?? state.layers.length,
-  });
-  state.focusLayer(id);
-  return true;
-}
-
-export function openMapFile(path: string): "opened" | "needs_inspect" | "unsupported" {
-  const existing = useAssetStore.getState().assets.find((asset) => asset.localPath === path);
-  if (existing && openMapAsset(existing)) return "opened";
-
+export function openMapFile(path: string): "opened" | "unsupported" {
   const name = path.split("/").at(-1) ?? path;
   const state = useMapStore.getState();
   const id = `file:${path}`;
+  const order = state.layers.find((layer) => layer.id === id)?.order ?? state.layers.length;
 
   if (/\.(geojson|json)$/i.test(path)) {
     state.upsertLayer({
       id,
       name,
       kind: "vector",
-      asset: { assetId: id, kind: "vector", localPath: path },
+      filePath: path,
       visible: true,
       opacity: 1,
-      order: state.layers.find((layer) => layer.id === id)?.order ?? state.layers.length,
+      order,
     });
     state.focusLayer(id);
     return "opened";
@@ -317,17 +294,27 @@ export function openMapFile(path: string): "opened" | "needs_inspect" | "unsuppo
       id,
       name,
       kind: "view",
-      asset: { assetId: id, kind: "image", localPath: path },
+      filePath: path,
       visible: true,
       opacity: 1,
-      order: state.layers.find((layer) => layer.id === id)?.order ?? state.layers.length,
+      order,
     });
     state.focusLayer(id);
     return "opened";
   }
 
-  if (/\.(tiff?|img|jp2|nc|hdf5?|h5)$/i.test(path)) {
-    return "needs_inspect";
+  if (/\.tiff?$/i.test(path)) {
+    state.upsertLayer({
+      id,
+      name,
+      kind: "raster",
+      filePath: path,
+      visible: true,
+      opacity: 1,
+      order,
+    });
+    state.focusLayer(id);
+    return "opened";
   }
 
   return "unsupported";

@@ -1,13 +1,11 @@
-import type { GeoAsset, Plan, SessionEntry } from "@rspi/protocol";
+import type { Plan, SessionEntry } from "@rspi/protocol";
 import { beforeEach, describe, expect, test } from "vitest";
-import { useAssetStore } from "./asset-store.js";
-import { useMapStore } from "./map-store.js";
+import { openMapFile, useMapStore } from "./map-store.js";
 import { usePlanStore } from "./plan-store.js";
 
-describe("domain stores (plan, asset, map)", () => {
+describe("domain stores (plan, map)", () => {
   beforeEach(() => {
     usePlanStore.getState().reset();
-    useAssetStore.getState().reset();
     useMapStore.getState().reset();
   });
 
@@ -61,38 +59,30 @@ describe("domain stores (plan, asset, map)", () => {
     });
   });
 
-  test("assetStore 从 REST 初始化并通过 rspi-asset 按 assetId 原地 upsert", () => {
-    const store = useAssetStore.getState();
-    const a1: GeoAsset = { assetId: "a1", kind: "raster", localPath: "data/scene.tif" };
-    store.hydrateAssets([a1]);
-    expect(useAssetStore.getState().assets).toHaveLength(1);
+  test("openMapFile 按扩展名直接打开 GeoTIFF/矢量/静态图，其余格式返回 unsupported", () => {
+    expect(openMapFile("inputs/scene.tif")).toBe("opened");
+    expect(openMapFile("inputs/scene2.TIFF")).toBe("opened");
+    expect(openMapFile("inputs/roi.geojson")).toBe("opened");
+    expect(openMapFile("outputs/preview.png")).toBe("opened");
+    expect(openMapFile("inputs/raw.img")).toBe("unsupported");
+    expect(openMapFile("inputs/raw.jp2")).toBe("unsupported");
+    expect(openMapFile("inputs/cube.nc")).toBe("unsupported");
+    expect(openMapFile("inputs/data.hdf5")).toBe("unsupported");
+    expect(openMapFile("notes.txt")).toBe("unsupported");
 
-    const updatedA1: GeoAsset = {
-      ...a1,
-      spatial: { frame: "projected", crs: "EPSG:32650", width: 1024, height: 1024 },
-    };
-    const a2: GeoAsset = { assetId: "a2", kind: "vector", localPath: "outputs/t1/flood.geojson" };
-    store.applyEntry({
-      type: "custom",
-      customType: "rspi-asset",
-      id: "ea1",
-      parentId: null,
-      timestamp: "2026-11-26T12:00:00Z",
-      data: updatedA1,
-    } as SessionEntry);
-    store.applyEntry({
-      type: "custom",
-      customType: "rspi-asset",
-      id: "ea2",
-      parentId: "ea1",
-      timestamp: "2026-11-26T12:00:01Z",
-      data: a2,
-    } as SessionEntry);
+    expect(useMapStore.getState().layers.map((l) => [l.id, l.kind, l.filePath])).toEqual([
+      ["file:inputs/scene.tif", "raster", "inputs/scene.tif"],
+      ["file:inputs/scene2.TIFF", "raster", "inputs/scene2.TIFF"],
+      ["file:inputs/roi.geojson", "vector", "inputs/roi.geojson"],
+      ["file:outputs/preview.png", "view", "outputs/preview.png"],
+    ]);
 
-    const state = useAssetStore.getState();
-    expect(state.assets).toHaveLength(2);
-    expect(state.assetsById.a1.spatial?.crs).toBe("EPSG:32650");
-    expect(state.assetsById.a2.kind).toBe("vector");
+    useMapStore.getState().removeLayersByPath("inputs/scene.tif");
+    expect(useMapStore.getState().layers.map((l) => l.filePath)).toEqual([
+      "inputs/scene2.TIFF",
+      "inputs/roi.geojson",
+      "outputs/preview.png",
+    ]);
   });
 
   test("mapStore 默认不加载底图并支持图层管理与视角定位", () => {
@@ -104,8 +94,8 @@ describe("domain stores (plan, asset, map)", () => {
     store.setOnlineStyle("vec");
     expect(useMapStore.getState().onlineStyle).toBe("vec");
 
-    store.upsertLayer({ id: "l1", assetId: "a1", name: "scene.tif", kind: "raster", visible: true, opacity: 1, order: 0 });
-    store.upsertLayer({ id: "l2", assetId: "a2", name: "flood.geojson", kind: "vector", visible: true, opacity: 0.8, order: 1 });
+    store.upsertLayer({ id: "l1", filePath: "inputs/scene.tif", name: "scene.tif", kind: "raster", visible: true, opacity: 1, order: 0 });
+    store.upsertLayer({ id: "l2", filePath: "inputs/flood.geojson", name: "flood.geojson", kind: "vector", visible: true, opacity: 0.8, order: 1 });
     store.toggleLayer("l1");
     store.setOpacity("l2", 0.5);
     store.reorderLayers(["l2", "l1"]);

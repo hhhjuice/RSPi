@@ -1,7 +1,7 @@
 import type { ComponentType } from "react";
 import { DefaultToolCard, type ToolCardProps } from "./default-tool-card";
 
-import { DispatchCard, InspectCard, McpCard, PlanCard, StageCard, ViewCard } from "./domain-tool-cards";
+import { DispatchCard, InspectCard, McpCard, PlanCard, ViewCard } from "./domain-tool-cards";
 
 export type { ToolCardProps };
 
@@ -17,7 +17,6 @@ const entries: RegistryEntry[] = [
   { matcher: "geo_inspect", renderer: InspectCard },
   { matcher: "dispatch", renderer: DispatchCard },
   { matcher: /^plan_/, renderer: PlanCard },
-  { matcher: "asset_stage", renderer: StageCard },
   { matcher: /^mcp__/, renderer: McpCard },
 ];
 

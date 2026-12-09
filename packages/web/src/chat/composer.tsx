@@ -95,9 +95,7 @@ export interface ComposerProps {
   permissionMode?: PermissionMode;
   contextUsage?: ContextUsage;
   slashCommands?: readonly SlashCommandItem[];
-  attachments?: string[];
-  onRemoveAttachment?: (assetId: string) => void;
-  onReferenceAsset?: (assetId: string) => void;
+  allowReferenceFiles?: boolean;
   onSelectModel?: (provider: string, modelId: string) => Promise<boolean> | boolean;
   onSelectThinkingLevel?: (level: ThinkingLevel) => Promise<boolean> | boolean;
   onSelectPermissionMode?: (mode: PermissionMode) => Promise<boolean> | boolean;
@@ -145,9 +143,7 @@ export function Composer({
   permissionMode = "default",
   contextUsage,
   slashCommands = [],
-  attachments = [],
-  onRemoveAttachment,
-  onReferenceAsset,
+  allowReferenceFiles = false,
   onSelectModel,
   onSelectThinkingLevel,
   onSelectPermissionMode,
@@ -258,8 +254,7 @@ export function Composer({
   ) => {
     const trimmed = submittedDraft.text.trim();
     const hasFiles = submittedFiles.length > 0;
-    const hasAttachments = attachments.length > 0;
-    if ((!trimmed && !hasFiles && !hasAttachments) || disabled || sending || uploadingCount > 0) return;
+    if ((!trimmed && !hasFiles) || disabled || sending || uploadingCount > 0) return;
 
     const revision = targetRevision.current;
     const compact = trimmed ? parseCompactCommand(trimmed) : { matched: false as const };
@@ -288,7 +283,6 @@ export function Composer({
         ? await onCompact(compact.customInstructions)
         : await onSend({
             text: trimmed,
-            attachments: [...attachments],
             ...(payloadFiles.length > 0 ? { files: payloadFiles } : {}),
             ...(payloadImages.length > 0 ? { images: payloadImages } : {}),
             ...(mode ? { mode } : {}),
@@ -405,7 +399,7 @@ export function Composer({
   };
 
   const canSubmit =
-    (Boolean(text.trim()) || uploadedFiles.length > 0 || attachments.length > 0) &&
+    (Boolean(text.trim()) || uploadedFiles.length > 0) &&
     !disabled &&
     !sending &&
     uploadingCount === 0;
@@ -440,13 +434,12 @@ export function Composer({
           </div>
         )}
 
-        {projectId && onReferenceAsset && (
+        {projectId && allowReferenceFiles && (
           <ProjectReferenceDialog
             key={projectId}
             projectId={projectId}
             open={referenceOpen}
             onOpenChange={setReferenceOpen}
-            onReferenceAsset={onReferenceAsset}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
               textareaRef.current?.focus();
@@ -489,24 +482,8 @@ export function Composer({
               draggingFile && "ring-2 ring-primary/60",
             )}
           >
-          {(attachments.length > 0 || uploadedFiles.length > 0 || uploadingCount > 0) && (
+          {(uploadedFiles.length > 0 || uploadingCount > 0) && (
             <div className="flex flex-wrap items-center gap-2 px-5 pt-4">
-              {attachments.map((assetId) => (
-                <Badge key={assetId} variant="outline" className="pr-1">
-                  @{assetId}
-                  {onRemoveAttachment && (
-                    <button
-                      type="button"
-                      aria-label={`移除引用 ${assetId}`}
-                      onClick={() => onRemoveAttachment(assetId)}
-                      className="flex items-center justify-center rounded-lg text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
-                    >
-                      <X />
-                    </button>
-                  )}
-                </Badge>
-              ))}
-
               {uploadedFiles.map((item) => (
                 <Badge key={item.id} variant="outline" className="max-w-[240px] pl-1 pr-1" title={item.path}>
                   {item.image ? (
@@ -558,7 +535,7 @@ export function Composer({
                 variant="ghost"
                 size="icon-sm"
                 disabled={disabled}
-                aria-label={onReferenceAsset ? "添加附件与快捷命令" : "上传文件与快捷命令"}
+                aria-label={allowReferenceFiles ? "引用文件与快捷命令" : "上传文件与快捷命令"}
                 aria-expanded={plusMenuOpen}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
@@ -672,7 +649,7 @@ export function Composer({
               setPlusMenuOpen(false);
               fileInputRef.current?.click();
             }}
-            onReferenceClick={onReferenceAsset ? () => {
+            onReferenceClick={allowReferenceFiles && projectId ? () => {
               setPlusMenuOpen(false);
               setReferenceOpen(true);
             } : undefined}

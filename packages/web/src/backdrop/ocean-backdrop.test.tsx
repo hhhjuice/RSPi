@@ -1,6 +1,7 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { useAppearanceStore } from "@/stores/appearance-store";
+import { useSessionStore } from "@/stores/session-store";
 import { isExposedBackdropTarget, OceanBackdrop } from "./ocean-backdrop";
 import * as rendererModule from "./renderer";
 
@@ -116,5 +117,27 @@ describe("OceanBackdrop", () => {
     fireEvent(canvas2, new Event("webglcontextrestored"));
     expect(createSpy).toHaveBeenLastCalledWith(canvas2, { preferCanvas2D: true });
     expect(canvas2).toHaveAttribute("data-mode", "static");
+  });
+
+  test("会话从 running 结束时触发完成涟漪", () => {
+    const renderSpy = vi.fn();
+    vi.spyOn(rendererModule, "createOceanRenderer").mockReturnValue({
+      isWebGL: true,
+      setField: vi.fn(),
+      resize: vi.fn(),
+      render: renderSpy,
+      dispose: vi.fn(),
+    });
+    const onRipple = vi.fn();
+    useSessionStore.setState({ sessionState: { status: "running", pendingUiCount: 0 } });
+
+    render(<OceanBackdrop stage="welcome" onRippleSpawn={onRipple} />);
+    expect(renderSpy).toHaveBeenCalled();
+
+    act(() => {
+      useSessionStore.setState({ sessionState: { status: "idle", pendingUiCount: 0 } });
+    });
+    expect(onRipple).toHaveBeenCalledTimes(1);
+    useSessionStore.getState().dispose();
   });
 });

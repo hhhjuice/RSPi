@@ -247,7 +247,6 @@ export class SessionWsClient {
 
   sendPrompt(input: {
     text: string;
-    attachments?: string[];
     files?: string[];
     images?: Array<{ type: "image"; data: string; mimeType: string }>;
     mode?: "steer" | "followUp";
@@ -255,7 +254,6 @@ export class SessionWsClient {
     const payload: Extract<WsClientMessage, { type: "prompt" }> = {
       type: "prompt",
       text: input.text,
-      ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       ...(input.files?.length ? { files: input.files } : {}),
       ...(input.images?.length ? { images: input.images } : {}),
       ...(input.mode ? { mode: input.mode } : {}),

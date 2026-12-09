@@ -158,11 +158,11 @@ describe("SessionWsClient", () => {
     expect(client.sendPrompt({ text: "not open yet" })).toBe(false);
 
     ws.emitOpen();
-    expect(client.sendPrompt({ text: "hello", attachments: ["a1"], mode: "steer" })).toBe(true);
+    expect(client.sendPrompt({ text: "hello", files: ["inputs/a.tif"], mode: "steer" })).toBe(true);
     expect(client.sendAbort()).toBe(true);
     expect(client.sendUiResponse({ type: "extension_ui_response", id: "u1", confirmed: true })).toBe(true);
     expect(ws.sent.map((raw) => JSON.parse(raw))).toEqual([
-      { type: "prompt", text: "hello", attachments: ["a1"], mode: "steer" },
+      { type: "prompt", text: "hello", files: ["inputs/a.tif"], mode: "steer" },
       { type: "abort" },
       { type: "ui_response", response: { type: "extension_ui_response", id: "u1", confirmed: true } },
     ]);

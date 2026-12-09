@@ -1,7 +1,6 @@
-import type { GeoAsset, Plan, SessionEntry } from "@rspi/protocol";
+import type { Plan, SessionEntry } from "@rspi/protocol";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { dispatchServerMessage, extractPermissionMode, replayCustomEntries } from "./event-router.js";
-import { useAssetStore } from "@/stores/asset-store";
 import { useChatStore } from "@/stores/chat-store";
 import { usePlanStore } from "@/stores/plan-store";
 import { useUiRequestStore } from "@/stores/ui-request-store";
@@ -24,7 +23,6 @@ describe("event-router", () => {
   beforeEach(() => {
     useChatStore.getState().reset();
     usePlanStore.getState().reset();
-    useAssetStore.getState().reset();
     useUiRequestStore.getState().resetSessionState();
     useWorkspaceStore.setState({
       versions: Object.create(null),
@@ -49,7 +47,7 @@ describe("event-router", () => {
     expect(extractPermissionMode([])).toBeUndefined();
   });
 
-  test("replayCustomEntries 回放计划/任务/资产/报告，触发精确工作区失效并忽略 global memory", () => {
+  test("replayCustomEntries 回放计划/任务/报告并对 rspi-asset 触发文件树缓存失效，忽略 global memory", () => {
     const onLedgerReplay = vi.fn();
     const invalidateSpy = vi.spyOn(useWorkspaceStore.getState(), "invalidate");
 
@@ -61,7 +59,7 @@ describe("event-router", () => {
       steps: [],
       revisions: [],
     };
-    const asset: GeoAsset = {
+    const assetEntryData = {
       assetId: "a1",
       kind: "raster",
       localPath: "outputs/flood.tif",
@@ -72,7 +70,7 @@ describe("event-router", () => {
         customEntry("e1", "rspi-plan", plan),
         customEntry("e2", "rspi-task", { taskId: "t1" }),
         customEntry("e3", "rspi-report", { taskId: "t1", path: "reports/summary.md" }),
-        customEntry("e4", "rspi-asset", asset),
+        customEntry("e4", "rspi-asset", assetEntryData),
         customEntry("e5", "rspi-files", { paths: ["inputs/dem.tif"] }),
         customEntry("e6", "rspi-memory", { path: "lessons.md", scope: "project" }),
         customEntry("e7", "rspi-memory", { path: "global.md", scope: "global" }),
@@ -83,9 +81,8 @@ describe("event-router", () => {
     );
 
     expect(usePlanStore.getState().plansByTaskId["t1"]?.goal).toBe("洪水提取");
-    expect(useAssetStore.getState().assets.map((a) => a.assetId)).toEqual(["a1"]);
     expect(onLedgerReplay).toHaveBeenCalledWith("t1");
-    expect(onLedgerReplay).toHaveBeenCalledWith();
+    expect(onLedgerReplay).not.toHaveBeenCalledWith();
 
     expect(invalidateSpy).toHaveBeenCalledWith(["inputs/dem.tif"]);
     expect(invalidateSpy).toHaveBeenCalledWith([".pi/rspi/memory/lessons.md"]);
