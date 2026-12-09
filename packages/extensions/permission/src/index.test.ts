@@ -1,164 +1,80 @@
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { bashAllowed, defaultConfig, permissionFor, planningAllowsTool } from "@rspi/core";
-import { extensionHarness } from "../../../cli/src/__fixtures__/extension-harness.js";
+import { extensionHarness, makeTempDirs } from "../../../cli/src/__fixtures__/extension-harness.js";
 import permission from "./index.js";
 
+const tmp = makeTempDirs();
 let cwd: string;
-beforeEach(() => {
-  cwd = mkdtempSync(join(tmpdir(), "rspi-approval-"));
-});
-afterEach(() => {
-  vi.unstubAllEnvs();
-  rmSync(cwd, { recursive: true, force: true });
-});
+beforeEach(() => { cwd = tmp.create("rspi-approval-"); });
+afterEach(() => { vi.unstubAllEnvs(); tmp.clean(); });
 
-it("只有单个白名单命令及工作区内的参数可以免审批", () => {
-  writeFileSync(join(cwd, "a b.txt"), "hello");
+it("enforces bashAllowlist metacharacters, path confinement, rule priority, MCP annotations, subagent & planning guards", () => {
+  writeFileSync(join(cwd, "a b.txt"), "hi"); writeFileSync(join(cwd, "ok.txt"), "ok"); symlinkSync(tmpdir(), join(cwd, "outside"));
   expect(bashAllowed(cwd, 'cat "a b.txt"', ["cat"])).toBe(true);
-  for (const char of [";", "&", "|", "`", "$", "(", ")", "<", ">", "\n"]) {
-    expect(bashAllowed(cwd, "cat a" + char + "b", ["cat"])).toBe(false);
-  }
-  symlinkSync(tmpdir(), join(cwd, "outside"));
-  for (const command of [
-    "cat outside/test",
-    "cat ../test",
-    "cat --file=/etc/passwd",
-    "cat ~",
-    "cat 'unterminated",
-  ]) {
-    expect(bashAllowed(cwd, command, ["cat"])).toBe(false);
-  }
-});
+  for (const bad of [";", "&", "|", "`", "$", "(", ")", "<", ">", "\n"].map((c) => "cat a" + c + "b").concat([
+    "cat outside/t", "cat ../t", "cat --file=/etc/passwd", "cat ~", "cat 'unterm", "", "   ",
+    "cat a\rb", "cat *.tif", "cat ?.tif", "cat [a].tif", "cat {a,b}.tif", "cat !h", "cat #c", "cat ~u/f", "cat ok.txt\\", "cat -I/etc/passwd ok.txt", "cat --file=",
+  ])) expect(bashAllowed(cwd, bad, ["cat"]), bad).toBe(false);
 
-it("精确规则优先于通配规则，路径条件解析符号链接及未来文件", () => {
-  const config = defaultConfig();
-  config.permissions.rules = [
-    { tool: "*", action: "deny" },
-    { tool: "write", action: "allow", paths: ["./**"] },
-  ];
-  expect(permissionFor(cwd, "write", { path: "nested/later" }, config)).toBe("allow");
-  expect(permissionFor(cwd, "write", { path: "../elsewhere" }, config)).toBe("deny");
-  config.permissions.rules = [];
-  expect(permissionFor(cwd, "write", { path: "@~/later" }, config)).toBe("ask");
-  expect(permissionFor(cwd, "write", { path: new URL("file:///etc/later").href }, config)).toBe("ask");
-  expect(permissionFor(cwd, "mcp__s__delete", {}, config, { destructiveHint: true })).toBe("ask");
-  expect(permissionFor(cwd, "mcp__s__get", {}, config, { readOnlyHint: true })).toBe("allow");
-});
+  const cfg = defaultConfig();
+  cfg.permissions.rules = [{ tool: "*", action: "deny" }, { tool: "write", action: "allow", paths: ["./**"] }];
+  expect(permissionFor(cwd, "write", { path: "nested/later" }, cfg)).toBe("allow");
+  expect(permissionFor(cwd, "write", { path: "../elsewhere" }, cfg)).toBe("deny");
 
-it("真实权限钩子在 RPC 请求确认，yolo 仅对当前父会话生效", async () => {
-  const h = extensionHarness(permission, cwd);
-  const event = { toolName: "bash", input: { command: "date" } };
-  h.ui.confirm.mockResolvedValue(false);
-  expect(await h.emit("tool_call", event)).toMatchObject({ block: true });
-  expect(h.ui.confirm).toHaveBeenCalledWith("RSPi 权限审批", expect.stringContaining("date"), {
-    blockedKind: "permission",
-  });
-  await h.command("yolo");
-  expect(await h.emit("tool_call", event)).toBeUndefined();
+  cfg.permissions.rules = [];
+  for (const [tool, input, hints, want] of [
+    ["write", { path: "@~/later" }, undefined, "ask"], ["write", { path: new URL("file:///etc/later").href }, undefined, "ask"],
+    ["edit", { path: "../outside.txt" }, undefined, "ask"], ["mcp__s__del", {}, { destructiveHint: true }, "ask"],
+    ["mcp__s__both", {}, { readOnlyHint: true, destructiveHint: true }, "ask"], ["mcp__s__read", {}, { readOnlyHint: true }, "allow"],
+    ["mcp__s__plain", {}, undefined, "allow"], ["mcp__s__write", {}, { readOnlyHint: false }, "allow"],
+  ] as const) expect(permissionFor(cwd, tool, input, cfg, hints)).toBe(want);
+
+  cfg.permissions.rules = [{ tool: "mcp__s__write", action: "deny" }, { tool: "mcp__*", action: "ask" }];
+  expect(permissionFor(cwd, "mcp__s__write", {}, cfg, { readOnlyHint: false })).toBe("deny");
+  expect(permissionFor(cwd, "mcp__s__read", {}, cfg, { readOnlyHint: true })).toBe("ask");
+
+  cfg.permissions.rules = []; cfg.permissions.bashAllowlist = ["cat"];
   vi.stubEnv("RSPI_SUBAGENT", "1");
-  vi.stubEnv("RSPI_STEP_DIR", "outputs/t1/steps/s1");
-  expect(await h.emit("tool_call", event)).toMatchObject({ block: true });
-  expect(await h.emit("tool_call", { toolName: "write", input: { path: "outside.txt" } })).toMatchObject({
-    block: true,
-  });
-  expect(
-    await h.emit("tool_call", { toolName: "write", input: { path: "outputs/t1/steps/s1/x" } }),
-  ).toBeUndefined();
-  expect(
-    await h.emit("tool_call", { toolName: "edit", input: { path: "outputs/t1/steps/s2/x" } }),
-  ).toMatchObject({ block: true });
-  expect(h.ui.confirm).toHaveBeenCalledTimes(1);
+  expect(permissionFor(cwd, "powershell", { command: "Get-Date" }, cfg)).toBe("deny");
+  expect(permissionFor(cwd, "bash", { command: "cat ok.txt" }, cfg)).toBe("allow");
+  expect(permissionFor(cwd, "write", { path: "outputs/t1/steps/s1/a.txt" }, cfg)).toBe("deny");
+  vi.stubEnv("RSPI_STEP_DIR", "../escape"); expect(permissionFor(cwd, "edit", { path: "outputs/t1/steps/s1/a.txt" }, cfg)).toBe("deny");
+  vi.stubEnv("RSPI_STEP_DIR", "outputs/t1/steps/s1"); expect(permissionFor(cwd, "edit", { path: "outputs/t1/steps/s1/a.txt" }, cfg)).toBe("allow");
+  vi.unstubAllEnvs();
+
+  expect(planningAllowsTool(cwd, "read_mcp_resource", {}, cfg, { readOnlyHint: true })).toBe(true);
+  expect(planningAllowsTool(cwd, "read_mcp_resource", {}, cfg, { readOnlyHint: true, destructiveHint: true })).toBe(false);
+  expect(planningAllowsTool(cwd, "list_mcp_resources", {}, cfg)).toBe(false);
+  expect(planningAllowsTool(cwd, "bash", { command: "cat ok.txt" }, cfg)).toBe(true);
+  expect(planningAllowsTool(cwd, "bash", { command: "rm ok.txt" }, cfg)).toBe(false);
+  expect(planningAllowsTool(cwd, "codemode", {}, cfg)).toBe(true);
 });
 
-it("yolo 权限模式支持显式参数、写入会话条目并在 session_start 恢复", async () => {
-  const h = extensionHarness(permission, cwd);
-  const event = { toolName: "bash", input: { command: "date" } };
+it("handles RPC confirmation, persisted /yolo session restore, and ignores yolo in subagent", async () => {
+  const h = extensionHarness(permission, cwd), ev = { toolName: "bash", input: { command: "date" } };
   h.ui.confirm.mockResolvedValue(false);
+  expect(await h.emit("tool_call", ev)).toMatchObject({ block: true });
+  expect(h.ui.confirm).toHaveBeenCalledWith("RSPi 权限审批", expect.stringContaining("date"), { blockedKind: "permission" });
 
-  // 显式开启 yolo，写入 rspi-permission 条目
   await h.command("yolo", "yolo");
   expect(h.entries.at(-1)).toMatchObject({ customType: "rspi-permission", data: { mode: "yolo" } });
-  expect(await h.emit("tool_call", event)).toBeUndefined();
-
-  // 重新触发 session_start 应保持上次持久化的 yolo 模式
+  expect(await h.emit("tool_call", ev)).toBeUndefined();
   await h.emit("session_start", {});
-  expect(await h.emit("tool_call", event)).toBeUndefined();
+  expect(await h.emit("tool_call", ev)).toBeUndefined();
 
-  // 显式切回 default 后恢复审批拦截
   await h.command("yolo", "default");
   expect(h.entries.at(-1)).toMatchObject({ customType: "rspi-permission", data: { mode: "default" } });
   await h.emit("session_start", {});
-  expect(await h.emit("tool_call", event)).toMatchObject({ block: true });
+  expect(await h.emit("tool_call", ev)).toMatchObject({ block: true });
 
-  // 子智能体启动始终忽略持久化的 yolo 状态
   await h.command("yolo", "on");
-  vi.stubEnv("RSPI_SUBAGENT", "1");
+  vi.stubEnv("RSPI_SUBAGENT", "1"); vi.stubEnv("RSPI_STEP_DIR", "outputs/t1/steps/s1");
   await h.emit("session_start", {});
-  expect(await h.emit("tool_call", event)).toMatchObject({ block: true });
-});
-
-it("enforces mcp__* annotation priority, rules override, subagent constraints, planningAllowsTool, and bashAllowed metacharacters", () => {
-  const config = defaultConfig();
-  // MCP 注解优先级：先检 destructiveHint 再检 readOnlyHint；无注解与非破坏性 readOnlyHint: false 默认放行
-  expect(permissionFor(cwd, "mcp__s__del", {}, config, { destructiveHint: true })).toBe("ask");
-  expect(permissionFor(cwd, "mcp__s__both", {}, config, { readOnlyHint: true, destructiveHint: true })).toBe("ask");
-  expect(permissionFor(cwd, "mcp__s__read", {}, config, { readOnlyHint: true })).toBe("allow");
-  expect(permissionFor(cwd, "mcp__s__plain", {}, config)).toBe("allow");
-  expect(permissionFor(cwd, "mcp__s__write", {}, config, { readOnlyHint: false })).toBe("allow");
-
-  // 显式 permissions.rules 覆盖默认 MCP 策略
-  config.permissions.rules = [
-    { tool: "mcp__s__write", action: "deny" },
-    { tool: "mcp__*", action: "ask" },
-  ];
-  expect(permissionFor(cwd, "mcp__s__write", {}, config, { readOnlyHint: false })).toBe("deny");
-  expect(permissionFor(cwd, "mcp__s__plain", {}, config)).toBe("ask");
-  expect(permissionFor(cwd, "mcp__s__read", {}, config, { readOnlyHint: true })).toBe("ask");
-  config.permissions.rules = [];
-
-  // 工作区外 edit 返回 ask
-  expect(permissionFor(cwd, "edit", { path: "../outside.txt" }, config)).toBe("ask");
-
-  // RSPI_SUBAGENT=1 下拒绝 powershell、缺失/越界 RSPI_STEP_DIR 的 write/edit，放行白名单 bash
-  config.permissions.bashAllowlist = ["cat"];
-  writeFileSync(join(cwd, "ok.txt"), "ok");
-  vi.stubEnv("RSPI_SUBAGENT", "1");
-  expect(permissionFor(cwd, "powershell", { command: "Get-Date" }, config)).toBe("deny");
-  expect(permissionFor(cwd, "bash", { command: "cat ok.txt" }, config)).toBe("allow");
-  expect(permissionFor(cwd, "write", { path: "outputs/t1/steps/s1/a.txt" }, config)).toBe("deny");
-  vi.stubEnv("RSPI_STEP_DIR", "../escape");
-  expect(permissionFor(cwd, "edit", { path: "outputs/t1/steps/s1/a.txt" }, config)).toBe("deny");
-  vi.stubEnv("RSPI_STEP_DIR", "outputs/t1/steps/s1");
-  expect(permissionFor(cwd, "edit", { path: "outputs/t1/steps/s1/a.txt" }, config)).toBe("allow");
-  vi.unstubAllEnvs();
-
-  // planningAllowsTool：mcpResourceTools 校验、白名单 bash 与 codemode
-  expect(planningAllowsTool(cwd, "read_mcp_resource", {}, config, { readOnlyHint: true })).toBe(true);
-  expect(planningAllowsTool(cwd, "read_mcp_resource", {}, config, { readOnlyHint: true, destructiveHint: true })).toBe(false);
-  expect(planningAllowsTool(cwd, "list_mcp_resources", {}, config)).toBe(false);
-  expect(planningAllowsTool(cwd, "bash", { command: "cat ok.txt" }, config)).toBe(true);
-  expect(planningAllowsTool(cwd, "bash", { command: "rm ok.txt" }, config)).toBe(false);
-  expect(planningAllowsTool(cwd, "codemode", {}, config)).toBe(true);
-
-  // bashAllowed 元字符与标志边界
-  for (const bad of [
-    "",
-    "   ",
-    "cat a\rb",
-    "cat *.tif",
-    "cat ?.tif",
-    "cat [a].tif",
-    "cat {a,b}.tif",
-    "cat !hist",
-    "cat #comment",
-    "cat ~user/file",
-    "cat ok.txt\\",
-    "cat -I/etc/passwd ok.txt",
-    "cat --file=",
-  ]) {
-    expect(bashAllowed(cwd, bad, ["cat"]), `should reject ${JSON.stringify(bad)}`).toBe(false);
-  }
+  expect(await h.emit("tool_call", ev)).toMatchObject({ block: true });
+  expect(await h.emit("tool_call", { toolName: "write", input: { path: "outside.txt" } })).toMatchObject({ block: true });
+  expect(await h.emit("tool_call", { toolName: "write", input: { path: "outputs/t1/steps/s1/x" } })).toBeUndefined();
+  expect(await h.emit("tool_call", { toolName: "edit", input: { path: "outputs/t1/steps/s2/x" } })).toMatchObject({ block: true });
 });

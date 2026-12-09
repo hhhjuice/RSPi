@@ -8,16 +8,8 @@ import report from "@rspi/extension-report";
 import context from "@rspi/extension-context";
 import prompt from "@rspi/extension-prompt";
 
-export function buildExtensions() {
-  return [
-    { name: "permission", factory: permission },
-    { name: "assets", factory: assets },
-    { name: "geo", factory: geo },
-    { name: "plan", factory: plan },
-    { name: "subagent", factory: subagent },
-    { name: "memory", factory: memory },
-    { name: "report", factory: report },
-    { name: "context", factory: context },
-    { name: "prompt", factory: prompt },
-  ];
-}
+export const buildExtensions = () => [
+  { name: "permission", factory: permission }, { name: "assets", factory: assets }, { name: "geo", factory: geo },
+  { name: "plan", factory: plan }, { name: "subagent", factory: subagent }, { name: "memory", factory: memory },
+  { name: "report", factory: report }, { name: "context", factory: context }, { name: "prompt", factory: prompt },
+];

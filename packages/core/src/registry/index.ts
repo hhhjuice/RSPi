@@ -1,147 +1,190 @@
-import { existsSync, lstatSync, realpathSync } from "node:fs";
-import { extname, relative, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, fstatSync, lstatSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { Worker } from "node:worker_threads";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
 import type { GeoAsset } from "@rspi/protocol";
-import type { DatabaseSync } from "node:sqlite";
-import { openDatabase } from "../db/index.js";
-import { getProjectPaths } from "../paths.js";
-import { assetKind, describeFiles } from "./files.js";
-import { canonicalTarget, containsPath, projectTarget } from "./paths.js";
-import { listAssets } from "./rows.js";
+import { withLedger, withTx } from "../db/index.js";
+import { canonicalTarget, containsPath, getProjectPaths, openAssetFd, projectTarget, resolveAssetFile } from "../paths.js";
+
+const KINDS: ReadonlyArray<readonly [GeoAsset["kind"], Set<string>]> = [
+  ["raster", new Set([".tif", ".tiff", ".img", ".dat", ".bil", ".bsq", ".bip", ".jp2", ".vrt"])],
+  ["image", new Set([".png", ".jpg", ".jpeg", ".webp"])], ["vector", new Set([".shp", ".gpkg", ".geojson", ".kml"])],
+  ["table", new Set([".csv", ".tsv", ".parquet"])], ["report", new Set([".md", ".pdf", ".html"])],
+];
+const SYNC_HASH_LIMIT = 8 << 20, CHUNK = Buffer.allocUnsafe(1 << 20);
+export interface FileSet { main: string; companions: string[]; compositeHash: string; }
+interface FileRec { path: string; size: number; mtime: number; hash: string; }
+export type AssetInput = Omit<GeoAsset, "assetId"> & { assetId?: string };
+type LocalInput = Omit<AssetInput, "kind"> & { localPath: string; kind?: GeoAsset["kind"] };
+
+export function assetKind(path: string, sidecars: readonly string[] = []): GeoAsset["kind"] {
+  const ext = extname(path).toLowerCase();
+  for (const [k, s] of KINDS) if (s.has(ext)) return k;
+  return !ext && sidecars.some((f) => extname(f).toLowerCase() === ".hdr") ? "raster" : "other";
+}
+
+function expectedCompanions(main: string): Set<string> {
+  const ext = extname(main), low = ext.toLowerCase(), base = basename(main, ext);
+  const raw = low === ".shp" ? [".shx", ".dbf", ".prj", ".cpg", ".qix"].map((s) => base + s)
+    : !ext ? [base + ".hdr", base + ".aux.xml", base + ".msk"]
+    : KINDS[0][1].has(low) || KINDS[1][1].has(low) ? [basename(main) + ".aux.xml", basename(main) + ".msk", basename(main) + ".hdr", ...[".tfw", ".tifw", ".jgw", ".pgw", ".wld", ".rpc", ".rpb", "_rpc.txt", ".hdr"].map((s) => base + s)] : [];
+  return new Set(raw.map((n) => n.toLowerCase()));
+}
+
+const dirCache = new Map<string, { sig: string; files: Map<string, string> }>();
+function cachedDir(dir: string) {
+  const s = statSync(dir, { bigint: true }), sig = `${s.ino}:${s.mtimeNs}:${s.ctimeNs}`, hit = dirCache.get(dir);
+  if (hit?.sig === sig) return hit.files;
+  const files = new Map(readdirSync(dir).map((n) => [n.toLowerCase(), join(dir, n)]));
+  if (dirCache.size > 64) dirCache.clear();
+  dirCache.set(dir, { sig, files });
+  return files;
+}
+
+const WORKER_SRC = `import{parentPort}from"node:worker_threads";import{createHash}from"node:crypto";import{closeSync,constants,fstatSync,openSync,readSync}from"node:fs";const b=Buffer.allocUnsafe(1<<20);parentPort.on("message",({id,path,size,mtime})=>{try{const fd=openSync(path,constants.O_RDONLY|constants.O_NONBLOCK|constants.O_NOFOLLOW);try{const s=fstatSync(fd);if(!s.isFile()||s.size!==size||s.mtimeMs!==mtime)throw new Error("资产在读取过程中发生变化");const h=createHash("sha256");for(let n;(n=readSync(fd,b))>0;)h.update(b.subarray(0,n));const a=fstatSync(fd);if(a.size!==s.size||a.mtimeMs!==s.mtimeMs)throw new Error("资产在读取过程中发生变化");parentPort.postMessage({id,sha256:h.digest("hex")});}finally{closeSync(fd);}}catch(e){parentPort.postMessage({id,error:e instanceof Error?e.message:String(e)});}});`;
+let hashWorker: Worker | undefined, hashSeq = 0, workerIdle: NodeJS.Timeout | undefined;
+const hashPending = new Map<number, [((h: string) => void), ((e: Error) => void)]>();
+
+function hashInWorker(path: string, size: number, mtime: number): Promise<string> {
+  clearTimeout(workerIdle);
+  if (!hashWorker) {
+    hashWorker = new Worker(WORKER_SRC, { eval: true });
+    hashWorker.on("message", (m: { id: number; sha256?: string; error?: string }) => {
+      const p = hashPending.get(m.id); hashPending.delete(m.id);
+      if (p) m.error ? p[1](new Error(m.error)) : p[0](m.sha256!);
+      if (!hashPending.size) { hashWorker?.unref(); workerIdle = setTimeout(() => { void hashWorker?.terminate(); hashWorker = undefined; }, 60_000).unref(); }
+    });
+    hashWorker.on("error", (e) => { for (const p of hashPending.values()) p[1](e); hashPending.clear(); hashWorker = undefined; });
+    hashWorker.unref();
+  }
+  const id = ++hashSeq; hashWorker.ref();
+  return new Promise((res, rej) => { hashPending.set(id, [res, rej]); hashWorker!.postMessage({ id, path, size, mtime }); });
+}
+
+const saveHash = (db: DatabaseSync, p: string, sz: number, mt: number, h: string) => {
+  db.prepare("DELETE FROM hash_cache WHERE realpath=? AND (size!=? OR mtime!=?)").run(p, sz, mt);
+  db.prepare("INSERT OR REPLACE INTO hash_cache VALUES(?,?,?,?)").run(p, sz, mt, h);
+};
+
+function readOrHashFd(db: DatabaseSync, cwd: string, path: string, roots: readonly string[], defer: boolean): FileRec | { path: string; size: number; mtime: number } {
+  const fd = openAssetFd(cwd, path, roots);
+  try {
+    const b = fstatSync(fd); if (!b.isFile()) throw new Error("资产需要普通文件");
+    const hit = db.prepare("SELECT sha256 FROM hash_cache WHERE realpath=? AND size=? AND mtime=?").get(path, b.size, b.mtimeMs)?.sha256?.toString();
+    if (hit) return { path, hash: hit, size: b.size, mtime: b.mtimeMs };
+    if (defer && b.size > SYNC_HASH_LIMIT) return { path, size: b.size, mtime: b.mtimeMs };
+    const dig = createHash("sha256");
+    for (let n; (n = readSync(fd, CHUNK)) > 0; ) dig.update(CHUNK.subarray(0, n));
+    const a = fstatSync(fd); if (a.size !== b.size || a.mtimeMs !== b.mtimeMs) throw new Error("资产在读取过程中发生变化");
+    const hash = dig.digest("hex"); saveHash(db, path, b.size, b.mtimeMs, hash);
+    return { path, hash, size: b.size, mtime: b.mtimeMs };
+  } finally { closeSync(fd); }
+}
+
+function resolveCandidates(cwd: string, path: string, roots: readonly string[], extra: string[] = []) {
+  const main = resolveAssetFile(cwd, path, roots), exp = expectedCompanions(main), dir = exp.size ? cachedDir(dirname(main)) : undefined;
+  const found = [...exp].flatMap((n) => (dir?.has(n) ? [dir.get(n)!] : []));
+  return { main, sidecars: [...new Set([...found, ...extra].filter((p) => extname(p).toLowerCase() !== ".ovr").map((p) => resolveAssetFile(cwd, p, roots)))].filter((p) => p !== main).sort() };
+}
+const toFileSet = (main: string, sidecars: string[], files: FileRec[]) => ({ files, set: { main, companions: sidecars, compositeHash: createHash("sha256").update(files.map((f) => f.hash).join("")).digest("hex") } as FileSet });
+
+export function describeFiles(db: DatabaseSync, cwd: string, path: string, roots: readonly string[], extra: string[] = []) {
+  const { main, sidecars } = resolveCandidates(cwd, path, roots, extra);
+  return toFileSet(main, sidecars, [main, ...sidecars].map((p) => readOrHashFd(db, cwd, p, roots, false) as FileRec));
+}
 
 export function ledgerPath(cwd: string): string {
-  const path = projectTarget(cwd, getProjectPaths(cwd).dbPath);
-  for (const suffix of ["-shm", "-wal", "-journal"]) {
-    if (lstatSync(path + suffix, { throwIfNoEntry: false })?.isSymbolicLink())
-      throw new Error("无效的账本辅助文件");
-  }
-  return path;
+  const p = projectTarget(cwd, getProjectPaths(cwd).dbPath);
+  for (const s of ["-shm", "-wal", "-journal"]) if (lstatSync(p + s, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("无效的账本辅助文件");
+  return p;
 }
 
-function readLedger<T>(cwd: string, read: (db: DatabaseSync) => T): T | undefined {
-  const path = ledgerPath(cwd);
-  if (!existsSync(path)) return;
-  const db = openDatabase(path, { readOnly: true });
-  try {
-    db.exec("BEGIN");
-    return read(db);
-  } finally {
-    db.close();
-  }
-}
+const storedPath = (cwd: string, p: string) => { const r = realpathSync(cwd); return containsPath(r, p) ? relative(r, p) : p; };
+const JOIN_SQL = "SELECT a.*,f.realpath AS fp,f.size AS fs,f.sha256 AS fh FROM assets a LEFT JOIN asset_files f ON f.asset_id=a.asset_id";
 
-export function listProjectAssets(cwd: string, taskId?: string): GeoAsset[] {
-  return readLedger(cwd, (db) => listAssets(db, cwd, { taskId })) ?? [];
-}
-
-function storedPath(cwd: string, path: string) {
-  const root = realpathSync(cwd);
-  return containsPath(root, path) ? relative(root, path) : path;
-}
-
-function find(db: DatabaseSync, cwd: string, idOrPath: string): GeoAsset | undefined {
-  const direct = listAssets(db, cwd, { assetId: idOrPath })[0];
-  if (direct) return direct;
-  const actual = canonicalTarget(resolve(cwd, idOrPath));
-  const match = db
-    .prepare("SELECT asset_id FROM assets WHERE local_path IN (?,?,?) ORDER BY rowid LIMIT 1")
-    .get(idOrPath, actual, storedPath(cwd, actual));
-  return match && listAssets(db, cwd, { assetId: String(match.asset_id) })[0];
-}
-
-export function getAsset(cwd: string, idOrPath: string): GeoAsset | undefined {
-  return readLedger(cwd, (db) => find(db, cwd, idOrPath));
-}
-
-export function getAssetFiles(
-  cwd: string,
-  assetId: string,
-): Array<{ path: string; size: number; sha256: string }> {
-  return (
-    readLedger(cwd, (db) => {
-      const row = db.prepare("SELECT local_path FROM assets WHERE asset_id=?").get(assetId);
-      const main = row?.local_path
-        ? storedPath(cwd, canonicalTarget(resolve(cwd, String(row.local_path))))
-        : undefined;
-      const files = db
-        .prepare("SELECT realpath,size,sha256 FROM asset_files WHERE asset_id=? ORDER BY realpath")
-        .all(assetId);
-      return files
-        .map((f) => ({
-          path: storedPath(cwd, canonicalTarget(resolve(cwd, String(f.realpath)))),
-          size: Number(f.size),
-          sha256: String(f.sha256),
-        }))
-        .sort((a, b) => Number(b.path === main) - Number(a.path === main));
-    }) ?? []
-  );
-}
-
-export type AssetInput = Omit<GeoAsset, "assetId"> & { assetId?: string };
-type LocalAssetInput = Omit<AssetInput, "kind"> & { localPath: string; kind?: GeoAsset["kind"] };
-
-export function upsertAsset(
-  cwd: string,
-  data: AssetInput | LocalAssetInput,
-  dataRoots: readonly string[] = [],
-): GeoAsset {
-  const db = openDatabase(ledgerPath(cwd));
-  try {
-    // Hash outside the writer transaction so other processes can record progress.
-    const inspected = data.localPath
-      ? describeFiles(db, cwd, data.localPath, dataRoots, data.companions)
-      : undefined;
-    const localPath = inspected && storedPath(cwd, inspected.set.main);
-    db.exec("BEGIN IMMEDIATE");
-    const prior = data.assetId
-      ? listAssets(db, cwd, { assetId: data.assetId })[0]
-      : localPath
-        ? find(db, cwd, localPath)
-        : undefined;
-    const files = inspected?.set;
-    const inferredKind = files && assetKind(files.main, files.companions);
-    const isLegacyEnvi = prior?.kind === "other" && inferredKind === "raster" && files && !extname(files.main);
-    const kind = data.kind ?? (isLegacyEnvi ? "raster" : prior?.kind ?? inferredKind);
-    if (!kind) throw new Error("未指定资产类型或本地文件");
-    const id =
-      prior?.assetId ??
-      data.assetId ??
-      "a" +
-        db
-          .prepare(
-            "SELECT coalesce(max(CAST(substr(asset_id,2) AS INTEGER)),0)+1 AS next FROM assets WHERE asset_id GLOB 'a[0-9]*'",
-          )
-          .get()!.next;
-    const a = {
-      ...prior,
-      ...Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined)),
-    } as Partial<AssetInput>;
-    const hash = inspected?.set.compositeHash ?? a.compositeHash ?? null;
-    db.prepare(
-      `INSERT INTO assets VALUES (?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(asset_id) DO UPDATE SET task_id=excluded.task_id, local_path=excluded.local_path,
-      composite_hash=excluded.composite_hash,kind=excluded.kind,data_role=excluded.data_role,spatial_json=excluded.spatial_json,
-      spectral_json=excluded.spectral_json,produced_by_json=excluded.produced_by_json,notes=excluded.notes`,
-    ).run(
-      id,
-      a.taskId ?? null,
-      localPath ?? a.localPath ?? null,
-      hash,
-      kind,
-      a.dataRole ?? null,
-      a.spatial ? JSON.stringify(a.spatial) : null,
-      a.spectral ? JSON.stringify(a.spectral) : null,
-      a.producedBy ? JSON.stringify(a.producedBy) : null,
-      a.notes ?? null,
-    );
-    if (inspected) {
-      db.prepare("DELETE FROM asset_files WHERE asset_id=?").run(id);
-      const insert = db.prepare("INSERT INTO asset_files VALUES (?,?,?,?,?)");
-      for (const file of inspected.files) insert.run(id, file.path, file.size, file.mtime, file.hash);
+function queryAssets(s: (sql: string) => StatementSync, cwd: string, where = "", params: string[] = []) {
+  const rows = s(`${JOIN_SQL}${where} ORDER BY a.rowid,f.realpath`).all(...params) as Record<string, unknown>[];
+  const canon = realpathSync(cwd), root = resolve(cwd);
+  const norm = (p: string) => { const r = relative(root, resolve(cwd, p)); return !isAbsolute(r) && r !== ".." && !r.startsWith(".." + sep) ? resolve(canon, r) : resolve(cwd, p); };
+  const map = new Map<string, GeoAsset & { _files: Array<{ path: string; size: number; sha256: string }>; _m?: string }>();
+  for (const r of rows) {
+    const id = String(r.asset_id);
+    let a = map.get(id);
+    if (!a) {
+      const lp = r.local_path ? String(r.local_path) : undefined;
+      a = { assetId: id, taskId: r.task_id ? String(r.task_id) : undefined, localPath: lp, kind: r.kind as GeoAsset["kind"], dataRole: (r.data_role as GeoAsset["dataRole"]) ?? undefined, notes: r.notes != null ? String(r.notes) : undefined, spatial: r.spatial_json ? JSON.parse(String(r.spatial_json)) : undefined, spectral: r.spectral_json ? JSON.parse(String(r.spectral_json)) : undefined, producedBy: r.produced_by_json ? JSON.parse(String(r.produced_by_json)) : undefined, compositeHash: r.composite_hash ? String(r.composite_hash) : undefined, _m: lp ? norm(lp) : undefined, _files: [] };
+      map.set(id, a);
     }
-    const result = listAssets(db, cwd, { assetId: id })[0];
-    db.exec("COMMIT");
-    return result;
-  } finally {
-    db.close();
-  } // Closing a failed transaction rolls it back.
+    if (r.fp) {
+      const fp = String(r.fp), nf = norm(fp), rel = relative(canon, nf), disp = rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel) ? fp : rel;
+      a._files.push({ path: disp, size: Number(r.fs), sha256: String(r.fh) });
+      if (nf !== a._m) (a.companions ??= []).push(disp);
+    }
+  }
+  return [...map.values()].map(({ _m, ...a }) => { const mRel = _m ? storedPath(cwd, _m) : undefined; a._files.sort((x, y) => Number(y.path === mRel) - Number(x.path === mRel)); return a; });
+}
+
+const readLedger = <T>(cwd: string, fn: (db: DatabaseSync, s: (sql: string) => StatementSync) => T): T | undefined => { const p = ledgerPath(cwd); return existsSync(p) ? withLedger(p, true, fn) : undefined; };
+const strip = ({ _files, ...a }: GeoAsset & { _files: unknown }): GeoAsset => a;
+function whereClause(ids?: readonly string[], taskId?: string): [string, string[]] {
+  const c = [...(ids?.length ? [`a.asset_id IN (${ids.map(() => "?").join(",")})`] : []), ...(taskId !== undefined ? ["a.task_id=?"] : [])];
+  return [c.length ? ` WHERE ${c.join(" OR ")}` : "", [...(ids ?? []), ...(taskId !== undefined ? [taskId] : [])]];
+}
+
+export const listProjectAssets = (cwd: string, taskId?: string): GeoAsset[] => readLedger(cwd, (_, s) => queryAssets(s, cwd, ...whereClause(undefined, taskId)).map(strip)) ?? [];
+export const listAssetsByIdsOrTask = (cwd: string, ids: readonly string[], taskId?: string): GeoAsset[] => (!ids.length && !taskId) ? [] : (readLedger(cwd, (_, s) => queryAssets(s, cwd, ...whereClause(ids, taskId)).map(strip)) ?? []);
+export const listAssetsWithFiles = (cwd: string, ids: readonly string[], taskId?: string) => readLedger(cwd, (_, s) => queryAssets(s, cwd, ...whereClause(ids, taskId)).map(({ _files, ...a }) => ({ ...a, sha256: _files[0]?.sha256, files: _files }))) ?? [];
+export const getAssetFiles = (cwd: string, id: string) => readLedger(cwd, (_, s) => queryAssets(s, cwd, " WHERE a.asset_id=?", [id])[0]?._files ?? []) ?? [];
+
+function findInDb(s: (sql: string) => StatementSync, cwd: string, ref: string): GeoAsset | undefined {
+  const hit = queryAssets(s, cwd, " WHERE a.asset_id=?", [ref])[0]; if (hit) return strip(hit);
+  const act = canonicalTarget(resolve(cwd, ref)), m = s("SELECT asset_id FROM assets WHERE local_path IN (?,?,?) ORDER BY rowid LIMIT 1").get(ref, act, storedPath(cwd, act));
+  return m ? strip(queryAssets(s, cwd, " WHERE a.asset_id=?", [String(m.asset_id)])[0]) : undefined;
+}
+export const getAsset = (cwd: string, ref: string): GeoAsset | undefined => readLedger(cwd, (_, s) => findInDb(s, cwd, ref));
+
+export function isDisplayOnlyRef(cwd: string, val: string, roots: readonly string[] = []): string | undefined {
+  return readLedger(cwd, (_, s) => {
+    const chk = (r?: Record<string, unknown>) => (r && (r.data_role === "display_only" || (r.produced_by_json && JSON.parse(String(r.produced_by_json)).tool === "geo_view")) ? String(r.asset_id) : undefined);
+    const exact = chk(s("SELECT asset_id,data_role,produced_by_json FROM assets WHERE asset_id=? OR local_path=? LIMIT 1").get(val, val) as Record<string, unknown> | undefined);
+    if (exact || !val || val.includes("\0") || val.length >= 4096 || !statSync(resolve(cwd, val), { throwIfNoEntry: false })?.isFile()) return exact;
+    try { const res = resolveAssetFile(cwd, resolve(cwd, val), roots); return chk(s("SELECT asset_id,data_role,produced_by_json FROM assets WHERE local_path IN (?,?) LIMIT 1").get(res, storedPath(cwd, res)) as Record<string, unknown> | undefined); } catch { return; }
+  });
+}
+
+function commitUpsert(path: string, cwd: string, data: AssetInput | LocalInput, inspected?: { files: FileRec[]; set: FileSet }): GeoAsset {
+  const lp = inspected && storedPath(cwd, inspected.set.main);
+  return withTx(path, (_, s) => {
+    const prior = data.assetId ? queryAssets(s, cwd, " WHERE a.asset_id=?", [data.assetId])[0] : lp ? findInDb(s, cwd, lp) : undefined;
+    const files = inspected?.set, inf = files && assetKind(files.main, files.companions);
+    const kind = data.kind ?? (prior?.kind === "other" && inf === "raster" && files && !extname(files.main) ? "raster" : prior?.kind ?? inf);
+    if (!kind) throw new Error("未指定资产类型或本地文件");
+    const id = prior?.assetId ?? data.assetId ?? "a" + s("SELECT coalesce(max(CAST(substr(asset_id,2) AS INTEGER)),0)+1 AS n FROM assets WHERE asset_id GLOB 'a[0-9]*'").get()!.n;
+    const a = { ...prior, ...Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined)) } as Partial<AssetInput>;
+    s("INSERT INTO assets VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(asset_id) DO UPDATE SET task_id=excluded.task_id,local_path=excluded.local_path,composite_hash=excluded.composite_hash,kind=excluded.kind,data_role=excluded.data_role,spatial_json=excluded.spatial_json,spectral_json=excluded.spectral_json,produced_by_json=excluded.produced_by_json,notes=excluded.notes")
+      .run(id, a.taskId ?? null, lp ?? a.localPath ?? null, inspected?.set.compositeHash ?? a.compositeHash ?? null, kind, a.dataRole ?? null, a.spatial ? JSON.stringify(a.spatial) : null, a.spectral ? JSON.stringify(a.spectral) : null, a.producedBy ? JSON.stringify(a.producedBy) : null, a.notes ?? null);
+    if (inspected) { s("DELETE FROM asset_files WHERE asset_id=?").run(id); const ins = s("INSERT INTO asset_files VALUES(?,?,?,?,?)"); for (const f of inspected.files) ins.run(id, f.path, f.size, f.mtime, f.hash); }
+    return strip(queryAssets(s, cwd, " WHERE a.asset_id=?", [id])[0]);
+  });
+}
+
+export const upsertAsset = (cwd: string, data: AssetInput | LocalInput, roots: readonly string[] = []): GeoAsset => {
+  const path = ledgerPath(cwd);
+  return commitUpsert(path, cwd, data, data.localPath ? withLedger(path, false, (db) => describeFiles(db, cwd, data.localPath!, roots, data.companions)) : undefined);
+};
+
+export async function upsertAssetAsync(cwd: string, data: AssetInput | LocalInput, roots: readonly string[] = []): Promise<GeoAsset> {
+  const path = ledgerPath(cwd);
+  let inspected: { files: FileRec[]; set: FileSet } | undefined;
+  if (data.localPath) {
+    const { main, sidecars } = resolveCandidates(cwd, data.localPath, roots, data.companions), files: FileRec[] = [];
+    for (const p of [main, ...sidecars]) {
+      const r = withLedger(path, false, (db) => readOrHashFd(db, cwd, p, roots, true));
+      if ("hash" in r) files.push(r);
+      else { const hash = await hashInWorker(r.path, r.size, r.mtime); withLedger(path, false, (db) => saveHash(db, r.path, r.size, r.mtime, hash)); files.push({ ...r, hash }); }
+    }
+    inspected = toFileSet(main, sidecars, files);
+  }
+  return commitUpsert(path, cwd, data, inspected);
 }

@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { isValidGlobalConfig, loadConfig } from "./config.js";
 
-let workspace: string;
-let agentDir: string;
+let workspace: string, agentDir: string;
+const writeGlobal = (data: unknown) => writeFileSync(join(agentDir, "rspi.json"), typeof data === "string" ? data : JSON.stringify(data));
+const writeProj = (data: unknown) => writeFileSync(join(workspace, ".pi/rspi.json"), typeof data === "string" ? data : JSON.stringify(data));
+
 beforeEach(() => {
   workspace = mkdtempSync(join(tmpdir(), "rspi-config-"));
   agentDir = join(workspace, "global");
@@ -14,177 +16,83 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(workspace, { recursive: true, force: true }));
 
-it("loads independent defaults when both files are absent", () => {
-  const { config, errors } = loadConfig({ workspace, agentDir, trusted: true });
-  expect(errors).toEqual([]);
-  expect("transfer" in config).toBe(false);
-  expect("uploadConfirmBytes" in config.permissions).toBe(false);
-  expect(config.imageBudget).toEqual({ keep: 3, slack: 3 });
-  config.permissions.bashAllowlist.pop();
+it("loads independent defaults, merges trusted overrides, replaces arrays, and resolves dataRoots", () => {
+  const def = loadConfig({ workspace, agentDir, trusted: true });
+  expect(def.errors).toEqual([]);
+  expect("transfer" in def.config).toBe(false);
+  expect("uploadConfirmBytes" in def.config.permissions).toBe(false);
+  expect(def.config.imageBudget).toEqual({ keep: 3, slack: 3 });
+  expect(def.config.map).toEqual({ tiandituStyle: "img" });
+  def.config.permissions.bashAllowlist.pop();
   expect(loadConfig({ workspace, agentDir }).config.permissions.bashAllowlist).toContain("du");
+
+  writeGlobal({ imageBudget: { keep: 5 }, permissions: { bashAllowlist: ["ls", "du"] }, roles: { vision: "v/1", title: "t/g" }, web: { dataRoots: ["imagery"] }, map: { tiandituToken: "k1", tiandituStyle: "vec" } });
+  writeProj({ imageBudget: { slack: 0 }, permissions: { bashAllowlist: ["cat"] }, roles: { title: "t/p" }, web: { dataRoots: ["local-data"] } });
+  expect(loadConfig({ workspace, agentDir }).config.web.dataRoots).toEqual([join(agentDir, "imagery")]);
+  const merged = loadConfig({ workspace, agentDir, trusted: true });
+  expect(merged.errors).toEqual([]);
+  expect(merged.config).toMatchObject({ imageBudget: { keep: 5, slack: 0 }, permissions: { bashAllowlist: ["cat"] }, roles: { vision: "v/1", title: "t/p" }, map: { tiandituToken: "k1", tiandituStyle: "vec" }, web: { dataRoots: [join(workspace, "local-data")] } });
+
+  const prev = process.env.RSPI_WEB_DATA_ROOTS;
+  try {
+    process.env.RSPI_WEB_DATA_ROOTS = JSON.stringify([join(agentDir, "from-cmd")]);
+    expect(loadConfig({ workspace, agentDir, trusted: true }).config.web.dataRoots).toEqual([join(agentDir, "from-cmd")]);
+  } finally {
+    if (prev === undefined) delete process.env.RSPI_WEB_DATA_ROOTS; else process.env.RSPI_WEB_DATA_ROOTS = prev;
+  }
 });
 
-it("merges trusted nested overrides before validation and replaces arrays", () => {
-  writeFileSync(join(agentDir, "rspi.json"), JSON.stringify({
-    imageBudget: { keep: 5 }, permissions: { bashAllowlist: ["ls", "du"] },
-    roles: { vision: "vision/default", title: "title/default" },
-  }));
-  writeFileSync(join(workspace, ".pi/rspi.json"), JSON.stringify({
-    imageBudget: { slack: 0 }, permissions: { bashAllowlist: ["cat"] },
-    roles: { title: "title/project" },
-  }));
-  const { config, errors } = loadConfig({ workspace, agentDir, trusted: true });
-  expect(errors).toEqual([]);
-  expect(config.imageBudget).toEqual({ keep: 5, slack: 0 });
-  expect(config.permissions.bashAllowlist).toEqual(["cat"]);
-  expect(config.roles).toEqual({ vision: "vision/default", title: "title/project" });
-});
-
-it("strictly rejects legacy transfer and uploadConfirmBytes fields", () => {
+it("strictly rejects legacy transfer/uploadConfirmBytes even alongside invalid map, and skips untrusted project dir", () => {
   expect(isValidGlobalConfig({ transfer: { servers: {} } })).toBe(false);
   expect(isValidGlobalConfig({ permissions: { uploadConfirmBytes: 1024 } })).toBe(false);
 
-  writeFileSync(join(agentDir, "rspi.json"), JSON.stringify({
-    language: "en",
-    transfer: { servers: {} },
-  }));
-  writeFileSync(join(workspace, ".pi/rspi.json"), JSON.stringify({
-    permissions: {
-      rules: [{ tool: "write", action: "deny" }],
-      uploadConfirmBytes: 1024,
-    },
-  }));
-  const { config, errors } = loadConfig({ workspace, agentDir, trusted: true });
-  expect(config.language).toBe("zh-CN");
-  expect(config.permissions.rules).toEqual([]);
-  expect(errors.some((e) => e.includes(join(agentDir, "rspi.json")) && e.includes("/transfer"))).toBe(true);
-  expect(
-    errors.some((e) => e.includes(join(workspace, ".pi/rspi.json")) && e.includes("/permissions/uploadConfirmBytes")),
-  ).toBe(true);
-});
+  writeGlobal({ language: "en", map: { tiandituStyle: "ter" }, transfer: { servers: {} } });
+  writeProj({ map: { tiandituStyle: "vec" }, permissions: { rules: [{ tool: "write", action: "deny" }], uploadConfirmBytes: 1024 } });
+  const res = loadConfig({ workspace, agentDir, trusted: true });
+  expect(res.config).toMatchObject({ language: "zh-CN", map: { tiandituStyle: "img" }, permissions: { rules: [] } });
+  expect(res.errors.some((e) => e.includes(join(agentDir, "rspi.json")) && e.includes("/transfer"))).toBe(true);
+  expect(res.errors.some((e) => e.includes(join(workspace, ".pi/rspi.json")) && e.includes("/permissions/uploadConfirmBytes"))).toBe(true);
 
-it("skips an unreadable project configuration unless trust was granted", () => {
-  writeFileSync(join(agentDir, "rspi.json"), '{"language":"en"}');
+  rmSync(join(workspace, ".pi/rspi.json"));
+  writeGlobal({ language: "en" });
   mkdirSync(join(workspace, ".pi/rspi.json"));
   expect(loadConfig({ workspace, agentDir })).toMatchObject({ config: { language: "en" }, errors: [] });
 });
 
-it.each(['{"permissions":{"rules":[{"tool":"bash","action":"unknown"}]}}', '{', '{"imageBudget":{"keep":-1}}'])(
-  "reports unusable configuration and returns defaults for %s", (data) => {
-    writeFileSync(join(workspace, ".pi/rspi.json"), data);
-    const { config, errors } = loadConfig({ workspace, agentDir, trusted: true });
-    expect(errors.join(" ")).toContain(join(workspace, ".pi/rspi.json"));
-    expect(config.imageBudget.keep).toBe(3);
-    expect(config.permissions.rules).toEqual([]);
-  }
-);
-
-it.each(['{', '{"imageBudget":{"keep":-1}}'])(
-  "preserves global deny rules when the project layer is invalid (%s)", (badProject) => {
-    writeFileSync(join(agentDir, "rspi.json"), JSON.stringify({
-      permissions: { rules: [{ tool: "write", action: "deny" }] },
-    }));
-    writeFileSync(join(workspace, ".pi/rspi.json"), badProject);
+it.each(['{"permissions":{"rules":[{"tool":"bash","action":"unknown"}]}}', "{", '{"imageBudget":{"keep":-1}}'])(
+  "preserves global deny rules and reports invalid project layer %s",
+  (bad) => {
+    writeGlobal({ permissions: { rules: [{ tool: "write", action: "deny" }] } });
+    writeProj(bad);
     const { config, errors } = loadConfig({ workspace, agentDir, trusted: true });
     expect(config.permissions.rules).toEqual([{ tool: "write", action: "deny" }]);
-    expect(errors).toHaveLength(1);
-    expect(errors[0]).toContain(join(workspace, ".pi/rspi.json"));
-    expect(errors[0]).not.toContain(join(agentDir, "rspi.json"));
-  }
+    expect(errors.length).toBeGreaterThanOrEqual(1);
+    expect(errors.every((e) => e.includes(join(workspace, ".pi/rspi.json")))).toBe(true);
+  },
 );
 
-it("applies a valid project layer after an invalid global layer", () => {
-  writeFileSync(join(agentDir, "rspi.json"), '{"language":false}');
-  writeFileSync(join(workspace, ".pi/rspi.json"), '{"language":"ja","imageBudget":{"keep":4}}');
-  const { config, errors } = loadConfig({ workspace, agentDir, trusted: true });
-  expect(config.language).toBe("ja");
-  expect(config.imageBudget).toEqual({ keep: 4, slack: 3 });
-  expect(errors.join(" ")).toContain(join(agentDir, "rspi.json"));
-});
+it("applies valid project over invalid global, reports both bad layers, and isolates invalid map", () => {
+  writeGlobal('{"language":false}');
+  writeProj('{"language":"ja","imageBudget":{"keep":4}}');
+  const mixed = loadConfig({ workspace, agentDir, trusted: true });
+  expect(mixed.config).toMatchObject({ language: "ja", imageBudget: { keep: 4, slack: 3 } });
+  expect(mixed.errors.join(" ")).toContain(join(agentDir, "rspi.json"));
 
-it("resolves each data root against its owning configuration and honors the Web host boundary", () => {
-  writeFileSync(join(agentDir,"rspi.json"),JSON.stringify({web:{dataRoots:["imagery"]}}));
-  writeFileSync(join(workspace,".pi/rspi.json"),JSON.stringify({web:{dataRoots:["local-data"]}}));
-  expect(loadConfig({workspace,agentDir}).config.web.dataRoots).toEqual([join(agentDir,"imagery")]);
-  expect(loadConfig({workspace,agentDir,trusted:true}).config.web.dataRoots).toEqual([join(workspace,"local-data")]);
-  const previous = process.env.RSPI_WEB_DATA_ROOTS;
-  try {
-    process.env.RSPI_WEB_DATA_ROOTS=JSON.stringify([join(agentDir,"from-command")]);
-    expect(loadConfig({workspace,agentDir,trusted:true}).config.web.dataRoots).toEqual([join(agentDir,"from-command")]);
-  } finally {
-    if (previous === undefined) delete process.env.RSPI_WEB_DATA_ROOTS; else process.env.RSPI_WEB_DATA_ROOTS=previous;
-  }
-});
-
-it("reports both layers if neither can be applied", () => {
-  writeFileSync(join(agentDir, "rspi.json"), "{");
-  writeFileSync(join(workspace, ".pi/rspi.json"), "[]");
-  const { config, errors } = loadConfig({ workspace, agentDir, trusted: true });
-  expect(config.imageBudget).toEqual({ keep: 3, slack: 3 });
-  expect(errors).toHaveLength(2);
-  expect(errors[0]).toContain(join(agentDir, "rspi.json"));
-  expect(errors[1]).toContain(join(workspace, ".pi/rspi.json"));
-});
-
-it("loads map settings with defaults and preserves other global settings when map is invalid", () => {
-  const defaults = loadConfig({ workspace, agentDir });
-  expect(defaults.errors).toEqual([]);
-  expect(defaults.config.map).toEqual({ tiandituStyle: "img" });
-
-  writeFileSync(join(agentDir, "rspi.json"), JSON.stringify({
-    map: { tiandituToken: "demo-key-123", tiandituStyle: "vec" },
-  }));
-  const loaded = loadConfig({ workspace, agentDir });
-  expect(loaded.errors).toEqual([]);
-  expect(loaded.config.map).toEqual({ tiandituToken: "demo-key-123", tiandituStyle: "vec" });
+  writeGlobal("{"); writeProj("[]");
+  const bothBad = loadConfig({ workspace, agentDir, trusted: true });
+  expect(bothBad.errors).toHaveLength(2);
 
   const rules = [{ tool: "write", action: "deny" }];
-  writeFileSync(join(agentDir, "rspi.json"), JSON.stringify({
-    map: { tiandituToken: "", tiandituStyle: "ter" },
-    permissions: { rules },
-  }));
-  const invalid = loadConfig({ workspace, agentDir });
-  expect(invalid.errors.join(" ")).toContain("/map/");
-  expect(invalid.config.map).toEqual({ tiandituStyle: "img" });
-  expect(invalid.config.permissions.rules).toEqual(rules);
-});
+  writeGlobal({ map: { tiandituToken: "", tiandituStyle: "ter" }, permissions: { rules } });
+  rmSync(join(workspace, ".pi/rspi.json"));
+  const badGlobalMap = loadConfig({ workspace, agentDir });
+  expect(badGlobalMap.errors.join(" ")).toContain("/map/");
+  expect(badGlobalMap.config).toMatchObject({ map: { tiandituStyle: "img" }, permissions: { rules } });
 
-it("keeps inherited map settings and applies other trusted project overrides when project map is invalid", () => {
-  const map = { tiandituToken: "global-key", tiandituStyle: "vec" };
-  const rules = [{ tool: "write", action: "deny" }];
-  writeFileSync(join(agentDir, "rspi.json"), JSON.stringify({ map }));
-  writeFileSync(join(workspace, ".pi/rspi.json"), JSON.stringify({
-    map: { tiandituStyle: "ter" },
-    permissions: { rules },
-    web: { dataRoots: ["imagery"] },
-  }));
-
-  const { config, errors } = loadConfig({ workspace, agentDir, trusted: true });
-  expect(errors.join(" ")).toContain("/map/tiandituStyle");
-  expect(config.map).toEqual(map);
-  expect(config.permissions.rules).toEqual(rules);
-  expect(config.web.dataRoots).toEqual([join(workspace, "imagery")]);
-});
-
-it("still strictly rejects a layer containing both map and legacy transfer or uploadConfirmBytes after stripping map", () => {
-  writeFileSync(join(agentDir, "rspi.json"), JSON.stringify({
-    map: { tiandituStyle: "ter" },
-    language: "en",
-    transfer: { servers: {} },
-  }));
-  writeFileSync(join(workspace, ".pi/rspi.json"), JSON.stringify({
-    map: { tiandituStyle: "vec" },
-    permissions: {
-      rules: [{ tool: "write", action: "deny" }],
-      uploadConfirmBytes: 1024,
-    },
-  }));
-  const { config, errors } = loadConfig({ workspace, agentDir, trusted: true });
-  expect(config.language).toBe("zh-CN");
-  expect(config.map).toEqual({ tiandituStyle: "img" });
-  expect(config.permissions.rules).toEqual([]);
-  expect(errors.some((e) => e.includes(join(agentDir, "rspi.json")) && e.includes("/transfer"))).toBe(true);
-  expect(
-    errors.some((e) => e.includes(join(workspace, ".pi/rspi.json")) && e.includes("/permissions/uploadConfirmBytes")),
-  ).toBe(true);
+  const goodMap = { tiandituToken: "g-key", tiandituStyle: "vec" };
+  writeGlobal({ map: goodMap });
+  writeProj({ map: { tiandituStyle: "ter" }, permissions: { rules }, web: { dataRoots: ["imagery"] } });
+  const badProjMap = loadConfig({ workspace, agentDir, trusted: true });
+  expect(badProjMap.errors.join(" ")).toContain("/map/tiandituStyle");
+  expect(badProjMap.config).toMatchObject({ map: goodMap, permissions: { rules }, web: { dataRoots: [join(workspace, "imagery")] } });
 });

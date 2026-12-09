@@ -1,133 +1,65 @@
-import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
-
 export const BUILTIN_SUBAGENT_NAMES = ["data-inspector", "rs-analyst", "reporter"] as const;
 export type BuiltinSubagentName = (typeof BUILTIN_SUBAGENT_NAMES)[number];
-
-export const SUBAGENT_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
-export const SUBAGENT_TOOL_RE = /^[a-zA-Z0-9_* -]+$/;
-export const SUBAGENT_DEFAULT_MAX_TURNS = 30;
-export const SUBAGENT_MAX_TURNS_LIMIT = 200;
-
-export interface SubagentRoleDefinition {
-  name: string;
-  description: string;
-  tools: string[];
-  model?: string;
-  maxTurns: number;
-  prompt: string;
-}
-
-export function isBuiltinSubagentName(name: string): name is BuiltinSubagentName {
-  return (BUILTIN_SUBAGENT_NAMES as readonly string[]).includes(name);
-}
+export const SUBAGENT_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/, SUBAGENT_TOOL_RE = /^[a-zA-Z0-9_* -]+$/;
+export const SUBAGENT_DEFAULT_MAX_TURNS = 30, SUBAGENT_MAX_TURNS_LIMIT = 200;
+export interface SubagentRoleDefinition { name: string; description: string; tools: string[]; model?: string; maxTurns: number; prompt: string; }
+export const isBuiltinSubagentName = (n: string): n is BuiltinSubagentName => (BUILTIN_SUBAGENT_NAMES as readonly string[]).includes(n);
 
 export function normalizeSubagentTools(input: unknown): string[] {
-  const rawList = Array.isArray(input)
-    ? input
-    : typeof input === "string"
-      ? input.split(",")
-      : [];
-  const seen = new Set<string>();
-  const tools: string[] = [];
-  for (const item of rawList) {
-    if (typeof item !== "string") {
-      throw new Error("角色工具表达式无效");
-    }
-    const trimmed = item.trim();
-    if (!trimmed) continue;
-    if (!SUBAGENT_TOOL_RE.test(trimmed)) {
-      throw new Error(`角色工具表达式无效：${trimmed}`);
-    }
-    if (!seen.has(trimmed)) {
-      seen.add(trimmed);
-      tools.push(trimmed);
-    }
+  const raw = Array.isArray(input) ? input : typeof input === "string" ? input.split(",") : [], out: string[] = [], seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string") throw new Error("角色工具表达式无效");
+    const t = item.trim(); if (!t) continue;
+    if (!SUBAGENT_TOOL_RE.test(t)) throw new Error(`角色工具表达式无效：${t}`);
+    if (!seen.has(t)) { seen.add(t); out.push(t); }
   }
-  if (!tools.length) {
-    throw new Error("角色至少需要配置一个可用工具");
+  if (!out.length) throw new Error("角色至少需要配置一个可用工具");
+  return out;
+}
+
+function unquote(raw: string): string {
+  const s = raw.trim(), dq = /^"((?:\\.|[^"\\])*)"(?:\s+#.*)?$/.exec(s), sq = /^'((?:''|[^'])*)'(?:\s+#.*)?$/.exec(s);
+  if (dq) try { return String(JSON.parse(`"${dq[1]}"`)); } catch { return dq[1]; }
+  return sq ? sq[1].replaceAll("''", "'") : s.replace(/\s+#.*$/, "").trim();
+}
+
+function parseFm(src: string): { fields: Record<string, unknown>; body: string } {
+  const norm = src.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n"), m = /^---\n([\s\S]*?)\n---(?:\n|$)([\s\S]*)$/.exec(norm);
+  if (!m) return { fields: {}, body: norm };
+  const fields: Record<string, unknown> = {}; let listKey: string | undefined;
+  for (const line of m[1].split("\n")) {
+    if (/^\s*(?:#.*)?$/.test(line)) continue;
+    const item = /^\s+-\s+(.+)$/.exec(line), kv = /^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/.exec(line);
+    if (item && listKey) { (fields[listKey] as string[]).push(unquote(item[1])); continue; }
+    if (!kv) continue;
+    const [, k, rest] = kv, v = rest.trim();
+    if (!v) { listKey = k; fields[k] = []; }
+    else if (v.startsWith("[")) { listKey = undefined; const inn = v.replace(/\s+#.*$/, "").trim().replace(/^\[|\]$/g, ""); fields[k] = inn ? inn.split(",").map(unquote).filter(Boolean) : []; }
+    else { listKey = undefined; fields[k] = unquote(v); }
   }
-  return tools;
+  return { fields, body: m[2] };
+}
+
+function validate(role: SubagentRoleDefinition, opts: { expected?: string; cap?: boolean } = {}): SubagentRoleDefinition {
+  const name = role.name.trim(), tools = normalizeSubagentTools(role.tools), model = role.model?.trim() || undefined;
+  if (!SUBAGENT_NAME_RE.test(name)) throw new Error("无效的角色名称");
+  if (opts.expected !== undefined && name !== opts.expected) throw new Error(`角色文件无效 ${opts.expected}`);
+  if (model && /[\r\n]/.test(model)) throw new Error("角色模型标识无效");
+  if (!Number.isSafeInteger(role.maxTurns) || role.maxTurns < 1 || (opts.cap && role.maxTurns > SUBAGENT_MAX_TURNS_LIMIT))
+    throw new Error(opts.cap ? `角色最大轮数需在 1 到 ${SUBAGENT_MAX_TURNS_LIMIT} 之间` : "角色最大轮数无效");
+  const prompt = role.prompt.replace(/\r\n/g, "\n").trim();
+  if (!prompt) throw new Error(opts.expected ? `角色文件无效 ${opts.expected}` : "角色系统提示词不能为空");
+  return { name, description: role.description.trim(), tools, ...(model ? { model } : {}), maxTurns: role.maxTurns, prompt };
 }
 
 export function parseSubagentMarkdown(source: string, expectedName?: string): SubagentRoleDefinition {
-  const { frontmatter: fields, body } = parseFrontmatter<Record<string, unknown>>(source);
-  const name = typeof fields.name === "string" ? fields.name.trim() : "";
-  if (!SUBAGENT_NAME_RE.test(name)) {
-    throw new Error("无效的角色名称");
-  }
-  if (expectedName !== undefined && name !== expectedName) {
-    throw new Error(`角色文件无效 ${expectedName}`);
-  }
-  const description = typeof fields.description === "string" ? fields.description.trim() : "";
-  const tools = normalizeSubagentTools(fields.tools);
-  const modelRaw = typeof fields.model === "string" ? fields.model.trim() : "";
-  if (modelRaw && /[\r\n]/.test(modelRaw)) {
-    throw new Error("角色模型标识无效");
-  }
-  const maxTurnsRaw =
-    fields.maxTurns == null || (Array.isArray(fields.maxTurns) && fields.maxTurns.length === 0)
-      ? SUBAGENT_DEFAULT_MAX_TURNS
-      : Number(fields.maxTurns);
-  if (!Number.isSafeInteger(maxTurnsRaw) || maxTurnsRaw < 1) {
-    throw new Error("角色最大轮数无效");
-  }
-  const prompt = body.trim();
-  if (!prompt) {
-    throw new Error(expectedName ? `角色文件无效 ${expectedName}` : "角色系统提示词不能为空");
-  }
-  return {
-    name,
-    description,
-    tools,
-    ...(modelRaw ? { model: modelRaw } : {}),
-    maxTurns: maxTurnsRaw,
-    prompt,
-  };
+  const { fields: f, body } = parseFm(source);
+  const maxTurns = f.maxTurns == null || (Array.isArray(f.maxTurns) && !f.maxTurns.length) ? SUBAGENT_DEFAULT_MAX_TURNS : Number(f.maxTurns);
+  return validate({ name: typeof f.name === "string" ? f.name : "", description: typeof f.description === "string" ? f.description : "", tools: normalizeSubagentTools(f.tools), model: typeof f.model === "string" ? f.model : undefined, maxTurns, prompt: body }, { expected: expectedName });
 }
 
-function formatYamlString(value: string): string {
-  const normalized = value.replace(/\r\n?/g, "\n");
-  // Keep ordinary role fields readable, but quote values YAML could interpret as another type.
-  if (
-    /^[a-zA-Z_][a-zA-Z0-9._/@*, -]*$/.test(normalized) &&
-    !/^(true|false|null|yes|no|on|off)$/i.test(normalized)
-  ) {
-    return normalized;
-  }
-  return JSON.stringify(normalized);
-}
-
+const fmtYaml = (v: string) => { const n = v.replace(/\r\n?/g, "\n"); return /^[a-zA-Z_][a-zA-Z0-9._/@*, -]*$/.test(n) && !/^(true|false|null|yes|no|on|off)$/i.test(n) ? n : JSON.stringify(n); };
 export function serializeSubagentMarkdown(role: SubagentRoleDefinition): string {
-  const name = role.name.trim();
-  if (!SUBAGENT_NAME_RE.test(name)) {
-    throw new Error("无效的角色名称");
-  }
-  const description = role.description.trim();
-  const tools = normalizeSubagentTools(role.tools);
-  const model = role.model?.trim() || undefined;
-  if (model && /[\r\n]/.test(model)) {
-    throw new Error("角色模型标识无效");
-  }
-  if (
-    !Number.isSafeInteger(role.maxTurns) ||
-    role.maxTurns < 1 ||
-    role.maxTurns > SUBAGENT_MAX_TURNS_LIMIT
-  ) {
-    throw new Error(`角色最大轮数需在 1 到 ${SUBAGENT_MAX_TURNS_LIMIT} 之间`);
-  }
-  const prompt = role.prompt.replace(/\r\n/g, "\n").trim();
-  if (!prompt) {
-    throw new Error("角色系统提示词不能为空");
-  }
-
-  const lines = ["---", `name: ${formatYamlString(name)}`];
-  if (description) {
-    lines.push(`description: ${formatYamlString(description)}`);
-  }
-  lines.push(`tools: ${formatYamlString(tools.join(","))}`);
-  if (model) {
-    lines.push(`model: ${formatYamlString(model)}`);
-  }
-  lines.push(`maxTurns: ${role.maxTurns}`, "---", prompt, "");
-  return lines.join("\n");
+  const r = validate(role, { cap: true });
+  return ["---", `name: ${fmtYaml(r.name)}`, ...(r.description ? [`description: ${fmtYaml(r.description)}`] : []), `tools: ${fmtYaml(r.tools.join(","))}`, ...(r.model ? [`model: ${fmtYaml(r.model)}`] : []), `maxTurns: ${r.maxTurns}`, "---", r.prompt, ""].join("\n");
 }
