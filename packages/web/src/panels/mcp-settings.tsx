@@ -455,7 +455,7 @@ export function McpSettings({ projectId }: { projectId?: string }) {
                     disabled={form.editing}
                     value={form.name}
                     onChange={(e) => setForm({ ...form, name: e.target.value })}
-                    placeholder="ers-algo"
+                    placeholder="my-mcp"
                     className="font-mono"
                   />
                 </div>

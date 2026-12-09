@@ -1,5 +1,4 @@
 import type {
-  GeoAsset,
   PermissionMode,
   Plan,
   Project,
@@ -199,8 +198,8 @@ export interface AgentSettingsResponse {
   memory: {
     reflectOnSessionEnd: boolean;
   };
-  appendSystemPrompt: string;
-  appendSystemPromptCustomized: boolean;
+  systemPrompt: string;
+  systemPromptCustomized: boolean;
 }
 
 export interface AgentSettingsUpdatePayload {
@@ -212,7 +211,7 @@ export interface AgentSettingsUpdatePayload {
   memory?: {
     reflectOnSessionEnd: boolean;
   };
-  appendSystemPrompt?: string;
+  systemPrompt?: string;
 }
 
 export interface SubagentRoleItem {
@@ -310,12 +309,6 @@ export function fileUrl(projectId: string, path: string, download = false): stri
   return `/api/files/${encodeURIComponent(projectId)}/${encoded}${download ? "?download" : ""}`;
 }
 
-export interface AssetQueryFilters {
-  taskId?: string;
-  kind?: GeoAsset["kind"];
-  q?: string;
-}
-
 export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 function buildQuery(params: Record<string, string | undefined>): string {
@@ -407,14 +400,6 @@ export function createRestApi(fetchImpl: FetchLike = globalThis.fetch.bind(globa
     getSessionEntries(sessionId: string, since?: string, options?: RequestOptions): Promise<SessionEntriesResponse> {
       const suffix = buildQuery({ since });
       return request("GET", `/api/sessions/${encodeURIComponent(sessionId)}/entries${suffix}`, undefined, false, options);
-    },
-    listAssets(projectId: string, filters?: AssetQueryFilters, options?: RequestOptions): Promise<GeoAsset[]> {
-      const suffix = buildQuery({
-        taskId: filters?.taskId,
-        kind: filters?.kind,
-        q: filters?.q,
-      });
-      return request("GET", `/api/projects/${encodeURIComponent(projectId)}/assets${suffix}`, undefined, false, options);
     },
     listTasks(projectId: string, status?: string, options?: RequestOptions): Promise<TaskSummary[]> {
       const suffix = buildQuery({ status });
@@ -558,7 +543,7 @@ export function createRestApi(fetchImpl: FetchLike = globalThis.fetch.bind(globa
     updateAgentSettings(payload: AgentSettingsUpdatePayload, options?: RequestOptions): Promise<AgentSettingsResponse> {
       return request("PUT", "/api/settings/agent", payload, false, options);
     },
-    resetAppendSystemPrompt(options?: RequestOptions): Promise<AgentSettingsResponse> {
+    resetSystemPrompt(options?: RequestOptions): Promise<AgentSettingsResponse> {
       return request("POST", "/api/settings/agent/prompt/reset", undefined, false, options);
     },
     listSubagents(projectId?: string, options?: RequestOptions): Promise<SubagentsListResponse> {

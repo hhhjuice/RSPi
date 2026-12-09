@@ -27,7 +27,6 @@ interface PermissionRule {
 interface PermissionsModel {
   rules: PermissionRule[];
   bashAllowlist: string[];
-  uploadConfirmBytes: number;
 }
 
 type PermissionsDraft =
@@ -57,11 +56,7 @@ function normalizePermissions(raw: Record<string, unknown> | undefined): Permiss
   const bashAllowlist = Array.isArray(raw?.bashAllowlist)
     ? raw.bashAllowlist.filter((item): item is string => typeof item === "string")
     : [];
-  const uploadConfirmBytes =
-    typeof raw?.uploadConfirmBytes === "number" && Number.isFinite(raw.uploadConfirmBytes)
-      ? raw.uploadConfirmBytes
-      : 524_288_000;
-  return { rules, bashAllowlist, uploadConfirmBytes };
+  return { rules, bashAllowlist };
 }
 
 /** 错误提示：一行文字，只有图标用危险色。 */
@@ -102,7 +97,6 @@ function PermissionsSettings({ projectId }: { projectId?: string }) {
 
   const activeForm = draft?.form ?? normalizePermissions(data);
   const rawJson = draft?.json ?? JSON.stringify(draft?.form ?? data, null, 2) ?? "";
-  const uploadMb = Math.round(activeForm.uploadConfirmBytes / (1024 * 1024));
 
   const updateForm = (updater: (prev: PermissionsModel) => PermissionsModel) => {
     setDraft({ form: updater(activeForm) });
@@ -133,7 +127,6 @@ function PermissionsSettings({ projectId }: { projectId?: string }) {
         : {
             rules: draft.form.rules.filter((r) => r.tool.trim().length > 0),
             bashAllowlist: draft.form.bashAllowlist.filter((cmd) => cmd.trim().length > 0),
-            uploadConfirmBytes: Math.max(0, Math.round(draft.form.uploadConfirmBytes)),
           };
       await restApi.setPermissions(payload);
       setDraft((current) => (current === draft ? null : current));
@@ -172,26 +165,6 @@ function PermissionsSettings({ projectId }: { projectId?: string }) {
         />
       ) : (
         <>
-          <section className="flex flex-col gap-4">
-            <h4 className="text-base font-medium text-foreground">上传确认阈值</h4>
-            <div className="flex items-center gap-3">
-              <Input
-                type="number"
-                min={0}
-                step={50}
-                aria-label="上传确认阈值（MB）"
-                value={uploadMb}
-                disabled={!data || busy}
-                onChange={(e) => {
-                  const mb = Math.max(0, Number(e.target.value) || 0);
-                  updateForm((prev) => ({ ...prev, uploadConfirmBytes: mb * 1024 * 1024 }));
-                }}
-                className="w-28 tabular-nums"
-              />
-              <span className="text-sm text-muted-foreground">MB</span>
-            </div>
-          </section>
-
           <section className="flex flex-col gap-4">
             <h4 className="text-base font-medium text-foreground">命令白名单</h4>
             {activeForm.bashAllowlist.length > 0 && (

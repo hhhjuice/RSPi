@@ -1,4 +1,4 @@
-import type { GeoAsset, Plan, SessionEntry } from "@rspi/protocol";
+import type { Plan, SessionEntry } from "@rspi/protocol";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -8,8 +8,7 @@ import { MapPanel } from "@/map/map-panel";
 import { dispatchServerMessage, replayCustomEntries } from "@/protocol/event-router";
 import { createRestApi, restApi, type SkillDetail } from "@/protocol/rest";
 import { useAppearanceStore } from "@/stores/appearance-store";
-import { useAssetStore } from "@/stores/asset-store";
-import { openMapAsset, useMapStore } from "@/stores/map-store";
+import { openMapFile, useMapStore } from "@/stores/map-store";
 import { usePlanStore } from "@/stores/plan-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceStore } from "@/stores/workspace-store";
@@ -48,7 +47,6 @@ function entry(customType: string, data: unknown): SessionEntry {
 }
 
 beforeEach(() => {
-  useAssetStore.getState().reset();
   usePlanStore.getState().reset();
   useMapStore.getState().reset();
   useWorkspaceStore.setState({ versions: {}, fileReference: null, mapRequest: 0 });
@@ -56,37 +54,10 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-test("首次打开资产面板读取项目账本，实时条目优先于在途快照", async () => {
-  let deliver!: (assets: GeoAsset[]) => void;
-  const read = vi.spyOn(restApi, "listAssets").mockReturnValue(new Promise((resolve) => { deliver = resolve; }));
-  const stale = { assetId: "a1", kind: "raster", localPath: "inputs/old.tif" } as const;
-  useAssetStore.getState().hydrateAssets([stale]);
-  const onTabChange = vi.fn();
-  const panel = render(<WorkspacePanel activeTab="plan" onTabChange={onTabChange} />);
-  expect(read).not.toHaveBeenCalled();
-  panel.rerender(<WorkspacePanel activeTab="assets" onTabChange={onTabChange} />);
-  expect(read).toHaveBeenCalledWith("p1");
-  act(() => replayCustomEntries([entry("rspi-asset", { ...stale, localPath: "inputs/live.tif" })], "live"));
-  await act(async () => deliver([stale, { assetId: "a2", kind: "raster", localPath: "inputs/other-session.tif" }]));
-  expect(screen.getByText("live.tif")).toBeVisible();
-  expect(screen.getByText("other-session.tif")).toBeVisible();
-  expect(screen.queryByText("old.tif")).toBeNull();
-});
-
-test("切换项目后丢弃上一项目的资产响应，当前请求失败可重试", async () => {
-  let deliver!: (assets: GeoAsset[]) => void;
-  const read = vi.spyOn(restApi, "listAssets")
-    .mockReturnValueOnce(new Promise((resolve) => { deliver = resolve; }))
-    .mockRejectedValueOnce(new Error("账本暂不可用"))
-    .mockResolvedValueOnce([{ assetId: "a1", kind: "raster", localPath: "inputs/current.tif" }]);
-  render(<WorkspacePanel activeTab="assets" onTabChange={vi.fn()} />);
-  act(() => useSessionStore.setState({ activeProjectId: "p2" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("账本暂不可用");
-  await userEvent.click(screen.getByRole("button", { name: "重试" }));
-  expect(await screen.findByText("current.tif")).toBeVisible();
-  expect(read.mock.calls.map(([id]) => id)).toEqual(["p1", "p2", "p2"]);
-  await act(async () => deliver([{ assetId: "a2", kind: "raster", localPath: "inputs/other-project.tif" }]));
-  expect(screen.queryByText("other-project.tif")).toBeNull();
+test("工作面板仅渲染地图/计划/文件/报告 4 个标签页，不包含资产页签", () => {
+  render(<WorkspacePanel activeTab="plan" onTabChange={vi.fn()} />);
+  expect(screen.getAllByRole("tab").map((el) => el.textContent)).toEqual(["地图", "计划", "文件", "报告"]);
+  expect(screen.queryByRole("tab", { name: "资产" })).not.toBeInTheDocument();
 });
 
 test("上传每个文件使用 multipart file 字段，文件接口编码每个路径片段", async () => {
@@ -121,11 +92,16 @@ test("展开文件树后可引用路径、拖入上传、并安全删除 inputs/
     if (idx >= 0) entries.splice(idx, 1);
   });
 
-  openMapAsset({ assetId: "a1", kind: "raster", localPath: "inputs/a.tif" });
-  expect(useMapStore.getState().layers).toHaveLength(1);
-
-  render(<FilePanel projectId="p1" />);
+  const onOpenMap = vi.fn();
+  render(<FilePanel projectId="p1" onOpenMap={onOpenMap} />);
   await user.click(await screen.findByRole("button", { name: "inputs" }));
+  // 点击 GeoTIFF 的地图按钮直接作为 raster 图层打开并切换至地图，不填入勘查指令
+  await user.click(await screen.findByRole("button", { name: "在地图中打开 a.tif" }));
+  expect(onOpenMap).toHaveBeenCalledTimes(1);
+  expect(useMapStore.getState().layers).toEqual([
+    expect.objectContaining({ id: "file:inputs/a.tif", kind: "raster", filePath: "inputs/a.tif" }),
+  ]);
+
   await user.click(await screen.findByRole("button", { name: "引用" }));
   expect(useWorkspaceStore.getState().fileReference?.path).toBe("inputs/a.tif");
 
@@ -147,16 +123,16 @@ test("展开文件树后可引用路径、拖入上传、并安全删除 inputs/
 
 test("地图面板支持清晰移除单个图层与一键清空全部图层并复位焦点", async () => {
   const user = userEvent.setup();
-  openMapAsset({ assetId: "a1", kind: "raster", localPath: "inputs/scene1.tif" });
-  openMapAsset({ assetId: "a2", kind: "vector", localPath: "inputs/roi.geojson" });
+  openMapFile("inputs/scene1.tif");
+  openMapFile("inputs/roi.geojson");
 
   render(<MapPanel projectId="p1" />);
   expect(screen.getByText("scene1.tif")).toBeVisible();
   expect(screen.getByText("roi.geojson")).toBeVisible();
 
   await user.click(screen.getByRole("button", { name: "移除 roi.geojson" }));
-  expect(useMapStore.getState().layers.map((l) => l.id)).toEqual(["a1"]);
-  expect(useMapStore.getState().focusedLayerId).toBe("a1");
+  expect(useMapStore.getState().layers.map((l) => l.id)).toEqual(["file:inputs/scene1.tif"]);
+  expect(useMapStore.getState().focusedLayerId).toBe("file:inputs/scene1.tif");
 
   await user.click(screen.getByRole("button", { name: "清空" }));
   expect(useMapStore.getState().layers).toEqual([]);
@@ -213,8 +189,8 @@ function mockAgentAndSkillDefaults() {
     subagent: { maxConcurrency: 4 },
     language: "zh-CN",
     memory: { reflectOnSessionEnd: false },
-    appendSystemPrompt: "默认提示词",
-    appendSystemPromptCustomized: false,
+    systemPrompt: "默认提示词",
+    systemPromptCustomized: false,
   });
   vi.spyOn(restApi, "listSubagents").mockResolvedValue({ roles: [], canWriteProject: true });
   vi.spyOn(restApi, "listSkills").mockResolvedValue({ skills: [], canWriteProject: true });
@@ -257,7 +233,7 @@ test("记忆编辑遇到外部更新保留草稿，并保存到当前文件，�
   expect(put).toHaveBeenCalledWith("p1", "project.md", "草稿");
 });
 
-test("专用工具卡展示调度进度、上传百分比、地图视图并打开图层", async () => {
+test("专用工具卡展示调度进度与地图视图并打开图层（已移除 StageCard）", async () => {
   const user = userEvent.setup();
   const call = { id: "tc", args: {}, argsText: "", status: "running" as const };
   const { rerender } = render(
@@ -274,16 +250,6 @@ test("专用工具卡展示调度进度、上传百分比、地图视图并打�
     />,
   );
   expect(screen.getByText("已完成 3 个窗口")).toBeVisible();
-  rerender(
-    <ToolCardHost
-      toolCall={{
-        ...call,
-        name: "asset_stage",
-        partialResult: { details: { bytes: 25, total: 100, server: "lab" } },
-      }}
-    />,
-  );
-  expect(screen.getByRole("progressbar")).toHaveAttribute("value", "25");
   const details = {
     viewId: "v1",
     assetId: "a2",
@@ -298,7 +264,8 @@ test("专用工具卡展示调度进度、上传百分比、地图视图并打�
   };
   rerender(<ToolCardHost toolCall={{ ...call, status: "done", name: "geo_view", result: { details } }} />);
   await user.click(screen.getByRole("button", { name: "在地图中打开" }));
-  expect(useMapStore.getState().layers[0].assetId).toBe("a2");
+  expect(useMapStore.getState().layers[0].id).toBe("a2");
+  expect(useMapStore.getState().layers[0].viewMetadata?.assetId).toBe("a2");
   expect(useWorkspaceStore.getState().mapRequest).toBe(1);
 });
 
@@ -339,6 +306,7 @@ test("历史勘查与计划卡显示结构化详情，MCP 资源链接直出且�
     />,
   );
   expect(screen.getByText("EPSG:32615")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "查看资产详情" })).not.toBeInTheDocument();
   rerender(<ToolCardHost toolCall={{ ...call, name: "plan_update", result: { details: plan } }} />);
   expect(screen.getByText("水体分析")).toBeVisible();
   expect(screen.getByText(/s2 · 分割/)).toBeVisible();
@@ -407,7 +375,6 @@ test("设置按需读取，支持导航改名「模型&智能体」「连接器&
   vi.spyOn(restApi, "getPermissions").mockResolvedValue({
     rules: [],
     bashAllowlist: ["ls"],
-    uploadConfirmBytes: 524288000,
   });
   const rules = vi.spyOn(restApi, "setPermissions").mockResolvedValue({ rules: [] });
 
@@ -425,14 +392,15 @@ test("设置按需读取，支持导航改名「模型&智能体」「连接器&
   expect(mcp).toHaveBeenCalledWith("p1");
   expect(toggle).toHaveBeenCalledWith("worker", true, "p1");
 
-  // 切到安全与审批，可视化表单展示且可切高级 JSON 保存
+  // 切到安全与审批，不再显示上传确认阈值，可视化表单展示且可切高级 JSON 保存
   await user.click(screen.getByRole("button", { name: "安全与审批" }));
-  expect(await screen.findByDisplayValue("500")).toBeVisible();
+  expect(await screen.findByText("ls")).toBeVisible();
+  expect(screen.queryByText("上传确认阈值")).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: /高级 JSON/ }));
   const editor = await screen.findByLabelText("审批规则（JSON）");
-  fireEvent.change(editor, { target: { value: '{"rules":[],"bashAllowlist":["ls"],"uploadConfirmBytes":100}' } });
+  fireEvent.change(editor, { target: { value: '{"rules":[],"bashAllowlist":["ls"]}' } });
   await user.click(screen.getByRole("button", { name: "保存" }));
-  expect(rules).toHaveBeenCalledWith({ rules: [], bashAllowlist: ["ls"], uploadConfirmBytes: 100 });
+  expect(rules).toHaveBeenCalledWith({ rules: [], bashAllowlist: ["ls"] });
 });
 
 test("手动添加模型时可填写有效的上下文窗口", async () => {
@@ -514,6 +482,7 @@ test("模型设置支持添加自定义提供商（含自动获取模型列表�
   await user.type(within(dialog).getByLabelText("接口地址"), "http://127.0.0.1:8000/v1");
   await user.click(within(dialog).getByRole("button", { name: "获取模型列表" }));
   expect(discover).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: "http://127.0.0.1:8000/v1" }));
+  expect(discover.mock.calls[0][0]).not.toHaveProperty("providerId");
   await user.click(await within(dialog).findByRole("button", { name: /导入所选/ }));
   await user.type(within(dialog).getByLabelText("上下文窗口 1"), "65536");
   expect(within(dialog).getByLabelText("上下文窗口 2")).toHaveValue("32768");
@@ -563,6 +532,7 @@ test("模型设置支持添加自定义提供商（含自动获取模型列表�
   await screen.findByText("ers");
   await user.click(screen.getByRole("button", { name: "添加连接器" }));
   const mcpDialog = screen.getByRole("dialog");
+  expect(within(mcpDialog).getByLabelText("连接器名称")).toHaveAttribute("placeholder", "my-mcp");
   await user.type(within(mcpDialog).getByLabelText("连接器名称"), "docs");
   await user.click(within(mcpDialog).getByRole("button", { name: "仅当前项目" }));
   await user.type(within(mcpDialog).getByLabelText("连接器地址"), "http://127.0.0.1:7000/mcp");
@@ -587,11 +557,10 @@ test("审批视图往返保留原始 JSON 草稿，可视化视图使用草稿�
   const user = userEvent.setup();
   mockAgentAndSkillDefaults();
   vi.spyOn(restApi, "getMcpSettings").mockResolvedValue({ errorCount: 0, servers: [] });
-  const saved = { rules: [], bashAllowlist: [], uploadConfirmBytes: 524288000 };
+  const saved = { rules: [], bashAllowlist: [] };
   const updated = {
     rules: [{ tool: "write", action: "deny", paths: ["inputs/**"] }],
     bashAllowlist: ["ls"],
-    uploadConfirmBytes: 104857601,
   };
   const draft = JSON.stringify(updated, null, 4);
   vi.spyOn(restApi, "getPermissions").mockResolvedValue(saved);
@@ -603,7 +572,7 @@ test("审批视图往返保留原始 JSON 草稿，可视化视图使用草稿�
   await waitFor(() => expect(editor).toBeEnabled());
   fireEvent.change(editor, { target: { value: draft } });
   await user.click(screen.getByRole("button", { name: "可视化视图" }));
-  expect(screen.getByRole("spinbutton", { name: "上传确认阈值（MB）" })).toHaveValue(100);
+  expect(screen.queryByRole("spinbutton", { name: "上传确认阈值（MB）" })).not.toBeInTheDocument();
   expect(screen.getByRole("textbox", { name: "规则工具 1" })).toHaveValue("write");
   await user.click(screen.getByRole("button", { name: "高级 JSON" }));
   expect(screen.getByRole("textbox", { name: "审批规则（JSON）" })).toHaveValue(draft);
@@ -618,7 +587,7 @@ test("JSON 草稿未写完时保留编辑内容并提示修正", async () => {
   mockAgentAndSkillDefaults();
   vi.spyOn(restApi, "getMcpSettings").mockResolvedValue({ errorCount: 0, servers: [] });
   vi.spyOn(restApi, "getPermissions").mockResolvedValue({
-    rules: [], bashAllowlist: [], uploadConfirmBytes: 524288000,
+    rules: [], bashAllowlist: [],
   });
   render(<SettingsPanel projectId="p1" section="permissions" />);
 
@@ -810,14 +779,14 @@ test("模型&智能体页支持子智能体新建/恢复默认/删除以及主�
     subagent: { maxConcurrency: 2 },
     language: "zh-CN",
     memory: { reflectOnSessionEnd: true },
-    appendSystemPrompt: "自定义附加指令",
-    appendSystemPromptCustomized: true,
+    systemPrompt: "自定义系统指令",
+    systemPromptCustomized: true,
   });
 
   render(<SettingsPanel projectId="p1" section="model" />);
   expect(await screen.findByText("data-inspector")).toBeVisible();
   expect(screen.getByText("sar-helper")).toBeVisible();
-  expect(screen.queryByText(/APPEND_SYSTEM\.md|\.pi\/agents|rspi\.json/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/SYSTEM\.md|\.pi\/agents|rspi\.json/)).not.toBeInTheDocument();
   expect(screen.queryByText("会话命名模型")).not.toBeInTheDocument();
   expect(screen.queryByText("上下文压缩模型")).not.toBeInTheDocument();
   expect(screen.queryByText("单次最大任务数")).not.toBeInTheDocument();
@@ -853,17 +822,227 @@ test("模型&智能体页支持子智能体新建/恢复默认/删除以及主�
   await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "确认删除" }));
   expect(deleteSub).toHaveBeenCalledWith("sar-helper", "project", "p1");
 
-  // 修改主智能体设置并保存
+  // 修改主智能体设置并保存（未自定义时恢复默认按钮不可见）
+  expect(screen.queryByRole("button", { name: "恢复默认" })).not.toBeInTheDocument();
   await user.click(screen.getByRole("switch", { name: "会话结束自动提炼经验" }));
-  const promptArea = screen.getByLabelText("附加系统提示词");
-  fireEvent.change(promptArea, { target: { value: "自定义附加指令" } });
+  const promptArea = screen.getByLabelText("系统提示词");
+  fireEvent.change(promptArea, { target: { value: "自定义系统指令" } });
   await user.click(screen.getByRole("button", { name: "保存" }));
   expect(saveAgent).toHaveBeenCalledWith(
     expect.objectContaining({
       memory: { reflectOnSessionEnd: true },
-      appendSystemPrompt: "自定义附加指令",
+      systemPrompt: "自定义系统指令",
     }),
   );
+});
+
+test("系统提示词已自定义时显示恢复默认按钮，重置期间禁用保存且无其他改动时恢复禁用", async () => {
+  const user = userEvent.setup();
+  mockAgentAndSkillDefaults();
+  vi.spyOn(restApi, "getModelSettings").mockResolvedValue({ models: [], defaultModel: null });
+  let currentSettings = {
+    roles: { vision: null },
+    subagent: { maxConcurrency: 4 },
+    language: "zh-CN",
+    memory: { reflectOnSessionEnd: false },
+    systemPrompt: "用户自定义系统提示词",
+    systemPromptCustomized: true,
+  };
+  vi.spyOn(restApi, "getAgentSettings").mockImplementation(async () => ({ ...currentSettings }));
+  let resolveReset!: (value: typeof currentSettings) => void;
+  const resetPrompt = vi.spyOn(restApi, "resetSystemPrompt").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        resolveReset = resolve;
+      }),
+  );
+  const saveAgent = vi.spyOn(restApi, "updateAgentSettings").mockResolvedValue(currentSettings);
+
+  render(<SettingsPanel projectId="p1" section="model" />);
+  const resetBtn = await screen.findByRole("button", { name: "恢复默认" });
+  const saveBtn = screen.getByRole("button", { name: "保存" });
+  expect(resetBtn).toBeEnabled();
+  expect(saveBtn).toBeDisabled();
+
+  // 先修改系统提示词使表单变为脏态，再点击恢复默认
+  fireEvent.change(screen.getByLabelText("系统提示词"), { target: { value: "临时编辑提示词" } });
+  expect(saveBtn).toBeEnabled();
+
+  await user.click(resetBtn);
+  expect(resetPrompt).toHaveBeenCalledTimes(1);
+  // 重置请求进行中禁止保存，防止并发写回
+  expect(saveBtn).toBeDisabled();
+  expect(saveAgent).not.toHaveBeenCalled();
+
+  currentSettings = {
+    ...currentSettings,
+    systemPrompt: "内置系统提示词",
+    systemPromptCustomized: false,
+  };
+  await act(async () => {
+    resolveReset(currentSettings);
+  });
+
+  expect(await screen.findByText("已恢复默认系统提示词")).toBeVisible();
+  expect(screen.getByLabelText("系统提示词")).toHaveValue("内置系统提示词");
+  expect(saveBtn).toBeDisabled();
+});
+
+test("预设厂商发现为空提示未发现新的附加模型，且内置数为 0 时展示兜底说明；新建自定义填既有 ID 不传 providerId", async () => {
+  const user = userEvent.setup();
+  mockAgentAndSkillDefaults();
+  vi.spyOn(restApi, "getModelSettings").mockResolvedValue({
+    models: [],
+    providers: [],
+    presets: [
+      {
+        id: "openai",
+        name: "OpenAI",
+        api: "openai-completions",
+        baseUrl: "https://api.openai.com/v1",
+        modelCount: 0,
+        added: false,
+      },
+    ],
+    defaultModel: null,
+  });
+  const discover = vi.spyOn(restApi, "discoverProviderModels").mockResolvedValue({ models: [] });
+
+  render(<SettingsPanel projectId="p1" section="model" />);
+  await screen.findByText("暂无提供商");
+
+  await user.click(screen.getByRole("button", { name: "添加提供商" }));
+  const dialog = within(screen.getByRole("dialog"));
+  expect(dialog.getByText("内置模型能力由提供商自动提供")).toBeVisible();
+
+  await user.click(dialog.getByRole("button", { name: "获取模型列表" }));
+  expect(discover).toHaveBeenCalledWith(
+    expect.objectContaining({
+      baseUrl: "https://api.openai.com/v1",
+      providerId: "openai",
+    }),
+  );
+  expect(await dialog.findByRole("alert")).toHaveTextContent("未发现新的附加模型");
+
+  // 切换到自定义服务并输入与已有预设同名的草稿 ID：不携带 providerId
+  discover.mockClear();
+  await user.click(dialog.getByRole("button", { name: "自定义服务" }));
+  await user.type(dialog.getByLabelText("提供商标识"), "openai");
+  await user.type(dialog.getByLabelText("接口地址"), "http://127.0.0.1:8088/v1");
+  await user.click(dialog.getByRole("button", { name: "获取模型列表" }));
+  expect(discover).toHaveBeenCalledWith({
+    baseUrl: "http://127.0.0.1:8088/v1",
+    api: "openai-completions",
+  });
+  expect(discover.mock.calls[0][0]).not.toHaveProperty("providerId");
+  expect(await dialog.findByRole("alert")).toHaveTextContent("未发现可用模型");
+});
+
+test("预设厂商展示内置能力只读说明与附加模型且不传空 models；自定义服务保留手动能力开关与 local-vllm 占位符", async () => {
+  const user = userEvent.setup();
+  mockAgentAndSkillDefaults();
+  const emptyModels = {
+    models: [],
+    providers: [
+      {
+        id: "anthropic",
+        name: "Anthropic",
+        kind: "preset" as const,
+        baseUrl: "https://api.anthropic.com",
+        hasApiKey: true,
+        headerKeys: [],
+        builtinModelCount: 8,
+        customModels: [],
+        totalModelCount: 8,
+      },
+    ],
+    presets: [
+      {
+        id: "openrouter",
+        name: "OpenRouter",
+        api: "openai-completions",
+        baseUrl: "https://openrouter.ai/api/v1",
+        modelCount: 15,
+        added: false,
+      },
+      {
+        id: "anthropic",
+        name: "Anthropic",
+        api: "anthropic-messages",
+        baseUrl: "https://api.anthropic.com",
+        modelCount: 8,
+        added: true,
+      },
+    ],
+    defaultModel: null,
+  };
+  vi.spyOn(restApi, "getModelSettings").mockResolvedValue(emptyModels);
+  const discover = vi.spyOn(restApi, "discoverProviderModels").mockResolvedValue({
+    models: [{ id: "vendor/new-vl-model", reasoning: true, input: ["text", "image"] }],
+  });
+  const createProvider = vi.spyOn(restApi, "createModelProvider").mockResolvedValue(emptyModels);
+  const updateProvider = vi.spyOn(restApi, "updateModelProvider").mockResolvedValue(emptyModels);
+
+  render(<SettingsPanel projectId="p1" section="model" />);
+  await screen.findByText("Anthropic");
+
+  // 1. 新建预设厂商：展示只读内置模型说明与「附加模型」，无目录模型视觉/推理开关；发现时始终传 providerId
+  await user.click(screen.getByRole("button", { name: "添加提供商" }));
+  let dialog = within(screen.getByRole("dialog"));
+  expect(dialog.getByText("已内置 15 个模型，能力由提供商自动提供")).toBeVisible();
+  expect(dialog.getByText("附加模型")).toBeVisible();
+  expect(dialog.queryByRole("button", { name: /视觉输入/ })).not.toBeInTheDocument();
+  expect(dialog.queryByRole("button", { name: /深度推理/ })).not.toBeInTheDocument();
+
+  await user.type(dialog.getByLabelText("API Key"), "sk-or-test");
+  await user.click(dialog.getByRole("button", { name: "获取模型列表" }));
+  expect(discover).toHaveBeenCalledWith(
+    expect.objectContaining({
+      baseUrl: "https://openrouter.ai/api/v1",
+      providerId: "openrouter",
+    }),
+  );
+
+  // 不导入附加模型直接提交：payload 不含 models 字段
+  await user.click(dialog.getByRole("button", { name: "确认添加" }));
+  expect(createProvider).toHaveBeenCalledTimes(1);
+  expect(createProvider.mock.calls[0][0]).not.toHaveProperty("models");
+
+  // 2. 编辑已有预设厂商（无附加模型）：展示 builtinModelCount=8 且保存不传 models
+  await user.click(screen.getByRole("button", { name: "编辑提供商 Anthropic" }));
+  dialog = within(screen.getByRole("dialog"));
+  expect(dialog.getByText("已内置 8 个模型，能力由提供商自动提供")).toBeVisible();
+  expect(dialog.queryByRole("button", { name: /视觉输入/ })).not.toBeInTheDocument();
+  await user.click(dialog.getByRole("button", { name: "保存" }));
+  expect(updateProvider).toHaveBeenCalledTimes(1);
+  expect(updateProvider.mock.calls[0][1]).not.toHaveProperty("models");
+
+  // 3. 预设厂商通过发现导入目录外附加模型，保留后端解析能力并支持手工微调后提交 models
+  await user.click(screen.getByRole("button", { name: "编辑提供商 Anthropic" }));
+  dialog = within(screen.getByRole("dialog"));
+  await user.click(dialog.getByRole("button", { name: "获取模型列表" }));
+  await user.click(await dialog.findByRole("button", { name: /导入所选/ }));
+  const visionToggle = dialog.getByRole("button", { name: "视觉输入 1" });
+  expect(visionToggle).toHaveAttribute("aria-pressed", "true");
+  expect(dialog.getByRole("button", { name: "深度推理 1" })).toHaveAttribute("aria-pressed", "true");
+  await user.click(visionToggle);
+  expect(visionToggle).toHaveAttribute("aria-pressed", "false");
+  await user.click(dialog.getByRole("button", { name: "保存" }));
+  expect(updateProvider).toHaveBeenLastCalledWith(
+    "anthropic",
+    expect.objectContaining({
+      models: [{ id: "vendor/new-vl-model", reasoning: true, input: ["text"] }],
+    }),
+  );
+
+  // 4. 切换到自定义服务：保留手动视觉/推理开关，提供商标识占位符为 local-vllm
+  await user.click(screen.getByRole("button", { name: "添加提供商" }));
+  dialog = within(screen.getByRole("dialog"));
+  await user.click(dialog.getByRole("button", { name: "自定义服务" }));
+  expect(dialog.getByLabelText("提供商标识")).toHaveAttribute("placeholder", "local-vllm");
+  expect(dialog.getByRole("button", { name: "视觉输入 1" })).toBeVisible();
+  expect(dialog.getByRole("button", { name: "深度推理 1" })).toBeVisible();
+  expect(dialog.queryByText(/能力由提供商自动提供/)).not.toBeInTheDocument();
 });
 
 test("连接器&技能页支持技能启停、新建编辑删除与本地文件导入", async () => {
@@ -1028,24 +1207,23 @@ test("安全与审批工具选择器支持搜索过滤、点选、异步并入�
   vi.spyOn(restApi, "getPermissions").mockResolvedValue({
     rules: [],
     bashAllowlist: ["ls"],
-    uploadConfirmBytes: 524288000,
   });
   vi.spyOn(restApi, "getMcpSettings").mockResolvedValue({
     errorCount: 0,
-    servers: [{ name: "ers", enabled: true, state: "connected", tools: ["flood_extract"] }],
+    servers: [{ name: "my-mcp", enabled: true, state: "connected", tools: ["flood_extract"] }],
   });
   const savePerms = vi.spyOn(restApi, "setPermissions").mockResolvedValue({ rules: [] });
 
   render(<SettingsPanel projectId="p1" section="permissions" />);
-  await screen.findByDisplayValue("500");
+  await screen.findByText("ls");
 
   // 新增两条规则：第 1 条从下拉搜索点选在线 MCP 工具，第 2 条自由输入自定义通配符
   await user.click(screen.getByRole("button", { name: "新增规则" }));
   const tool1 = screen.getByRole("textbox", { name: "规则工具 1" });
   await user.click(tool1);
-  const mcpOption = await screen.findByRole("option", { name: /mcp__ers__flood_extract/ });
+  const mcpOption = await screen.findByRole("option", { name: /mcp__my_mcp__flood_extract/ });
   await user.click(mcpOption);
-  expect(tool1).toHaveValue("mcp__ers__flood_extract");
+  expect(tool1).toHaveValue("mcp__my_mcp__flood_extract");
 
   await user.click(screen.getByRole("button", { name: "新增规则" }));
   const tool2 = screen.getByRole("textbox", { name: "规则工具 2" });
@@ -1056,11 +1234,10 @@ test("安全与审批工具选择器支持搜索过滤、点选、异步并入�
   await user.click(screen.getByRole("button", { name: "保存" }));
   expect(savePerms).toHaveBeenCalledWith({
     rules: [
-      { tool: "mcp__ers__flood_extract", action: "ask" },
+      { tool: "mcp__my_mcp__flood_extract", action: "ask" },
       { tool: "mcp__custom__*", action: "ask" },
     ],
     bashAllowlist: ["ls"],
-    uploadConfirmBytes: 524288000,
   });
 });
 
@@ -1108,7 +1285,6 @@ test("设置面板各分页标题栏与面板共享透明底色，且独立于�
   vi.spyOn(restApi, "getPermissions").mockResolvedValue({
     rules: [],
     bashAllowlist: [],
-    uploadConfirmBytes: 524288000,
   });
   vi.spyOn(restApi, "getMemory").mockResolvedValue({ file: "project.md", content: "" });
 
@@ -1135,7 +1311,6 @@ test("审批规则删除首行或中间行时保持剩余行稳定 key、输入�
       { tool: "bash", action: "deny", paths: ["tmp/**"] },
     ],
     bashAllowlist: [],
-    uploadConfirmBytes: 524288000,
   });
   const save = vi.spyOn(restApi, "setPermissions").mockResolvedValue({
     rules: [
@@ -1143,7 +1318,6 @@ test("审批规则删除首行或中间行时保持剩余行稳定 key、输入�
       { tool: "bash", action: "deny", paths: ["tmp/**"] },
     ],
     bashAllowlist: [],
-    uploadConfirmBytes: 524288000,
   });
 
   render(<SettingsPanel projectId="p1" section="permissions" />);
@@ -1168,7 +1342,6 @@ test("审批规则删除首行或中间行时保持剩余行稳定 key、输入�
       { tool: "bash", action: "deny", paths: ["tmp/**"] },
     ],
     bashAllowlist: [],
-    uploadConfirmBytes: 524288000,
   });
 });
 

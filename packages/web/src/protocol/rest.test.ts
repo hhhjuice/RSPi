@@ -18,9 +18,9 @@ describe("createRestApi", () => {
     await api.createSession("p1", "洪水分析");
     await api.openSession("s1");
     await api.getSessionEntries("s1", "entry-9");
-    await api.listAssets("p1", { taskId: "t1", kind: "raster", q: "scene" });
     await api.listTasks("p1", "running");
     await api.getTask("p1", "t1");
+    await api.resetSystemPrompt();
 
     expect(calls[0]).toMatchObject({
       url: "/api/projects",
@@ -46,9 +46,12 @@ describe("createRestApi", () => {
       init: expect.objectContaining({ method: "POST" }),
     });
     expect(calls[4].url).toBe("/api/sessions/s1/entries?since=entry-9");
-    expect(calls[5].url).toBe("/api/projects/p1/assets?taskId=t1&kind=raster&q=scene");
-    expect(calls[6].url).toBe("/api/projects/p1/tasks?status=running");
-    expect(calls[7].url).toBe("/api/projects/p1/tasks/t1");
+    expect(calls[5].url).toBe("/api/projects/p1/tasks?status=running");
+    expect(calls[6].url).toBe("/api/projects/p1/tasks/t1");
+    expect(calls[7]).toMatchObject({
+      url: "/api/settings/agent/prompt/reset",
+      init: expect.objectContaining({ method: "POST" }),
+    });
   });
 
   test("遇到 401/503 JSON 错误时抛出携带 status 与服务端文案的 ApiError", async () => {

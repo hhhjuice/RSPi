@@ -57,7 +57,7 @@ interface AgentSettingsDraft {
   maxConcurrency: number;
   language: string;
   reflectOnSessionEnd: boolean;
-  appendSystemPrompt: string;
+  systemPrompt: string;
 }
 
 function draftFromAgentSettings(data: AgentSettingsResponse): AgentSettingsDraft {
@@ -66,8 +66,18 @@ function draftFromAgentSettings(data: AgentSettingsResponse): AgentSettingsDraft
     maxConcurrency: data.subagent.maxConcurrency,
     language: data.language,
     reflectOnSessionEnd: data.memory.reflectOnSessionEnd,
-    appendSystemPrompt: data.appendSystemPrompt,
+    systemPrompt: data.systemPrompt,
   };
+}
+
+function isSameAgentDraft(a: AgentSettingsDraft, b: AgentSettingsDraft): boolean {
+  return (
+    a.vision === b.vision &&
+    a.maxConcurrency === b.maxConcurrency &&
+    a.language === b.language &&
+    a.reflectOnSessionEnd === b.reflectOnSessionEnd &&
+    a.systemPrompt === b.systemPrompt
+  );
 }
 
 function emptySubagentForm(canWriteProject: boolean): SubagentFormState {
@@ -135,7 +145,12 @@ export function AgentSettingsSection({ projectId, models, providers }: AgentSett
     });
   }, [models, providers]);
 
-  const activeDraft = draft ?? (agentData ? draftFromAgentSettings(agentData) : null);
+  const serverDraft = useMemo(
+    () => (agentData ? draftFromAgentSettings(agentData) : null),
+    [agentData],
+  );
+  const activeDraft = draft ?? serverDraft;
+  const isDirty = Boolean(draft && serverDraft && !isSameAgentDraft(draft, serverDraft));
 
   function updateDraft(updater: (prev: AgentSettingsDraft) => AgentSettingsDraft) {
     if (!activeDraft) return;
@@ -243,7 +258,7 @@ export function AgentSettingsSection({ projectId, models, providers }: AgentSett
   }
 
   async function saveAgentSettings() {
-    if (!draft || savingAgent) return;
+    if (!draft || !isDirty || savingAgent || resettingPrompt) return;
     setSavingAgent(true);
     setAgentNotice("");
     try {
@@ -258,7 +273,7 @@ export function AgentSettingsSection({ projectId, models, providers }: AgentSett
         memory: {
           reflectOnSessionEnd: draft.reflectOnSessionEnd,
         },
-        appendSystemPrompt: draft.appendSystemPrompt,
+        systemPrompt: draft.systemPrompt,
       });
       setDraft(null);
       setAgentNotice("智能体设置已保存");
@@ -270,15 +285,19 @@ export function AgentSettingsSection({ projectId, models, providers }: AgentSett
     }
   }
 
-  async function resetAppendPrompt() {
+  async function handleResetSystemPrompt() {
+    if (resettingPrompt || savingAgent) return;
     setResettingPrompt(true);
     setAgentNotice("");
     try {
-      const updated = await restApi.resetAppendSystemPrompt();
-      setDraft((prev) =>
-        prev ? { ...prev, appendSystemPrompt: updated.appendSystemPrompt } : null,
-      );
-      setAgentNotice("已恢复默认附加提示词");
+      const updated = await restApi.resetSystemPrompt();
+      const updatedDraft = draftFromAgentSettings(updated);
+      setDraft((prev) => {
+        if (!prev) return null;
+        const next = { ...prev, systemPrompt: updated.systemPrompt };
+        return isSameAgentDraft(next, updatedDraft) ? null : next;
+      });
+      setAgentNotice("已恢复默认系统提示词");
       reloadAgent();
     } catch (e) {
       setAgentNotice(errorMessage(e));
@@ -553,14 +572,14 @@ export function AgentSettingsSection({ projectId, models, providers }: AgentSett
 
               <div className="flex flex-col gap-2">
                 <div className="flex items-center justify-between gap-4">
-                  <label className="text-sm font-medium text-foreground">附加系统提示词</label>
-                  {agentData?.appendSystemPromptCustomized && (
+                  <label className="text-sm font-medium text-foreground">系统提示词</label>
+                  {agentData?.systemPromptCustomized && (
                     <Button
                       type="button"
                       size="xs"
                       variant="ghost"
                       disabled={resettingPrompt || savingAgent}
-                      onClick={() => void resetAppendPrompt()}
+                      onClick={() => void handleResetSystemPrompt()}
                     >
                       <RefreshCw />
                       恢复默认
@@ -568,12 +587,12 @@ export function AgentSettingsSection({ projectId, models, providers }: AgentSett
                   )}
                 </div>
                 <Textarea
-                  aria-label="附加系统提示词"
+                  aria-label="系统提示词"
                   rows={6}
                   disabled={savingAgent || resettingPrompt}
-                  value={activeDraft.appendSystemPrompt}
+                  value={activeDraft.systemPrompt}
                   onChange={(e) =>
-                    updateDraft((prev) => ({ ...prev, appendSystemPrompt: e.target.value }))
+                    updateDraft((prev) => ({ ...prev, systemPrompt: e.target.value }))
                   }
                 />
               </div>
@@ -582,7 +601,7 @@ export function AgentSettingsSection({ projectId, models, providers }: AgentSett
                 <span role="status" className="min-w-0 flex-1 text-sm text-muted-foreground">
                   {agentNotice}
                 </span>
-                <Button disabled={!draft || savingAgent} onClick={() => void saveAgentSettings()}>
+                <Button disabled={!isDirty || savingAgent || resettingPrompt} onClick={() => void saveAgentSettings()}>
                   {savingAgent ? "保存中…" : "保存"}
                 </Button>
               </div>
