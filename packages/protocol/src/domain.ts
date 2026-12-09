@@ -20,22 +20,12 @@ export interface SlashCommandItem {
   source: "builtin" | "extension" | "prompt" | "skill";
 }
 
-export interface RemoteRef {
-  server: string;
-  handle: string;
-  status: "staging" | "ready" | "failed";
-  stagedAt?: string;
-  expiresAt?: string;
-  downloadUrl?: string;
-}
-
 export interface GeoAsset {
   assetId: string;
   taskId?: string;
   localPath?: string;
   companions?: string[];
   compositeHash?: string;
-  remoteRefs?: Record<string, RemoteRef>;
   kind: "raster" | "vector" | "image" | "table" | "report" | "other";
   dataRole?: "quantitative" | "categorical" | "display_only" | "metadata";
   spatial?: {
@@ -72,7 +62,6 @@ export interface PlanStep {
   /** main 或子智能体角色名。 */
   executor: string;
   dependsOn: string[];
-  server?: string;
   inputs?: string[];
   tools?: string[];
   status: "pending" | "running" | "done" | "failed" | "skipped";
@@ -82,8 +71,6 @@ export interface PlanStep {
     endedAt?: string;
     model?: string;
     tokens?: number;
-    bytesUp?: number;
-    bytesDown?: number;
   };
 }
 

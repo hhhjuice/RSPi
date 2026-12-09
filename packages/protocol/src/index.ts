@@ -13,7 +13,7 @@ import type { GeoAsset, Plan, SessionSummary, SlashCommandItem } from "./domain.
 
 export const MAX_WS_CLIENT_MESSAGE_BYTES = 16 * 1024 * 1024;
 
-export type { GeoAsset, Plan, PlanStep, Project, RemoteRef, SessionSummary, SlashCommandItem } from "./domain.js";
+export type { GeoAsset, Plan, PlanStep, Project, SessionSummary, SlashCommandItem } from "./domain.js";
 export type {
   ContextUsage,
   JsonAgentSessionEvent,
@@ -87,7 +87,6 @@ export type WsClientMessage =
       type: "prompt";
       text: string;
       images?: RpcPrompt["images"];
-      attachments?: string[];
       files?: string[];
       mode?: RpcPrompt["streamingBehavior"];
     }

@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
-const schemaVersion = 2;
+const schemaVersion = 3;
 const busyTimeoutMs = 5000;
 
 function readVersion(db: DatabaseSync): number {
@@ -64,19 +64,6 @@ function migrate(db: DatabaseSync): void {
           sha256 TEXT NOT NULL,
           PRIMARY KEY (asset_id, realpath)
         );
-        CREATE TABLE remote_refs (
-          asset_id TEXT NOT NULL REFERENCES assets(asset_id) ON DELETE CASCADE,
-          server TEXT NOT NULL,
-          composite_hash TEXT NOT NULL,
-          handle TEXT,
-          status TEXT NOT NULL CHECK (status IN ('staging','ready','failed')),
-          owner_pid INTEGER,
-          heartbeat_at INTEGER,
-          staged_at TEXT,
-          expires_at TEXT,
-          download_url TEXT,
-          PRIMARY KEY (asset_id, server, composite_hash)
-        );
         CREATE TABLE hash_cache (
           realpath TEXT NOT NULL,
           size INTEGER NOT NULL,
@@ -91,20 +78,17 @@ function migrate(db: DatabaseSync): void {
         if (!(error instanceof Error && error.message === "no such module: fts5")) throw error;
         db.exec("CREATE TABLE sessions_fts (session_id TEXT, entry_id TEXT, content TEXT)");
       }
-    }
-    if (version < 2) {
-      db.exec(`CREATE TABLE transfer_usage (
-        task_id TEXT NOT NULL REFERENCES tasks(task_id) ON DELETE CASCADE,
-        step_id TEXT NOT NULL,
-        bytes_up INTEGER NOT NULL DEFAULT 0,
-        bytes_down INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY(task_id, step_id)
-      )`);
       db.exec(`PRAGMA user_version = ${schemaVersion}`);
+    } else if (version < schemaVersion) {
+      db.exec(`
+        DROP TABLE IF EXISTS remote_refs;
+        DROP TABLE IF EXISTS transfer_usage;
+        PRAGMA user_version = ${schemaVersion};
+      `);
     }
     db.exec("COMMIT");
   } catch (error) {
-    db.exec("ROLLBACK");
+    if (db.isTransaction) db.exec("ROLLBACK");
     throw error;
   }
 }

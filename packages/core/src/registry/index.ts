@@ -4,7 +4,7 @@ import type { GeoAsset } from "@rspi/protocol";
 import type { DatabaseSync } from "node:sqlite";
 import { openDatabase } from "../db/index.js";
 import { getProjectPaths } from "../paths.js";
-import { assetKind, describeFiles } from "../transfer/files.js";
+import { assetKind, describeFiles } from "./files.js";
 import { canonicalTarget, containsPath, projectTarget } from "./paths.js";
 import { listAssets } from "./rows.js";
 
@@ -76,40 +76,6 @@ export function getAssetFiles(
   );
 }
 
-interface UsageDelta {
-  taskId: string;
-  stepId?: string;
-  bytesUp?: number;
-  bytesDown?: number;
-}
-
-export function recordTransfer(db: DatabaseSync, usage: UsageDelta) {
-  db.prepare(
-    `INSERT INTO transfer_usage(task_id,step_id,bytes_up,bytes_down) VALUES(?,?,?,?)
-    ON CONFLICT(task_id,step_id) DO UPDATE SET bytes_up=bytes_up+excluded.bytes_up,bytes_down=bytes_down+excluded.bytes_down`,
-  ).run(usage.taskId, usage.stepId ?? "", usage.bytesUp ?? 0, usage.bytesDown ?? 0);
-}
-
-export function getTransferUsage(
-  cwd: string,
-  taskId: string,
-  stepId?: string,
-): { bytesUp: number; bytesDown: number } {
-  return (
-    readLedger(cwd, (db) => {
-      if (Number(db.prepare("PRAGMA user_version").get()?.user_version) < 2) return;
-      const extra = stepId === undefined ? "" : " AND step_id=?";
-      const row = db
-        .prepare(
-          "SELECT sum(bytes_up) AS bytesUp,sum(bytes_down) AS bytesDown FROM transfer_usage WHERE task_id=?" +
-            extra,
-        )
-        .get(taskId, ...(stepId === undefined ? [] : [stepId]));
-      return { bytesUp: Number(row?.bytesUp), bytesDown: Number(row?.bytesDown) };
-    }) ?? { bytesUp: 0, bytesDown: 0 }
-  );
-}
-
 export type AssetInput = Omit<GeoAsset, "assetId"> & { assetId?: string };
 type LocalAssetInput = Omit<AssetInput, "kind"> & { localPath: string; kind?: GeoAsset["kind"] };
 
@@ -117,7 +83,6 @@ export function upsertAsset(
   cwd: string,
   data: AssetInput | LocalAssetInput,
   dataRoots: readonly string[] = [],
-  usage?: UsageDelta,
 ): GeoAsset {
   const db = openDatabase(ledgerPath(cwd));
   try {
@@ -173,24 +138,6 @@ export function upsertAsset(
       const insert = db.prepare("INSERT INTO asset_files VALUES (?,?,?,?,?)");
       for (const file of inspected.files) insert.run(id, file.path, file.size, file.mtime, file.hash);
     }
-    if (hash && data.remoteRefs && (!data.compositeHash || data.compositeHash === hash)) {
-      const ref =
-        db.prepare(`INSERT INTO remote_refs(asset_id,server,composite_hash,handle,status,staged_at,expires_at,download_url)
-        VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(asset_id,server,composite_hash) DO UPDATE SET handle=excluded.handle,
-        status=excluded.status, staged_at=excluded.staged_at, expires_at=excluded.expires_at, download_url=excluded.download_url`);
-      for (const r of Object.values(data.remoteRefs))
-        ref.run(
-          id,
-          r.server,
-          hash,
-          r.handle,
-          r.status,
-          r.stagedAt ?? null,
-          r.expiresAt ?? null,
-          r.downloadUrl ?? null,
-        );
-    }
-    if (usage) recordTransfer(db, usage);
     const result = listAssets(db, cwd, { assetId: id })[0];
     db.exec("COMMIT");
     return result;

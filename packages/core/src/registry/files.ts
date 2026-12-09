@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { closeSync, fstatSync, readdirSync, readSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { openAssetFd, resolveAssetFile } from "../registry/paths.js";
+import { openAssetFd, resolveAssetFile } from "./paths.js";
 import type { GeoAsset } from "@rspi/protocol";
 
 const rasters = [".tif", ".tiff", ".img", ".dat", ".bil", ".bsq", ".bip", ".jp2", ".vrt"];
@@ -23,7 +23,6 @@ export interface FileSet {
   main: string;
   companions: string[];
   compositeHash: string;
-  totalBytes: number;
 }
 interface FileRecord {
   path: string;
@@ -97,7 +96,6 @@ export function describeFiles(
   const set: FileSet = {
     main,
     companions: sidecars,
-    totalBytes: files.reduce((n, file) => n + file.size, 0),
     compositeHash: createHash("sha256")
       .update(files.map((file) => file.hash).join(""))
       .digest("hex"),

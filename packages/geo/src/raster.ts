@@ -141,7 +141,7 @@ export async function samplesFor(
       metadata.height = metadata.pixelWindow[3];
     }
     if (maxPixels && metadata.width * metadata.height > maxPixels)
-      throw Error("运算超过像元上限，请缩小窗口、指定 maxSize 或使用远程 MCP");
+      throw Error("运算超过像元上限，请缩小窗口或指定 maxSize");
     const indices = bands ?? Array.from({ length: image.getSamplesPerPixel() }, (_, i) => i + 1);
     if (
       !indices.length ||

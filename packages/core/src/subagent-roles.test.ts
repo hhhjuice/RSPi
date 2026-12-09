@@ -17,6 +17,7 @@ describe("STATIC_TOOL_CATALOG", () => {
     expect(ids).toContain("geo_inspect");
     expect(ids).toContain("dispatch");
     expect(ids).toContain("report_write");
+    expect(ids).not.toContain("asset_stage");
   });
 });
 
@@ -32,7 +33,7 @@ describe("subagent-roles", () => {
     const role = {
       name: "ndvi-helper",
       description: "分析：含冒号与 # 井号和 \"引号\" 的说明",
-      tools: ["read", "geo_*", "mcp__ers__*"],
+      tools: ["read", "geo_*", "mcp__demo__*"],
       model: "openai/gpt-4.1:mini",
       maxTurns: 24,
       prompt: "第一行指令。\n\n第二行指令。",

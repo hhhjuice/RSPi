@@ -85,7 +85,7 @@ async function measure(root, mode) {
   const { createApp } = await import("../../server/dist/app.js");
   const { upsertAsset } = await import("@rspi/core");
   const name = mode === "range" ? "sensor.tif" : "load.tif";
-  const asset = upsertAsset(root, { kind: "raster", localPath: name });
+  upsertAsset(root, { kind: "raster", localPath: name });
   const { app, pool } = createApp({ cwd: root, agentDir: join(root, "agent") });
   const post = await app.request("/api/projects", {
     method: "POST",
@@ -144,7 +144,7 @@ async function measure(root, mode) {
       ]) {
         const start = performance.now();
         const response = await app.request(
-          "/api/projects/" + id + "/views/" + key + "?asset=" + asset.assetId + "&" + query,
+          "/api/projects/" + id + "/views/" + key + "?path=" + encodeURIComponent(name) + "&" + query,
         );
         assert.equal(response.status, 200, await response.clone().text());
         const metadata = await response.json();

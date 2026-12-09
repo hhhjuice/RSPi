@@ -42,7 +42,6 @@ export const STATIC_TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   { id: "asset_list", label: "列出项目资产", group: "geo" },
   { id: "asset_info", label: "查看资产详情", group: "geo" },
   { id: "asset_annotate", label: "标注资产属性", group: "geo" },
-  { id: "asset_stage", label: "暂存资产到连接器", group: "geo" },
 
   // Planning, subagent, memory & report tools
   { id: "plan_create", label: "创建任务计划", group: "workflow" },

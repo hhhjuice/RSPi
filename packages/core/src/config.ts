@@ -15,20 +15,6 @@ const rule = Type.Object({
   paths: Type.Optional(strings),
 }, closed);
 
-const server = Type.Object({
-  adapter: Type.Literal("http"),
-  upload: Type.Optional(Type.Object({
-    url: text,
-    method: Type.Optional(text),
-    body: Type.Optional(Type.Literal("raw")),
-    receipt: Type.Object({ handle: text, companionUrl: Type.Optional(text) }, closed),
-    maxBytes: Type.Optional(count),
-  }, closed)),
-  download: Type.Optional(Type.Object({ urlPattern: text, range: Type.Optional(Type.Boolean()) }, closed)),
-  skipFields: Type.Optional(strings),
-  handleTtlHours: Type.Optional(Type.Number({ exclusiveMinimum: 0 })),
-}, closed);
-
 export const TiandituStyleSchema = Type.Union([Type.Literal("img"), Type.Literal("vec")]);
 export type TiandituStyle = Static<typeof TiandituStyleSchema>;
 
@@ -36,9 +22,8 @@ export const RspiConfigSchema = Type.Object({
   roles: Type.Object({
     vision: Type.Optional(text), compaction: Type.Optional(text), title: Type.Optional(text),
   }, closed),
-  transfer: Type.Object({ servers: Type.Record(Type.String(), server) }, closed),
   permissions: Type.Object({
-    rules: Type.Array(rule), bashAllowlist: strings, uploadConfirmBytes: count,
+    rules: Type.Array(rule), bashAllowlist: strings,
   }, closed),
   imageBudget: Type.Object({ keep: count, slack: count }, closed),
   memory: Type.Object({ reflectOnSessionEnd: Type.Boolean() }, closed),
@@ -60,11 +45,9 @@ export type RspiConfig = Static<typeof RspiConfigSchema>;
 export function defaultConfig(): RspiConfig {
   return {
     roles: {},
-    transfer: { servers: {} },
     permissions: {
       rules: [],
       bashAllowlist: ["ls", "cat", "head", "gdalinfo", "file", "du"],
-      uploadConfirmBytes: 524288000,
     },
     imageBudget: { keep: 3, slack: 3 },
     memory: { reflectOnSessionEnd: false },

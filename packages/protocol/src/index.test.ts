@@ -4,6 +4,7 @@ import type {
   InteractiveUiRequest,
   PermissionMode,
   Plan,
+  PlanStep,
   RspiEntry,
   SessionListItem,
   SessionState,
@@ -28,9 +29,14 @@ test("前端可消费 RPC 增量文本并保留事件序号", () => {
   expectTypeOf<Extract<"partial", keyof Delta>>().toBeNever();
 });
 
-test("前端可引用资产、附带文件、切换思考强度与权限模式以及取消审批", () => {
-  expectTypeOf<{ type: "prompt"; text: string; attachments: string[]; files: string[]; mode: "followUp" }>()
+test("前端可附带文件、切换思考强度与权限模式以及取消审批", () => {
+  expectTypeOf<{ type: "prompt"; text: string; files: string[]; mode: "followUp" }>()
     .toExtend<WsClientMessage>();
+  type PromptMessage = Extract<WsClientMessage, { type: "prompt" }>;
+  expectTypeOf<Extract<"attachments", keyof PromptMessage>>().toBeNever();
+  expectTypeOf<Extract<"remoteRefs", keyof GeoAsset>>().toBeNever();
+  expectTypeOf<Extract<"server", keyof PlanStep>>().toBeNever();
+  expectTypeOf<Extract<"bytesUp" | "bytesDown", keyof NonNullable<PlanStep["metrics"]>>>().toBeNever();
   expectTypeOf<{ type: "set_thinking_level"; level: ThinkingLevel }>().toExtend<WsClientMessage>();
   expectTypeOf<{ type: "set_permission_mode"; mode: PermissionMode }>().toExtend<WsClientMessage>();
   expectTypeOf<{ type: "ui_response"; response: { type: "extension_ui_response"; id: string; cancelled: true } }>()

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -341,4 +341,14 @@ it("covers geo_vector_measure pixelSize/geodesic, geo_vector_relate ops, geo_coo
     const res = await call("geo_index", { asset: "tri.tif", index, bands: [...bands], scale: 1000 });
     expect((res.details as { statistics: { count: number } }).statistics.count).toBe(4);
   }
+});
+
+it("reports pixel limit error without remote MCP wording when geo_index exceeds geoIndexMaxPixels", async () => {
+  await tif();
+  await mkdir(join(cwd, ".pi"), { recursive: true });
+  await writeFile(join(cwd, ".pi/rspi.json"), JSON.stringify({ limits: { geoIndexMaxPixels: 2 } }));
+  Object.assign(ctx, { isProjectTrusted: () => true });
+  await expect(
+    call("geo_index", { asset: "scene.tif", index: "NDVI", bands: [2, 1] }),
+  ).rejects.toThrow(/^运算超过像元上限，请缩小窗口或指定 maxSize$/);
 });

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { loadConfig } from "./config.js";
+import { isValidGlobalConfig, loadConfig } from "./config.js";
 
 let workspace: string;
 let agentDir: string;
@@ -17,9 +17,9 @@ afterEach(() => rmSync(workspace, { recursive: true, force: true }));
 it("loads independent defaults when both files are absent", () => {
   const { config, errors } = loadConfig({ workspace, agentDir, trusted: true });
   expect(errors).toEqual([]);
-  expect(config.permissions.uploadConfirmBytes).toBe(524288000);
+  expect("transfer" in config).toBe(false);
+  expect("uploadConfirmBytes" in config.permissions).toBe(false);
   expect(config.imageBudget).toEqual({ keep: 3, slack: 3 });
-  expect(config.transfer.servers).toEqual({});
   config.permissions.bashAllowlist.pop();
   expect(loadConfig({ workspace, agentDir }).config.permissions.bashAllowlist).toContain("du");
 });
@@ -27,18 +27,40 @@ it("loads independent defaults when both files are absent", () => {
 it("merges trusted nested overrides before validation and replaces arrays", () => {
   writeFileSync(join(agentDir, "rspi.json"), JSON.stringify({
     imageBudget: { keep: 5 }, permissions: { bashAllowlist: ["ls", "du"] },
-    transfer: { servers: { demo: { adapter: "http", upload: { url: "https://example.test/u",
-      method: "POST", body: "raw", receipt: { handle: "$.path" } } } } }
+    roles: { vision: "vision/default", title: "title/default" },
   }));
   writeFileSync(join(workspace, ".pi/rspi.json"), JSON.stringify({
     imageBudget: { slack: 0 }, permissions: { bashAllowlist: ["cat"] },
-    transfer: { servers: { demo: { download: { urlPattern: "^https://example", range: true } } } }
+    roles: { title: "title/project" },
   }));
   const { config, errors } = loadConfig({ workspace, agentDir, trusted: true });
   expect(errors).toEqual([]);
   expect(config.imageBudget).toEqual({ keep: 5, slack: 0 });
   expect(config.permissions.bashAllowlist).toEqual(["cat"]);
-  expect(config.transfer.servers.demo).toMatchObject({ upload: { method: "POST" }, download: { range: true } });
+  expect(config.roles).toEqual({ vision: "vision/default", title: "title/project" });
+});
+
+it("strictly rejects legacy transfer and uploadConfirmBytes fields", () => {
+  expect(isValidGlobalConfig({ transfer: { servers: {} } })).toBe(false);
+  expect(isValidGlobalConfig({ permissions: { uploadConfirmBytes: 1024 } })).toBe(false);
+
+  writeFileSync(join(agentDir, "rspi.json"), JSON.stringify({
+    language: "en",
+    transfer: { servers: {} },
+  }));
+  writeFileSync(join(workspace, ".pi/rspi.json"), JSON.stringify({
+    permissions: {
+      rules: [{ tool: "write", action: "deny" }],
+      uploadConfirmBytes: 1024,
+    },
+  }));
+  const { config, errors } = loadConfig({ workspace, agentDir, trusted: true });
+  expect(config.language).toBe("zh-CN");
+  expect(config.permissions.rules).toEqual([]);
+  expect(errors.some((e) => e.includes(join(agentDir, "rspi.json")) && e.includes("/transfer"))).toBe(true);
+  expect(
+    errors.some((e) => e.includes(join(workspace, ".pi/rspi.json")) && e.includes("/permissions/uploadConfirmBytes")),
+  ).toBe(true);
 });
 
 it("skips an unreadable project configuration unless trust was granted", () => {
@@ -142,4 +164,27 @@ it("keeps inherited map settings and applies other trusted project overrides whe
   expect(config.map).toEqual(map);
   expect(config.permissions.rules).toEqual(rules);
   expect(config.web.dataRoots).toEqual([join(workspace, "imagery")]);
+});
+
+it("still strictly rejects a layer containing both map and legacy transfer or uploadConfirmBytes after stripping map", () => {
+  writeFileSync(join(agentDir, "rspi.json"), JSON.stringify({
+    map: { tiandituStyle: "ter" },
+    language: "en",
+    transfer: { servers: {} },
+  }));
+  writeFileSync(join(workspace, ".pi/rspi.json"), JSON.stringify({
+    map: { tiandituStyle: "vec" },
+    permissions: {
+      rules: [{ tool: "write", action: "deny" }],
+      uploadConfirmBytes: 1024,
+    },
+  }));
+  const { config, errors } = loadConfig({ workspace, agentDir, trusted: true });
+  expect(config.language).toBe("zh-CN");
+  expect(config.map).toEqual({ tiandituStyle: "img" });
+  expect(config.permissions.rules).toEqual([]);
+  expect(errors.some((e) => e.includes(join(agentDir, "rspi.json")) && e.includes("/transfer"))).toBe(true);
+  expect(
+    errors.some((e) => e.includes(join(workspace, ".pi/rspi.json")) && e.includes("/permissions/uploadConfirmBytes")),
+  ).toBe(true);
 });
