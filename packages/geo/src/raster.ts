@@ -1,244 +1,89 @@
-import { open } from "node:fs/promises";
-import { writeArrayBuffer, type GeoTIFFImage, type GeotiffWriterMetadata } from "geotiff";
+import type { GeoTIFFImage } from "geotiff";
 import type { GeoAsset } from "@rspi/protocol";
-import { openTiff, overviewLevel, type ViewOptions, type ViewMetadata } from "./view/index.js";
-import { reprojectBox, viewExtent } from "./view/coordinates.js";
-import { readAlphaBand, readSamples } from "./view/samples.js";
+import { overviewLevel, reprojectBox, viewExtent, withTiff, type ViewMetadata, type ViewOptions } from "./view/index.js";
+import { bandStats, readAlphaBand, readSamples, type SampleArray } from "./view/samples.js";
 
-// Probe the offset table at each end and its middle. Classifying the map read strategy
-// does not require reading all tile entries or decoding any full-resolution tiles.
 async function tileRange(image: GeoTIFFImage) {
   if (!image.isTiled) return;
-  const count =
-    Math.ceil(image.getWidth() / image.getTileWidth()) *
-    Math.ceil(image.getHeight() / image.getTileHeight()) *
-    (image.planarConfiguration === 2 ? image.getSamplesPerPixel() : 1);
+  const count = Math.ceil(image.getWidth() / image.getTileWidth()) * Math.ceil(image.getHeight() / image.getTileHeight()) * (image.planarConfiguration === 2 ? image.getSamplesPerPixel() : 1);
   if (!Number.isSafeInteger(count) || count < 1) return;
-  const tags = image.getFileDirectory();
-  let first = 0,
-    end = 0;
-  for (const index of new Set([0, Math.floor(count / 2), count - 1])) {
-    const offset = Number(await tags.loadValueIndexed("TileOffsets", index));
-    const size = Number(await tags.loadValueIndexed("TileByteCounts", index));
-    if (
-      !Number.isSafeInteger(offset) ||
-      !Number.isSafeInteger(offset + size) ||
-      !size ||
-      offset < end ||
-      offset <= 0 ||
-      offset + size > image.source.fileSize!
-    )
-      return;
-    if (index === 0) first = offset;
-    end = offset + size;
+  const tags = image.getFileDirectory(); let first = 0, end = 0;
+  for (const idx of new Set([0, Math.floor(count / 2), count - 1])) {
+    const off = Number(await tags.loadValueIndexed("TileOffsets", idx)), sz = Number(await tags.loadValueIndexed("TileByteCounts", idx));
+    if (!Number.isSafeInteger(off) || !Number.isSafeInteger(off + sz) || !sz || off < end || off <= 0 || off + sz > image.source.fileSize!) return;
+    if (idx === 0) first = off; end = off + sz;
   }
   return { first, end };
 }
 
 export async function inspectRaster(path: string) {
-  const file = await open(path, "r");
-  try {
-    const tiff = await openTiff(file);
-    const image = await tiff.getImage();
-    const n = image.getSamplesPerPixel();
-    if (n < 1 || n > 1024) throw Error("无效波段数");
-    const sample = viewExtent(image, { mode: "overview", maxSize: 64 });
-    const [, , width, height] = sample.pixelWindow;
-    const overviewLevels: number[][] = [];
-    let level = image;
-    let previousTiles = await tileRange(image);
-    let orderedPyramid = !!previousTiles && tiff.firstIFDOffset < 16384;
-    let lastDirectory = tiff.firstIFDOffset;
+  return withTiff(path, async (tiff, image, fileSize) => {
+    const n = image.getSamplesPerPixel(); if (n < 1 || n > 1024) throw Error("无效波段数");
+    const sample = viewExtent(image, { mode: "overview", maxSize: 64 }), [, , width, height] = sample.pixelWindow, overviewLevels: number[][] = [];
+    let level = image, prevTiles = await tileRange(image), ordered = !!prevTiles && tiff.firstIFDOffset < 16384, lastDir = tiff.firstIFDOffset;
     for (let i = 1; i < 32 && level.getFileDirectory().nextIFDByteOffset; i++) {
-      const previous = level;
-      const nextDirectory = previous.getFileDirectory().nextIFDByteOffset;
-      orderedPyramid &&= lastDirectory < nextDirectory;
-      lastDirectory = nextDirectory;
-      level = await tiff.getImage(i);
+      const prev = level, nextDir = prev.getFileDirectory().nextIFDByteOffset;
+      ordered &&= lastDir < nextDir; lastDir = nextDir; level = await tiff.getImage(i);
       const tags = level.getFileDirectory();
       if (tags.getValue("NewSubfileType") === 1 || tags.getValue("SubfileType") === 2) {
-        overviewLevels.push([level.getWidth(), level.getHeight()]);
-        const range = await tileRange(level);
-        orderedPyramid &&=
-          !!range &&
-          !!previousTiles &&
-          range.end <= previousTiles.first &&
-          range.first > lastDirectory &&
-          level.getWidth() <= previous.getWidth() &&
-          level.getHeight() <= previous.getHeight();
-        previousTiles = range;
-      } else orderedPyramid = false;
+        overviewLevels.push([level.getWidth(), level.getHeight()]); const r = await tileRange(level);
+        ordered &&= !!r && !!prevTiles && r.end <= prevTiles.first && r.first > lastDir && level.getWidth() <= prev.getWidth() && level.getHeight() <= prev.getHeight(); prevTiles = r;
+      } else ordered = false;
     }
     let bboxWgs84: [number, number, number, number] | undefined;
-    if (sample.crs)
-      try {
-        bboxWgs84 = [...reprojectBox(sample.bbox, sample.crs, "EPSG:4326")];
-      } catch {
-        /* Native coordinates remain usable offline. */
-      }
+    if (sample.crs) try { bboxWgs84 = [...reprojectBox(sample.bbox, sample.crs, "EPSG:4326")]; } catch { /* offline */ }
     const layout = await tiff.getGhostValues();
-    // Recognize GDAL's declaration or an ordered, tiled internal pyramid with IFDs before imagery.
-    const isCog =
-      image.isTiled &&
-      layout?.KNOWN_INCOMPATIBLE_EDITION !== "YES" &&
-      (layout?.LAYOUT === "IFDS_BEFORE_DATA" ||
-        (orderedPyramid && overviewLevels.length > 0 && !level.getFileDirectory().nextIFDByteOffset));
-    const bytesPerPixel = Array.from({ length: n }, (_, i) =>
-      Math.ceil(image.getBitsPerSample(i) / 8),
-    ).reduce((a, b) => a + b, 0);
-    const spatial: GeoAsset["spatial"] = {
-      frame: sample.frame,
-      crs: sample.crs,
-      width,
-      height,
-      bbox: [...sample.bbox],
-      bboxWgs84,
-      pixelSize: [(sample.bbox[2] - sample.bbox[0]) / width, (sample.bbox[3] - sample.bbox[1]) / height],
-      fileSize: (await file.stat()).size,
-      blockBytes: image.getTileWidth() * image.getTileHeight() * bytesPerPixel,
-      isCog,
-      overviewLevels,
-    };
-    const nodata = image.getGDALNoData();
-    const prefix = ["", "uint", "int", "float"][image.getSampleFormat(0)] ?? "bits";
-    const spectral: GeoAsset["spectral"] = {
-      bandCount: n,
-      dtype: prefix + image.getBitsPerSample(0),
-      hasAlpha: Boolean(await readAlphaBand(image)),
-      nodata,
-    };
-    const sampled = await overviewLevel(tiff, image, sample.width, sample.height);
-    const channels = await readSamples(sampled, image, sample, n >= 3 ? [0, 1, 2] : [0]);
-    const first = channels[0];
-    if (image.getBitsPerSample(0) !== 8)
-      spectral.displayRanges = channels.map((b) => {
-        const stats = statistics(b, nodata);
-        return stats.quantiles && stats.quantiles[0] < stats.quantiles[2]
-          ? [stats.quantiles[0], stats.quantiles[2]]
-          : null;
-      });
-    spectral.validRatio =
-      first.reduce((n, v) => n + Number(Number.isFinite(v) && v !== nodata), 0) / first.length;
+    const isCog = image.isTiled && layout?.KNOWN_INCOMPATIBLE_EDITION !== "YES" && (layout?.LAYOUT === "IFDS_BEFORE_DATA" || (ordered && overviewLevels.length > 0 && !level.getFileDirectory().nextIFDByteOffset));
+    let bpp = 0; for (let i = 0; i < n; i++) bpp += Math.ceil(image.getBitsPerSample(i) / 8);
+    const nodata = image.getGDALNoData(), prefix = ["", "uint", "int", "float"][image.getSampleFormat(0)] ?? "bits";
+    const spatial: GeoAsset["spatial"] = { frame: sample.frame, crs: sample.crs, width, height, bbox: [...sample.bbox], bboxWgs84, pixelSize: [(sample.bbox[2] - sample.bbox[0]) / width, (sample.bbox[3] - sample.bbox[1]) / height], fileSize, blockBytes: image.getTileWidth() * image.getTileHeight() * bpp, isCog, overviewLevels };
+    const spectral: GeoAsset["spectral"] = { bandCount: n, dtype: prefix + image.getBitsPerSample(0), hasAlpha: Boolean(await readAlphaBand(image)), nodata };
+    const channels = await readSamples(await overviewLevel(tiff, image, sample.width, sample.height), image, sample, n >= 3 ? [0, 1, 2] : [0]);
+    if (image.getBitsPerSample(0) !== 8) spectral.displayRanges = channels.map((b) => { const s = bandStats(b, nodata); return s.quantiles && s.quantiles[0] < s.quantiles[2] ? [s.quantiles[0], s.quantiles[2]] : null; });
+    let valid = 0; for (let i = 0; i < channels[0].length; i++) if (Number.isFinite(channels[0][i]) && channels[0][i] !== nodata) valid++;
+    spectral.validRatio = valid / channels[0].length;
     return { spatial, spectral };
-  } finally {
-    await file.close();
-  }
+  });
 }
 
-export async function samplesFor(
-  path: string,
-  options: ViewOptions,
-  bands: number[] | undefined,
-  maxPixels?: number,
-) {
-  const file = await open(path, "r");
-  try {
-    const tiff = await openTiff(file);
-    const image = await tiff.getImage();
+export async function samplesFor(path: string, options: ViewOptions, bands: number[] | undefined, maxPixels?: number, needFloat = false) {
+  return withTiff(path, async (tiff, image) => {
     const metadata = viewExtent(image, options);
-    if (maxPixels && !options.maxSize) {
-      metadata.width = metadata.pixelWindow[2];
-      metadata.height = metadata.pixelWindow[3];
-    }
-    if (maxPixels && metadata.width * metadata.height > maxPixels)
-      throw Error("运算超过像元上限，请缩小窗口或指定 maxSize");
-    const indices = bands ?? Array.from({ length: image.getSamplesPerPixel() }, (_, i) => i + 1);
-    if (
-      !indices.length ||
-      indices.length > 32 ||
-      indices.some((i) => !Number.isInteger(i) || i < 1 || i > image.getSamplesPerPixel())
-    )
-      throw Error("请选择有效波段（从 1 开始，每次最多 32 个）");
-    // Statistical previews can use reduced IFDs; indices use the original pixel values.
-    const level =
-      maxPixels || options.mode === "window"
-        ? image
-        : await overviewLevel(tiff, image, metadata.width, metadata.height);
-    const data = await readSamples(
-      level,
-      image,
-      metadata,
-      indices.map((i) => i - 1),
-    );
-    return { metadata, data, bands: indices, nodata: image.getGDALNoData() };
-  } finally {
-    await file.close();
-  }
+    if (maxPixels && !options.maxSize) { metadata.width = metadata.pixelWindow[2]; metadata.height = metadata.pixelWindow[3]; }
+    if (maxPixels && metadata.width * metadata.height > maxPixels) throw Error("运算超过像元上限，请缩小窗口或指定 maxSize");
+    const spp = image.getSamplesPerPixel(), indices = bands ?? Array.from({ length: spp }, (_, i) => i + 1);
+    if (!indices.length || indices.length > 32 || indices.some((i) => !Number.isInteger(i) || i < 1 || i > spp)) throw Error("请选择有效波段（从 1 开始，每次最多 32 个）");
+    const level = maxPixels || options.mode === "window" ? image : await overviewLevel(tiff, image, metadata.width, metadata.height);
+    return { metadata, data: await readSamples(level, image, metadata, indices.map((i) => i - 1), needFloat), bands: indices, nodata: image.getGDALNoData() };
+  });
 }
 
-export function statistics(values: ArrayLike<number>, nodata: number | null) {
-  let min = Infinity,
-    max = -Infinity,
-    sum = 0,
-    count = 0;
-  const quantiles: number[] = [];
-  const step = Math.max(1, Math.ceil(values.length / 65536));
-  for (let i = 0; i < values.length; i++) {
-    const v = values[i];
-    if (!Number.isFinite(v) || v === nodata) continue;
-    if (count++ % step === 0) quantiles.push(v);
-    min = Math.min(v, min);
-    max = Math.max(v, max);
-    sum += v;
-  }
-  if (!count) return { count };
-  quantiles.sort((a, b) => a - b);
-  const histogram = Array<number>(16).fill(0);
-  for (let i = 0; i < values.length; i++) {
-    const v = values[i];
-    if (Number.isFinite(v) && v !== nodata)
-      histogram[max === min ? 0 : Math.min(15, Math.floor((16 * (v - min)) / (max - min)))]++;
-  }
-  return {
-    count,
-    min,
-    max,
-    mean: sum / count,
-    quantiles: [0.02, 0.5, 0.98].map((p) => quantiles[Math.round((quantiles.length - 1) * p)]),
-    histogram,
-  };
-}
-
+export { bandStats as statistics } from "./view/samples.js";
 export const indexNames = ["NDVI", "NDWI", "MNDWI", "NDBI", "EVI", "SAVI"] as const;
 export type IndexName = (typeof indexNames)[number];
-export function calculateIndex(name: IndexName, data: Float64Array[], nodata: number | null, scale: number) {
+
+export function calculateIndex(name: IndexName, data: SampleArray[], nodata: number | null, scale: number) {
   if (!(scale > 0) || !Number.isFinite(scale)) throw Error("反射率比例必须大于零");
-  if (data.length !== (name === "EVI" ? 3 : 2))
-    throw Error("请按指数定义提供对应波段，EVI 需要 NIR、Red、Blue");
-  const out = new Float32Array(data[0].length);
+  const isEvi = name === "EVI"; if (data.length !== (isEvi ? 3 : 2)) throw Error("请按指数定义提供对应波段，EVI 需要 NIR、Red、Blue");
+  const b0 = data[0], b1 = data[1], b2 = isEvi ? data[2] : undefined, out = new Float32Array(b0.length), offset = name === "SAVI" ? 0.5 : 0, gain = isEvi ? 2.5 : name === "SAVI" ? 1.5 : 1, hasNd = nodata !== null && Number.isFinite(nodata);
   for (let i = 0; i < out.length; i++) {
-    if (data.some((band) => !Number.isFinite(band[i]) || band[i] === nodata)) {
-      out[i] = NaN;
-      continue;
-    }
-    const a = data[0][i] * scale,
-      b = data[1][i] * scale;
-    const denominator =
-      name === "EVI" ? a + 6 * b - 7.5 * data[2][i] * scale + 1 : a + b + (name === "SAVI" ? 0.5 : 0);
-    const gain = name === "EVI" ? 2.5 : name === "SAVI" ? 1.5 : 1;
-    out[i] = denominator === 0 ? NaN : (gain * (a - b)) / denominator;
+    const r0 = b0[i], r1 = b1[i], r2 = b2 ? b2[i] : 0;
+    if (!Number.isFinite(r0) || !Number.isFinite(r1) || (b2 && !Number.isFinite(r2)) || (hasNd && (r0 === nodata || r1 === nodata || (b2 && r2 === nodata)))) { out[i] = NaN; continue; }
+    const a = r0 * scale, b = r1 * scale, denom = isEvi ? a + 6 * b - 7.5 * r2 * scale + 1 : a + b + offset;
+    out[i] = Math.abs(denom) < 1e-6 ? NaN : (gain * (a - b)) / denom;
   }
   return out;
 }
 
-export function writeIndex(data: Float32Array, view: ViewMetadata) {
-  const { width, height, crs, bbox, frame } = view;
-  const meta: GeotiffWriterMetadata = {
-    width,
-    height,
-    GDAL_NODATA: "nan",
-    SampleFormat: [3],
-    BitsPerSample: [32],
-    ModelTiepoint: [0, 0, 0, bbox[0], bbox[3], 0],
-    ModelPixelScale: [(bbox[2] - bbox[0]) / width, (bbox[3] - bbox[1]) / height, 0],
-    GTRasterTypeGeoKey: 1,
-  };
-  if (frame === "projected") {
-    meta.ProjectedCSTypeGeoKey = Number(crs!.slice(5));
-    meta.GTModelTypeGeoKey = 1;
-  } else {
-    meta.GeographicTypeGeoKey = crs ? Number(crs.slice(5)) : 32767;
-    meta.GTModelTypeGeoKey = crs ? 2 : 32767;
-  }
-  return new Uint8Array(writeArrayBuffer(data, meta));
+export function writeIndex(data: Float32Array, view: ViewMetadata): Buffer {
+  const { width, height, crs, bbox, frame } = view, byteLen = data.byteLength, hdr = 304, out = Buffer.allocUnsafe(hdr + byteLen);
+  out.fill(0, 0, hdr); out.write("II", 0, "ascii"); out.writeUInt16LE(42, 2); out.writeUInt32LE(8, 4);
+  const isProj = frame === "projected", code = crs ? Number(crs.slice(5)) : 32767;
+  [1, 1, 0, 3, 1024, 0, 1, isProj ? 1 : crs ? 2 : 32767, 1025, 0, 1, 1, isProj ? 3072 : 2048, 0, 1, code].forEach((v, i) => out.writeUInt16LE(v, 264 + i * 2));
+  out.writeDoubleLE((bbox[2] - bbox[0]) / width, 192); out.writeDoubleLE((bbox[3] - bbox[1]) / height, 200);
+  out.writeDoubleLE(bbox[0], 240); out.writeDoubleLE(crs ? bbox[3] : bbox[1], 248); out.write("nan\0", 296, "ascii");
+  const tags: [number, number, number, number][] = [[256, 4, 1, width], [257, 4, 1, height], [258, 3, 1, 32], [259, 3, 1, 1], [262, 3, 1, 1], [273, 4, 1, hdr], [277, 3, 1, 1], [278, 4, 1, height], [279, 4, 1, byteLen], [339, 3, 1, 3], [33550, 12, 3, 192], [33922, 12, 6, 216], [34735, 3, 16, 264], [42113, 2, 4, 296]];
+  out.writeUInt16LE(tags.length, 8);
+  tags.forEach(([tag, type, count, val], i) => { const p = 10 + i * 12; out.writeUInt16LE(tag, p); out.writeUInt16LE(type, p + 2); out.writeUInt32LE(count, p + 4); if (type === 3 && count === 1) out.writeUInt16LE(val, p + 8); else out.writeUInt32LE(val, p + 8); });
+  return out.set(new Uint8Array(data.buffer, data.byteOffset, byteLen), hdr), out;
 }
