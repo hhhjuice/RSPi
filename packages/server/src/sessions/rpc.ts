@@ -1,105 +1,93 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { once } from "node:events";
+import { createInterface, type Interface } from "node:readline";
+import type { JsonAgentSessionEvent, RpcCommand, RpcExtensionUIRequest, RpcExtensionUIResponse, RpcResponse } from "@earendil-works/pi-coding-agent";
 import { HTTPException } from "hono/http-exception";
-import { delimiter, dirname } from "node:path";
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import {
-  RpcClient, type JsonAgentSessionEvent, type RpcClientOptions, type RpcCommand,
-  type RpcExtensionUIRequest, type RpcExtensionUIResponse, type RpcResponse,
-} from "@earendil-works/pi-coding-agent";
 
-export function rpcError(error: unknown) {
-  return error instanceof HTTPException ? error : new HTTPException(502, {
-    message: error instanceof Error ? error.message : "RPC 调用失败", cause: error,
-  });
-}
-
-type WireEvent = JsonAgentSessionEvent | RpcExtensionUIRequest;
+export const rpcError = (error: unknown) =>
+  error instanceof HTTPException ? error : new HTTPException(502, { message: error instanceof Error ? error.message : "RPC 调用失败", cause: error });
+export type WireEvent = JsonAgentSessionEvent | RpcExtensionUIRequest;
 type Success<T> = Extract<RpcResponse, { command: T; success: true }>;
+export interface SessionRpcOptions { cliPath: string; cwd?: string; args?: string[]; env?: Record<string, string> }
 
-/** Pi 1.6.1 的公开 API 未提供 UI 回包、子进程退出通知，且命令有固定的 30 秒时限。 */
 export class SessionRpc {
-  readonly client: RpcClient;
   private child?: ChildProcessWithoutNullStreams;
+  private rl?: Interface;
   private nextId = 0;
-  private readonly pending = new Map<string, {
-    resolve: (response: RpcResponse) => void;
-    reject: (error: Error) => void;
-  }>();
+  private stderrTail = "";
+  private exited = false;
+  private readonly pending = new Map<string, { resolve: (r: RpcResponse) => void; reject: (e: Error) => void; timer?: NodeJS.Timeout }>();
 
-  constructor(options: RpcClientOptions, listener: (event: WireEvent) => void, onExit: () => void) {
-    this.client = new RpcClient({
-      ...options,
-      env: { ...options.env, PATH: [dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter) },
-    });
-    this.client.onEvent((raw) => {
-      const event = raw as WireEvent | RpcResponse;
-      if (event.type !== "response") return listener(event);
-      if (event.id) {
-        this.pending.get(event.id)?.resolve(event);
-        this.pending.delete(event.id);
-      }
-    });
-    this.onExit = (reason) => {
-      for (const request of this.pending.values()) request.reject(reason);
-      this.pending.clear();
-      onExit();
-    };
+  constructor(private readonly options: SessionRpcOptions, private listener: (e: WireEvent) => void, private onExitCb: () => void) {}
+  get isAlive() { return Boolean(this.child && !this.exited && this.child.exitCode === null && this.child.signalCode === null); }
+  setHandlers(listener: (e: WireEvent) => void, onExit: () => void) { this.listener = listener; this.onExitCb = onExit; }
+
+  private failAll(reason: Error) {
+    if (this.exited) return;
+    this.exited = true;
+    for (const r of this.pending.values()) { if (r.timer) clearTimeout(r.timer); r.reject(reason); }
+    this.pending.clear();
+    this.rl?.close();
+    this.onExitCb();
   }
-
-  private readonly onExit: (error: Error) => void;
 
   async start() {
-    const starting = this.client.start();
-    // 精确锁定 Pi 1.6.1：RpcClient.start 在首次 await 之前同步创建子进程。
-    this.child = (this.client as unknown as { process?: ChildProcessWithoutNullStreams }).process;
-    this.child?.once("error", (error) => this.onExit(error));
-    this.child?.once("exit", (code, signal) => this.onExit(new Error(`RPC 进程已退出 (${code ?? signal})`)));
-    await starting;
-    if (!this.child || this.child.exitCode !== null || this.child.signalCode !== null) {
-      throw new Error("RPC 进程启动失败");
-    }
-  }
-
-  private write(message: RpcCommand | RpcExtensionUIResponse) {
-    return new Promise<void>((resolve, reject) => {
-      const stdin = this.child?.stdin;
-      if (!stdin?.writable || stdin.destroyed) return reject(new Error("RPC 输入已关闭"));
-      stdin.write(JSON.stringify(message) + "\n", (error) => error ? reject(error) : resolve());
+    const child = spawn(process.execPath, [this.options.cliPath, "--mode", "rpc", ...(this.options.args ?? [])], {
+      cwd: this.options.cwd, env: { ...process.env, ...this.options.env }, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"],
     });
+    this.child = child;
+    child.stderr.on("data", (c: Buffer) => { this.stderrTail = (this.stderrTail + c.toString("utf8")).slice(-4096); });
+    child.stdin.on("error", () => {});
+    this.rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    this.rl.on("line", (line) => {
+      if (!line.trim()) return;
+      let msg: WireEvent | RpcResponse;
+      try { msg = JSON.parse(line) as WireEvent | RpcResponse; } catch { return; }
+      if (msg.type !== "response") return this.listener(msg);
+      const w = msg.id ? this.pending.get(msg.id) : undefined;
+      if (w) { this.pending.delete(msg.id!); if (w.timer) clearTimeout(w.timer); w.resolve(msg); }
+    });
+    child.once("error", (e) => this.failAll(new Error(`${e.message} Stderr: ${this.stderrTail}`)));
+    child.once("exit", (c, s) => this.failAll(new Error(`RPC 进程已退出 (${c ?? s}) Stderr: ${this.stderrTail}`)));
+    if (child.exitCode !== null || child.signalCode !== null) throw new Error("RPC 进程启动失败");
   }
 
-  respond(response: RpcExtensionUIResponse) {
-    return this.write(response);
+  private async write(message: RpcCommand | RpcExtensionUIResponse) {
+    const stdin = this.child?.stdin;
+    if (!stdin?.writable || stdin.destroyed || this.exited) throw new Error("RPC 输入已关闭");
+    let ok = true;
+    await new Promise<void>((res, rej) => { ok = stdin.write(JSON.stringify(message) + "\n", (e) => (e ? rej(e) : res())); });
+    if (!ok && stdin.writable && !stdin.destroyed && !this.exited) await once(stdin, "drain").catch(() => {});
   }
 
-  /** 审批可发生在 prompt 预处理和 compact 中，须等待真实响应，包括多个标签页离线期间。 */
-  async command<T extends RpcCommand["type"]>(command: Extract<RpcCommand, { type: T }>): Promise<Success<T>> {
+  respond(response: RpcExtensionUIResponse) { return this.write(response); }
+
+  async command<T extends RpcCommand["type"]>(command: Extract<RpcCommand, { type: T }>, timeoutMs?: number): Promise<Success<T>> {
     const id = `rspi_${++this.nextId}`;
     const response = await new Promise<RpcResponse>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.write({ ...command, id }).catch((error) => {
-        this.pending.delete(id);
-        reject(error);
-      });
+      const timer = timeoutMs !== undefined
+        ? setTimeout(() => { this.pending.delete(id); reject(new Error(`RPC ${command.type} 超时 Stderr: ${this.stderrTail}`)); }, timeoutMs).unref()
+        : undefined;
+      this.pending.set(id, { resolve, reject, timer });
+      this.write({ ...command, id }).catch((e) => { if (timer) clearTimeout(timer); this.pending.delete(id); reject(e); });
     });
     if (!response.success) throw new Error(response.error);
     return response as Success<T>;
   }
 
-  terminate() {
-    const child = this.child;
-    if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  private killGroup(signal: NodeJS.Signals) {
+    const c = this.child;
+    if (!c?.pid || c.exitCode !== null || c.signalCode !== null) return;
+    try { if (process.platform !== "win32") process.kill(-c.pid, signal); else c.kill(signal); }
+    catch (e) { if ((e as NodeJS.ErrnoException).code !== "ESRCH") c.kill(signal); }
   }
 
+  terminate() { this.killGroup("SIGKILL"); }
   async stop() {
-    const child = this.child;
-    if (!child || child.exitCode !== null || child.signalCode !== null) return;
-    const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
-    // Pi 1.6.1 的 stop 会在 SIGKILL 实际送达前清空 pendingRequests。保持其退出
-    // 监听器有效，确保所有读取立即被拒绝，然后再释放会话槽位。
+    const c = this.child;
+    if (!c || c.exitCode !== null || c.signalCode !== null) return;
+    const closed = new Promise<void>((r) => c.once("close", () => r()));
     const force = setTimeout(() => this.terminate(), 1000).unref();
-    try {
-      child.kill("SIGTERM");
-      await closed;
-    } finally { clearTimeout(force); }
+    try { this.killGroup("SIGTERM"); await closed; } finally { clearTimeout(force); this.rl?.close(); }
   }
 }

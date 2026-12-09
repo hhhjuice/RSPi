@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { link, lstat, open, unlink, type FileHandle } from "node:fs/promises";
+import { link, lstat, open, unlink } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -7,141 +7,89 @@ import busboy from "busboy";
 import { HTTPException } from "hono/http-exception";
 import { ensureProjectDirectory, fileError, resolveAllowedFile } from "./paths.js";
 
-const MAX_FILENAME_BYTES = 255;
-
-function truncateUtf8(value: string, maxBytes: number): string {
-  if (maxBytes <= 0) return "";
-  let out = "";
-  let bytes = 0;
-  for (const ch of value) {
-    const chBytes = Buffer.byteLength(ch);
-    if (bytes + chBytes > maxBytes) break;
-    out += ch;
-    bytes += chBytes;
-  }
+const MAX_BYTES = 255;
+function truncateUtf8(v: string, max: number) {
+  let out = "", b = 0;
+  for (const ch of v) { const n = Buffer.byteLength(ch); if (b + n > max) break; out += ch; b += n; }
   return out;
 }
-
-function numberedFilename(filename: string, index: number): string {
-  const ext = extname(filename);
-  const stem = ext && ext.length < filename.length ? filename.slice(0, -ext.length) : filename;
-  const suffix = `-${index}${ext}`;
-  const candidate = `${stem}${suffix}`;
-  if (Buffer.byteLength(candidate) <= MAX_FILENAME_BYTES) return candidate;
-  const suffixBytes = Buffer.byteLength(suffix);
-  if (suffixBytes >= MAX_FILENAME_BYTES) {
-    const prefix = `-${index}`;
-    return `${prefix}${truncateUtf8(ext, MAX_FILENAME_BYTES - Buffer.byteLength(prefix))}`;
-  }
-  return `${truncateUtf8(stem, MAX_FILENAME_BYTES - suffixBytes)}${suffix}`;
+function numbered(name: string, i: number) {
+  const ext = extname(name), stem = ext && ext.length < name.length ? name.slice(0, -ext.length) : name;
+  const suffix = `-${i}${ext}`;
+  if (Buffer.byteLength(stem + suffix) <= MAX_BYTES) return stem + suffix;
+  const sb = Buffer.byteLength(suffix);
+  return sb >= MAX_BYTES ? `-${i}${truncateUtf8(ext, MAX_BYTES - Buffer.byteLength(`-${i}`))}` : truncateUtf8(stem, MAX_BYTES - sb) + suffix;
 }
 
-function badMultipart(message: string) {
-  return new HTTPException(400, { message });
-}
-
-async function receiveFile(request: Request, stage: FileHandle): Promise<string> {
-  const type = request.headers.get("Content-Type") ?? "";
-  if (!/^multipart\/form-data(?:\s*;|$)/i.test(type) || !request.body) {
-    throw badMultipart("Expected a multipart file upload");
-  }
-  let parser: busboy.Busboy;
-  try {
-    parser = busboy({
-      headers: { "content-type": type },
-      preservePath: true,
-      defParamCharset: "utf8",
-      limits: { files: 1, fields: 0 },
-    });
-  } catch {
-    throw badMultipart("Invalid multipart boundary");
-  }
-
-  let filename: string | undefined;
-  let write: Promise<void> | undefined;
-  let failure: Error | undefined;
-  parser.on("filesLimit", () => { failure = badMultipart("Expected one file"); });
-  parser.on("file", (field, part, info) => {
-    if (field !== "file" || !info.filename || info.filename === "." || info.filename === ".." ||
-        /[/\\\x00-\x1f\x7f]/.test(info.filename) || Buffer.byteLength(info.filename) > MAX_FILENAME_BYTES) {
-      failure = badMultipart("Invalid upload filename or field");
-      part.on("error", () => {});
-      part.resume();
-      return;
-    }
-    filename = info.filename;
-    // FileHandle consumes the async iterable a chunk at a time and stays open through publication.
-    write = stage.writeFile(part).catch((error: NodeJS.ErrnoException) => {
-      if (error.code && !["ABORT_ERR", "ERR_STREAM_PREMATURE_CLOSE"].includes(error.code)) failure ??= error;
-      parser.destroy(error);
-    });
-  });
-  try {
-    await pipeline(Readable.fromWeb(request.body), parser);
-  } catch {
-    failure ??= badMultipart("Incomplete multipart upload");
-  } finally {
-    await write;
-  }
-  if (failure) throw failure;
-  if (!filename) throw badMultipart("Missing file field");
-  return filename;
-}
-
-export async function uploadFile(
+export async function runMultipart(
   request: Request,
-  root: string,
-  options?: { autoRename?: boolean },
-): Promise<string> {
-  const directory = await ensureProjectDirectory(root, "inputs");
-  const stagePath = join(directory, ".upload-" + randomUUID());
+  limits: busboy.Limits,
+  setup: (p: busboy.Busboy) => { getFailure: () => Error | undefined; finalize?: () => Promise<void> },
+  msg = { type: "Expected a multipart file upload", boundary: "Invalid multipart boundary", incomplete: "Incomplete multipart upload" },
+) {
+  const type = request.headers.get("Content-Type") ?? "";
+  if (!/^multipart\/form-data(?:\s*;|$)/i.test(type) || !request.body) throw new HTTPException(400, { message: msg.type });
+  let parser: busboy.Busboy;
+  try { parser = busboy({ headers: { "content-type": type }, preservePath: true, defParamCharset: "utf8", limits }); }
+  catch { throw new HTTPException(400, { message: msg.boundary }); }
+  const hooks = setup(parser);
+  let pipeErr: Error | undefined;
+  try { await pipeline(Readable.fromWeb(request.body), parser); }
+  catch { pipeErr = new HTTPException(400, { message: msg.incomplete }); }
+  finally { await hooks.finalize?.(); }
+  const err = hooks.getFailure() ?? pipeErr;
+  if (err) throw err;
+}
+
+export async function uploadFile(request: Request, root: string, options?: { autoRename?: boolean }): Promise<string> {
+  const dir = await ensureProjectDirectory(root, "inputs");
+  const stagePath = join(dir, ".upload-" + randomUUID());
   const stage = await open(stagePath, "wx", 0o600).catch(fileError);
   const created = await stage.stat();
-  async function isOurStage(): Promise<boolean> {
+  const isOurs = async () => {
     try {
-      const canonical = await resolveAllowedFile(root, stagePath);
-      if (canonical !== stagePath) return false;
-      const current = await lstat(canonical);
-      return current.isFile() && current.dev === created.dev && current.ino === created.ino;
-    } catch (error) {
-      if (error instanceof HTTPException && (error.status === 404 || error.status === 403)) return false;
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-      throw error;
+      if (await resolveAllowedFile(root, stagePath) !== stagePath) return false;
+      const cur = await lstat(stagePath);
+      return cur.isFile() && cur.dev === created.dev && cur.ino === created.ino;
+    } catch (e) {
+      if ((e instanceof HTTPException && (e.status === 404 || e.status === 403)) || (e as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw e;
     }
-  }
+  };
   try {
-    if (!await isOurStage()) throw new HTTPException(409, { message: "Upload staging file changed" });
-    const filename = await receiveFile(request, stage);
-    // Recheck the directory after the stream finishes. A hard link publishes atomically
-    // and leaves existing destinations (including symlinks) untouched.
-    const current = await ensureProjectDirectory(root, "inputs");
-    if (current !== directory || !await isOurStage()) {
-      throw new HTTPException(409, { message: "Upload directory changed" });
-    }
-    const maxAttempts = options?.autoRename ? 99 : 1;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      const targetName = attempt === 1 ? filename : numberedFilename(filename, attempt);
-      try {
-        await link(stagePath, join(directory, targetName));
-        return "inputs/" + targetName;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-          if (attempt < maxAttempts) continue;
-          throw new HTTPException(409, { message: "File already exists" });
+    if (!await isOurs()) throw new HTTPException(409, { message: "Upload staging file changed" });
+    let filename: string | undefined, write: Promise<void> | undefined, failure: Error | undefined;
+    await runMultipart(request, { files: 1, fields: 0 }, (parser) => {
+      parser.on("filesLimit", () => { failure = new HTTPException(400, { message: "Expected one file" }); });
+      parser.on("file", (field, part, info) => {
+        if (field !== "file" || !info.filename || info.filename === "." || info.filename === ".." ||
+            /[/\\\x00-\x1f\x7f]/.test(info.filename) || Buffer.byteLength(info.filename) > MAX_BYTES) {
+          failure = new HTTPException(400, { message: "Invalid upload filename or field" });
+          part.on("error", () => {}); part.resume(); return;
         }
-        fileError(error);
+        filename = info.filename;
+        write = stage.writeFile(part).catch((e: NodeJS.ErrnoException) => {
+          if (e.code && !["ABORT_ERR", "ERR_STREAM_PREMATURE_CLOSE"].includes(e.code)) failure ??= e;
+          parser.destroy(e);
+        });
+      });
+      return { getFailure: () => failure, finalize: async () => { await write; } };
+    });
+    if (!filename) throw new HTTPException(400, { message: "Missing file field" });
+    if (await ensureProjectDirectory(root, "inputs") !== dir || !await isOurs()) throw new HTTPException(409, { message: "Upload directory changed" });
+    const max = options?.autoRename ? 99 : 1;
+    for (let i = 1; i <= max; i++) {
+      const target = i === 1 ? filename : numbered(filename, i);
+      try { await link(stagePath, join(dir, target)); return "inputs/" + target; }
+      catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "EEXIST" && i < max) continue;
+        if ((e as NodeJS.ErrnoException).code === "EEXIST") throw new HTTPException(409, { message: "File already exists" });
+        fileError(e);
       }
     }
     throw new HTTPException(409, { message: "File already exists" });
   } finally {
-    try {
-      if (await isOurStage()) {
-        await unlink(stagePath).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") throw error;
-        });
-      }
-    } finally {
-      await stage.close();
-    }
+    try { if (await isOurs()) await unlink(stagePath).catch((e: NodeJS.ErrnoException) => { if (e.code !== "ENOENT") throw e; }); }
+    finally { await stage.close(); }
   }
 }

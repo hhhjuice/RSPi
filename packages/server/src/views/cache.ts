@@ -1,129 +1,130 @@
 import { createHash, randomUUID } from "node:crypto";
-import { rename, unlink, writeFile, type FileHandle } from "node:fs/promises";
+import { lstat, readdir, rename, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import type { ViewMetadata, ViewOptions } from "@rspi/geo/view";
 import type { GeoAsset, Project } from "@rspi/protocol";
 import { HTTPException } from "hono/http-exception";
-import { ensureProjectDirectory, openAllowedFile } from "../files/paths.js";
+import { ensureProjectDirectory, openAllowedFile, resolveAllowedFile } from "../files/paths.js";
 
-const cachePath = ".pi/rspi/views-cache";
-const inFlight = new Map<string, Promise<ViewMetadata>>();
-const sourceWorker = import.meta.url.endsWith(".ts");
-const workerUrl = new URL(sourceWorker ? "./worker.ts" : "./views/worker.js", import.meta.url);
-const maxWorkers = 2;
-let activeWorkers = 0;
+const CACHE_PATH = ".pi/rspi/views-cache", MAX_WORKERS = 2, MAX_QUEUE = 64, MEM_LRU = 64, DISK_LRU = 128;
+const WORKER_URL = new URL(import.meta.url.endsWith(".ts") ? "./worker.ts" : "./views/worker.js", import.meta.url);
+interface Rendered { id?: number; bytes: Uint8Array; metadata: ViewMetadata; stamp: string }
+interface CacheEntry { meta: ViewMetadata; bytes: Uint8Array; key: string; jSig: string; pSig: string }
+interface Job { id: number; file: FileHandle; options: ViewOptions; shutdown?: AbortSignal; resolve: (r: Rendered) => void; reject: (e: unknown) => void; cancel?: () => void }
+interface Slot { worker: Worker; job?: Job }
 
-interface Rendered { bytes: Uint8Array; metadata: ViewMetadata; stamp: string }
+const inFlight = new Map<string, Promise<ViewMetadata>>(), memLru = new Map<string, CacheEntry>(), slots: Slot[] = [], queue: Job[] = [];
+let nextId = 0;
 
-function checkRunning(shutdown?: AbortSignal) {
-  if (shutdown?.aborted) throw new HTTPException(503, { message: "视图服务正在关闭" });
+const sigOf = (p: string) => lstat(p, { bigint: true }).then((s) => (s.isSymbolicLink() ? "" : `${s.ino}:${s.mtimeNs}:${s.size}`)).catch(() => "");
+function lru(key: string, entry?: CacheEntry) {
+  if (entry) { memLru.delete(key); memLru.set(key, entry); if (memLru.size > MEM_LRU) memLru.delete(memLru.keys().next().value!); return entry; }
+  const hit = memLru.get(key); if (hit) { memLru.delete(key); memLru.set(key, hit); } return hit;
+}
+export async function getCachedViewPng(canonicalPng: string) {
+  const pathKey = canonicalPng.replace(/\.png$/, ""), hit = lru(pathKey);
+  if (!hit || await sigOf(canonicalPng) !== hit.pSig) { if (hit) memLru.delete(pathKey); return; }
+  return { bytes: hit.bytes, etag: `"${hit.key}"` };
 }
 
-function render(file: FileHandle, options: ViewOptions, shutdown?: AbortSignal) {
-  checkRunning(shutdown);
+function dropSlot(slot: Slot, err?: unknown) {
+  const i = slots.indexOf(slot); if (i >= 0) slots.splice(i, 1);
+  const job = slot.job; slot.job = undefined;
+  if (job) { if (job.cancel) job.shutdown?.removeEventListener("abort", job.cancel); job.reject(err ?? new HTTPException(503, { message: "视图线程已退出" })); }
+  pump();
+}
+
+function pump() {
+  while (queue.length) {
+    let slot = slots.find((s) => !s.job);
+    if (!slot) {
+      if (slots.length >= MAX_WORKERS) return;
+      const worker = new Worker(WORKER_URL, { workerData: {}, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 192 } });
+      slot = { worker }; const sRef = slot;
+      worker.on("message", (res: Rendered | { error: string }) => {
+        const job = sRef.job; sRef.job = undefined;
+        if (job) { if (job.cancel) job.shutdown?.removeEventListener("abort", job.cancel); if ("error" in res) job.reject(new HTTPException(422, { message: res.error })); else job.resolve(res); }
+        pump();
+        if (!sRef.job) worker.unref?.();
+      });
+      worker.once("error", (e) => dropSlot(sRef, e)); worker.once("exit", () => dropSlot(sRef)); worker.unref?.(); slots.push(slot);
+    }
+    const job = queue.shift()!;
+    if (job.shutdown?.aborted) { void job.file.close().catch(() => {}); job.reject(new HTTPException(503, { message: "视图服务正在关闭" })); continue; }
+    slot.job = job; const active = slot; slot.worker.ref?.();
+    if (job.shutdown) { if (job.cancel) job.shutdown.removeEventListener("abort", job.cancel); job.cancel = () => { void active.worker.terminate().catch(() => {}); }; job.shutdown.addEventListener("abort", job.cancel, { once: true }); }
+    slot.worker.postMessage({ id: job.id, file: job.file, options: job.options }, [job.file]);
+  }
+}
+
+function enqueueRender(file: FileHandle, options: ViewOptions, shutdown?: AbortSignal) {
+  if (shutdown?.aborted) throw new HTTPException(503, { message: "视图服务正在关闭" });
+  if (queue.length >= MAX_QUEUE) throw new HTTPException(503, { message: "视图队列繁忙，请重试" });
   return new Promise<Rendered>((resolve, reject) => {
-    const worker = new Worker(workerUrl, {
-      workerData: { file, options }, transferList: [file], execArgv: [],
-      resourceLimits: { maxOldGenerationSizeMb: 192 }
-    });
-    const cancel = () => { void worker.terminate().catch(reject); };
-    shutdown?.addEventListener("abort", cancel, { once: true });
-    let replied = false;
-    worker.once("message", (result: Rendered | { error: string }) => {
-      replied = true;
-      if ("error" in result) reject(new HTTPException(422, { message: result.error }));
-      else resolve(result);
-    });
-    worker.once("error", reject);
-    worker.once("exit", () => {
-      shutdown?.removeEventListener("abort", cancel);
-      if (!replied) reject(new HTTPException(503, { message: "视图线程已退出" }));
-    });
+    const job: Job = { id: ++nextId, file, options, shutdown, resolve, reject };
+    if (shutdown) { job.cancel = () => { const i = queue.indexOf(job); if (i >= 0) { queue.splice(i, 1); void file.close().catch(() => {}); reject(new HTTPException(503, { message: "视图服务正在关闭" })); } }; shutdown.addEventListener("abort", job.cancel, { once: true }); }
+    queue.push(job); pump();
   });
 }
 
 async function readCached(root: string, dir: string, key: string): Promise<ViewMetadata | undefined> {
-  try {
-    const { handle, size } = await openAllowedFile(root, join(dir, key + ".json"));
-    let meta: ViewMetadata;
-    try {
-      if (size > 4096) return;
-      meta = JSON.parse(await handle.readFile("utf8"));
-    } finally { await handle.close(); }
-    if (!meta || !Array.isArray(meta.bbox) || !Array.isArray(meta.pixelWindow) ||
-      ![meta.width, meta.height].every(n => Number.isInteger(n) && n >= 1 && n <= 2048) ||
-      ![meta.bbox, meta.pixelWindow].every(a => a.length === 4 && a.every(Number.isFinite)) ||
-      !["geographic", "projected", "pixel"].includes(meta.frame) || !(meta.crs === null || /^EPSG:\d+$/.test(meta.crs))) return;
-    const png = await openAllowedFile(root, join(dir, key + ".png"));
-    try {
-      if (png.size < 8) return;
-      const header = Buffer.alloc(8);
-      await png.handle.read(header, 0, 8, 0);
-      if (header.toString("hex") !== "89504e470d0a1a0a") return;
-    } finally { await png.handle.close(); }
-    const { bbox, pixelWindow, width, height, crs, frame } = meta;
-    return { bbox, pixelWindow, width, height, crs, frame };
-  } catch (error) {
-    if (error instanceof SyntaxError || (error instanceof HTTPException && error.status === 404)) return;
-    throw error;
+  const base = join(dir, key), mem = lru(base);
+  if (mem) {
+    const [jSig, pSig] = await Promise.all([sigOf(base + ".json"), sigOf(base + ".png")]);
+    if (jSig && jSig === mem.jSig && pSig === mem.pSig) return mem.meta;
+    memLru.delete(base);
   }
+  try {
+    const { handle, size } = await openAllowedFile(root, base + ".json"); let meta: ViewMetadata;
+    try { if (size > 4096) return; meta = JSON.parse(await handle.readFile("utf8")); } finally { await handle.close(); }
+    if (!meta || !Array.isArray(meta.bbox) || !Array.isArray(meta.pixelWindow) || ![meta.width, meta.height].every((n) => Number.isInteger(n) && n >= 1 && n <= 2048) ||
+      ![meta.bbox, meta.pixelWindow].every((a) => a.length === 4 && a.every(Number.isFinite)) || !["geographic", "projected", "pixel"].includes(meta.frame) || !(meta.crs === null || /^EPSG:\d+$/.test(meta.crs))) return;
+    const png = await openAllowedFile(root, base + ".png"); let bytes: Uint8Array;
+    try { if (png.size < 8) return; bytes = new Uint8Array(await png.handle.readFile()); if (Buffer.from(bytes.subarray(0, 8)).toString("hex") !== "89504e470d0a1a0a") return; } finally { await png.handle.close(); }
+    const clean: ViewMetadata = { bbox: meta.bbox, pixelWindow: meta.pixelWindow, width: meta.width, height: meta.height, crs: meta.crs, frame: meta.frame };
+    lru(base, { meta: clean, bytes, key, jSig: await sigOf(base + ".json"), pSig: await sigOf(base + ".png") }); return clean;
+  } catch (e) { if (e instanceof SyntaxError || (e instanceof HTTPException && e.status === 404)) return; throw e; }
 }
 
-async function publish(dir: string, key: string, result: Rendered) {
-  const temp = join(dir, key + "-" + randomUUID());
+async function publish(dir: string, key: string, res: Rendered) {
+  const tmp = join(dir, `${key}-${randomUUID()}`), base = join(dir, key);
   try {
-    await writeFile(temp + ".png", result.bytes, { flag: "wx", mode: 0o600 });
-    await writeFile(temp + ".json", JSON.stringify(result.metadata), { flag: "wx", mode: 0o600 });
-    // Publish the PNG first. Readers only treat the metadata as a completed cache entry.
-    await rename(temp + ".png", join(dir, key + ".png"));
-    await rename(temp + ".json", join(dir, key + ".json"));
-  } finally {
-    await Promise.allSettled([".png", ".json"].map(ext => unlink(temp + ext)));
-  }
-}
-
-async function generate(root: string, dir: string, key: string, file: FileHandle, options: ViewOptions, stamp: string, shutdown?: AbortSignal) {
-  const cached = await readCached(root, dir, key);
-  if (cached) return cached;
-  if (activeWorkers >= maxWorkers) throw new HTTPException(503, { message: "视图线程繁忙，请重试" });
-  activeWorkers++;
-  try {
-    const result = await render(file, options, shutdown);
-    if (result.stamp !== stamp) throw new HTTPException(409, { message: "渲染期间影像已修改，请重试" });
-    if (await ensureProjectDirectory(root, cachePath) !== dir) throw new HTTPException(409, { message: "缓存目录已变化" });
-    await publish(dir, key, result);
-    return result.metadata;
-  } finally { activeWorkers--; }
-}
-
-export async function cachedView(
-  project: Project,
-  asset: Pick<GeoAsset, "localPath" | "compositeHash">,
-  options: ViewOptions,
-  dataRoots: readonly string[],
-  shutdown?: AbortSignal,
-) {
-  checkRunning(shutdown);
-  if (!asset.localPath) throw new HTTPException(404, { message: "没有本地影像" });
-  const { handle } = await openAllowedFile(project.rootPath, asset.localPath, dataRoots);
-  try {
-    const info = await handle.stat({ bigint: true });
-    const stamp = [info.size, info.mtimeNs, info.ctimeNs].join("/");
-    const identity = [
-      String(info.dev),
-      String(info.ino),
-      ...(asset.compositeHash ? [asset.compositeHash] : []),
-    ];
-    const dir = await ensureProjectDirectory(project.rootPath, cachePath);
-    const key = createHash("sha256").update(JSON.stringify([4, identity, stamp, options])).digest("hex");
-    const path = join(dir, key);
-    let pending = inFlight.get(path);
-    if (!pending) {
-      pending = generate(project.rootPath, dir, key, handle, options, stamp, shutdown).finally(() => inFlight.delete(path));
-      inFlight.set(path, pending);
+    await writeFile(tmp + ".png", res.bytes, { flag: "wx", mode: 0o600 }); await writeFile(tmp + ".json", JSON.stringify(res.metadata), { flag: "wx", mode: 0o600 });
+    await rename(tmp + ".png", base + ".png"); await rename(tmp + ".json", base + ".json");
+    lru(base, { meta: res.metadata, bytes: res.bytes, key, jSig: await sigOf(base + ".json"), pSig: await sigOf(base + ".png") });
+    const files = (await readdir(dir).catch(() => [])).filter((f) => f.endsWith(".json"));
+    if (files.length > DISK_LRU) {
+      const items = (await Promise.all(files.map(async (f) => ({ f, m: (await lstat(join(dir, f)).catch(() => undefined))?.mtimeMs ?? 0 })))).sort((a, b) => a.m - b.m);
+      void Promise.allSettled(items.slice(0, items.length - DISK_LRU).flatMap(({ f }) => [unlink(join(dir, f)), unlink(join(dir, f.slice(0, -5) + ".png"))]));
     }
-    const metadata = await pending;
-    return { ...metadata, url: `/api/files/${encodeURIComponent(project.id)}/${cachePath}/${key}.png` };
-  } finally { await handle.close(); }
+  } finally { await Promise.allSettled([".png", ".json"].map((ext) => unlink(tmp + ext))); }
 }
+
+export async function cachedView(project: Project, asset: Pick<GeoAsset, "localPath" | "compositeHash">, options: ViewOptions, dataRoots: readonly string[], shutdown?: AbortSignal) {
+  if (shutdown?.aborted) throw new HTTPException(503, { message: "视图服务正在关闭" });
+  if (!asset.localPath) throw new HTTPException(404, { message: "没有本地影像" });
+  const canonical = await resolveAllowedFile(project.rootPath, asset.localPath, dataRoots), info = await lstat(canonical, { bigint: true });
+  if (!info.isFile()) throw new HTTPException(404, { message: "Expected a regular file" });
+  const stamp = `${info.size}/${info.mtimeNs}/${info.ctimeNs}`, key = createHash("sha256").update(JSON.stringify([4, [String(info.dev), String(info.ino), ...(asset.compositeHash ? [asset.compositeHash] : [])], stamp, options])).digest("hex");
+  const flightKey = `${project.rootPath}\0${key}`; let pending = inFlight.get(flightKey);
+  if (!pending) {
+    pending = (async () => {
+      const dir = await ensureProjectDirectory(project.rootPath, CACHE_PATH), cached = await readCached(project.rootPath, dir, key);
+      if (cached) return cached;
+      const { handle } = await openAllowedFile(project.rootPath, asset.localPath!, dataRoots); let transferred = false;
+      try {
+        const op = await handle.stat({ bigint: true });
+        if (op.dev !== info.dev || op.ino !== info.ino || `${op.size}/${op.mtimeNs}/${op.ctimeNs}` !== stamp) throw new HTTPException(409, { message: "渲染期间影像已修改，请重试" });
+        const p = enqueueRender(handle, options, shutdown); transferred = true; const result = await p;
+        if (result.stamp !== stamp) throw new HTTPException(409, { message: "渲染期间影像已修改，请重试" });
+        if (await ensureProjectDirectory(project.rootPath, CACHE_PATH) !== dir) throw new HTTPException(409, { message: "缓存目录已变化" });
+        await publish(dir, key, result); return result.metadata;
+      } finally { if (!transferred) await handle.close(); }
+    })().finally(() => inFlight.delete(flightKey));
+    inFlight.set(flightKey, pending);
+  }
+  return { ...(await pending), url: `/api/files/${encodeURIComponent(project.id)}/${CACHE_PATH}/${key}.png` };
+}
+
+export const shutdownViewWorkers = async () => { await Promise.allSettled(slots.splice(0).map((s) => s.worker.terminate())); };

@@ -1,671 +1,322 @@
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { open } from "node:fs/promises";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import type {
-  PermissionMode,
-  SessionState,
-  SlashCommandItem,
-  ThinkingLevel,
-  WorkspaceChange,
-  WsClientMessage,
-  WsServerMessage,
-} from "@rspi/protocol";
-import type { SessionEntry, RpcSessionState, JsonAgentSessionEvent, RpcExtensionUIRequest, RpcExtensionUIResponse } from "@earendil-works/pi-coding-agent";
+import type { JsonAgentSessionEvent, RpcExtensionUIRequest, RpcExtensionUIResponse, RpcSessionState, SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { PermissionMode, SessionState, SlashCommandItem, WorkspaceChange, WsClientMessage, WsServerMessage } from "@rspi/protocol";
 import { HTTPException } from "hono/http-exception";
 import { sanitizeSessionTitle } from "./auto-title.js";
 import { dialogFinished, dialogOpening } from "./dialog-lifecycle.js";
 import type { SessionPoolOptions, SessionTarget } from "./pool.js";
-import { rpcError, SessionRpc } from "./rpc.js";
-
-interface InitialSessionMeta {
-  permissionMode: PermissionMode;
-  hasName: boolean;
-  hasUserMessage: boolean;
-}
-
-async function readInitialSessionMeta(sessionFile: string): Promise<InitialSessionMeta> {
-  let permissionMode: PermissionMode = "default";
-  let hasName = false;
-  let hasUserMessage = false;
-  try {
-    const raw = await readFile(sessionFile, "utf8");
-    const lines = raw.trim().split("\n");
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      if (
-        !line.includes('"rspi-permission"') &&
-        !line.includes('"session_info"') &&
-        !line.includes('"role":"user"') &&
-        !line.includes('"role": "user"')
-      ) {
-        continue;
-      }
-      const entry = JSON.parse(line) as {
-        type?: string;
-        customType?: string;
-        name?: unknown;
-        data?: { mode?: unknown };
-        message?: { role?: unknown };
-      };
-      if (entry.type === "custom" && entry.customType === "rspi-permission") {
-        if (entry.data?.mode === "yolo") permissionMode = "yolo";
-        else if (entry.data?.mode === "default") permissionMode = "default";
-      } else if (entry.type === "session_info") {
-        hasName = typeof entry.name === "string" && entry.name.trim().length > 0;
-      } else if (entry.type === "message" && entry.message?.role === "user") {
-        hasUserMessage = true;
-      }
-    }
-  } catch {
-    // 尚无会话文件或无法读取时回退默认状态
-  }
-  return { permissionMode, hasName, hasUserMessage };
-}
+import { rpcError, SessionRpc, type WireEvent } from "./rpc.js";
 
 type EventFrame = Extract<WsServerMessage, { type: "event" }>;
 type Dialog = Extract<RpcExtensionUIRequest, { method: "select" | "confirm" | "input" | "editor" }>;
-type Send = (message: WsServerMessage) => void;
+export type Send = (message: WsServerMessage, rawJson?: string) => void;
+export const DIALOG_EXTENSION = fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "./dialog-lifecycle.ts" : "./sessions/dialog-lifecycle.js", import.meta.url));
+const isDialog = (req: { method: string }): req is Dialog => ["confirm", "select", "input", "editor"].includes(req.method);
+const validReply = (req: Dialog, res: RpcExtensionUIResponse) =>
+  "cancelled" in res ? res.cancelled === true : req.method === "confirm" ? "confirmed" in res && typeof res.confirmed === "boolean"
+    : "value" in res && typeof res.value === "string" && (req.method !== "select" || req.options.includes(res.value));
 
-const dialogExtension = fileURLToPath(new URL(import.meta.url.endsWith(".ts")
-  ? "./dialog-lifecycle.ts" : "./sessions/dialog-lifecycle.js", import.meta.url));
-
-function isDialog(request: { method: string }): request is Dialog {
-  return ["confirm", "select", "input", "editor"].includes(request.method);
+async function readInitialMeta(sessionFile: string) {
+  let permissionMode: PermissionMode = "default", hasName = false, hasUserMessage = false;
+  const fh = await open(sessionFile, "r").catch(() => undefined);
+  if (!fh) return { permissionMode, hasName, hasUserMessage };
+  const s = fh.createReadStream({ autoClose: false }), rl = createInterface({ input: s, crlfDelay: Infinity });
+  try {
+    for await (const line of rl) {
+      if (!line.trim() || (!line.includes('"rspi-permission"') && !line.includes('"session_info"') && !line.includes('"role":"user"') && !line.includes('"role": "user"'))) continue;
+      const e = JSON.parse(line) as { type?: string; customType?: string; name?: unknown; data?: { mode?: unknown }; message?: { role?: unknown } };
+      if (e.type === "custom" && e.customType === "rspi-permission" && (e.data?.mode === "yolo" || e.data?.mode === "default")) permissionMode = e.data.mode;
+      else if (e.type === "session_info") hasName = typeof e.name === "string" && e.name.trim().length > 0;
+      else if (e.type === "message" && e.message?.role === "user") hasUserMessage = true;
+    }
+  } catch {} finally { rl.close(); s.destroy(); await fh.close(); }
+  return { permissionMode, hasName, hasUserMessage };
 }
 
-function validResponse(request: Dialog, response: RpcExtensionUIResponse) {
-  if ("cancelled" in response) return response.cancelled === true;
-  if (request.method === "confirm") return "confirmed" in response && typeof response.confirmed === "boolean";
-  return "value" in response && typeof response.value === "string"
-    && (request.method !== "select" || request.options.includes(response.value));
-}
-
-/** 流式增量按到达顺序覆盖最旧的一项，写入不移动已有元素。 */
-class Ring<T> {
-  private readonly items: T[] = [];
-  private next = 0;
-  constructor(private readonly capacity: number) {}
-
-  push(item: T) {
-    this.items[this.next] = item;
-    this.next = (this.next + 1) % this.capacity;
-  }
-
-  snapshot(): T[] {
-    return this.items.length < this.capacity ? this.items.slice()
-      : this.items.slice(this.next).concat(this.items.slice(0, this.next));
-  }
-}
+interface Slot { seq: number; frame: EventFrame; jsonStr: string; replayStr?: string }
+const replayJson = (s: Slot) => (s.replayStr ??= s.jsonStr.slice(0, -1) + ',"replayed":true}');
 
 export class LiveSession {
-  private readonly rpc: SessionRpc;
-  private readonly listeners = new Set<Send>();
-  private readonly pending = new Map<string, Dialog>();
-  private readonly dialogIds = new Map<string, string>();
-  private readonly openingDialogs = new Set<string>();
-  private readonly deadlines = new Map<string, NodeJS.Timeout>();
-  private readonly handshake = new AbortController();
-  private readonly answering = new Set<string>();
-  private readonly events: Ring<EventFrame>;
-  private readonly cursors: Ring<{ seq: number; id: string }>;
-  private idleTimer?: NodeJS.Timeout;
-  private reclaimOnIdle = false;
-  private ready = false;
-  private finishStartup?: () => void;
-  private commands = 0;
-  private compacting = false;
-  private settled = 0;
-  private metricsVersion = 0;
-  private agentRunning = false;
-  private readonly activeTasks = new Set<string>();
+  private readonly rpc: SessionRpc; private readonly listeners = new Set<Send>();
+  private readonly pending = new Map<string, Dialog>(); private readonly dialogIds = new Map<string, string>();
+  private readonly openingDialogs: string[] = []; private readonly deadlines = new Map<string, NodeJS.Timeout>();
+  private readonly handshake = new AbortController(); private readonly answering = new Set<string>();
+  private readonly ring: Array<Slot | undefined>; private readonly cursors: Array<{ seq: number; id: string }> = [];
+  private readonly activeTasks = new Set<string>(); private readonly usingStandby: boolean;
+  private ringHead = 0; private ringCount = 0; private ringFirstSeq = 0;
+  private idleTimer?: NodeJS.Timeout; private reclaimOnIdle = false; private ready = false;
+  private finishStartup?: () => void; private commands = 0; private compacting = false;
+  private settled = 0; private metricsVer = 0; private agentRunning = false;
   private current: SessionState = { status: "idle", pendingUiCount: 0, permissionMode: "default" };
-  private seq: number;
-  private readonly sessionFile: string;
-  private readonly rootPath: string;
-  private autoTitleEligible = false;
-  private autoTitleController?: AbortController;
+  private autoTitleEligible = false; private autoTitleCtrl?: AbortController;
+  private cmdChain: Promise<unknown> = Promise.resolve();
+  private pendingDelta?: { contentIndex: number; delta: string; template: JsonAgentSessionEvent };
+  private deltaScheduled = false;
 
-  constructor(
-    target: SessionTarget,
-    private readonly options: Required<SessionPoolOptions>,
-    seq: number,
-    private readonly reclaim: () => void,
-    exited: () => void,
-    trustedAtStart?: boolean,
-  ) {
-    this.seq = seq;
-    this.sessionFile = target.sessionFile;
-    this.rootPath = target.rootPath;
-    this.events = new Ring(options.bufferSize);
-    this.cursors = new Ring(options.bufferSize + 1);
-    this.rpc = new SessionRpc({
+  constructor(private readonly target: SessionTarget, private readonly options: Required<SessionPoolOptions>, private seq: number, private readonly reclaim: () => void, exited: () => void, trustedAtStart?: boolean, standbyRpc?: SessionRpc) {
+    this.ring = new Array(options.bufferSize); this.usingStandby = Boolean(standbyRpc);
+    this.rpc = standbyRpc ?? new SessionRpc({
       cliPath: options.cliPath, cwd: target.rootPath,
-      args: [
-        "--extension", dialogExtension,
-        ...(trustedAtStart === undefined ? [] : [trustedAtStart ? "--approve" : "--no-approve"]),
-        "--session", target.sessionFile,
-      ],
+      args: ["--extension", DIALOG_EXTENSION, ...(trustedAtStart === undefined ? [] : [trustedAtStart ? "--approve" : "--no-approve"]), "--session", target.sessionFile],
       env: { PI_CODING_AGENT_DIR: options.agentDir, RSPI_WEB_DATA_ROOTS: JSON.stringify(options.dataRoots) },
-    }, (event) => this.ingest(event), exited);
+    }, (e) => this.ingest(e), exited);
+    if (standbyRpc) this.rpc.setHandlers((e) => this.ingest(e), exited);
   }
 
   get state(): SessionState { return this.current; }
   get isReady() { return this.ready && this.current.status !== "reclaimed"; }
   get lastSeq() { return this.seq; }
+  canReclaim() { return this.ready && this.handshake.signal.aborted && this.current.status === "idle" && !this.openingDialogs.length && !this.pending.size && !this.commands; }
+  reclaimWhenIdle(enabled: boolean) { if (this.reclaimOnIdle !== enabled) { this.reclaimOnIdle = enabled; this.touch(); } }
+  notifyProjectChange(change: WorkspaceChange) { this.publish({ type: "project_change", change }); }
+  private ensureOpen() { if (this.current.status === "reclaimed") throw new HTTPException(410, { message: "会话已关闭" }); }
+  private publish(msg: WsServerMessage, rawJson?: string) { const raw = rawJson ?? (this.listeners.size > 1 ? JSON.stringify(msg) : undefined); for (const l of this.listeners) { try { l(msg, raw); } catch { this.listeners.delete(l); } } }
+  private patchState(patch: Partial<SessionState>) { if (this.current.status === "reclaimed") return; this.current = { ...this.current, ...patch }; this.publish({ type: "session_state", state: this.current }); }
+  private touch() { clearTimeout(this.idleTimer); if (this.canReclaim()) this.idleTimer = setTimeout(() => { if (this.canReclaim()) this.reclaim(); }, this.reclaimOnIdle ? 0 : this.options.idleTtlMs).unref(); }
+  private setRunning(running: boolean) { this.agentRunning = running; const status = running || this.activeTasks.size ? "running" : "idle"; if (this.current.status !== status) this.patchState({ status }); }
 
   async start() {
-    const initialMeta = readInitialSessionMeta(this.sessionFile);
-    await this.rpc.start();
+    const metaP = this.target.permissionMode !== undefined ? Promise.resolve({ permissionMode: this.target.permissionMode, hasName: Boolean(this.target.name), hasUserMessage: Boolean(this.target.hasUserMessage) }) : readInitialMeta(this.target.sessionFile);
+    if (this.usingStandby) { if ((await this.rpc.command<"switch_session">({ type: "switch_session", sessionPath: this.target.sessionFile }, 10_000)).data?.cancelled) throw new Error("会话切换被取消"); }
+    else await this.rpc.start();
     this.ensureOpen();
-    const meta = await initialMeta;
-    this.current = { ...this.current, permissionMode: meta.permissionMode };
-    this.autoTitleEligible = !meta.hasName && !meta.hasUserMessage;
-    // RpcClient.start 只等待 100 毫秒；get_state 成功才说明 Pi 已实际加载会话。
-    // 若扩展在启动时就发出对话，先允许页面订阅和回复。
-    const state = this.rpc.client.getState().catch(async (error) => {
-      // 用户可在任意时间答复。启动对话期间，Pi 固定的查询期限与用户输入无关。
-      if (!this.pending.size || this.current.status === "reclaimed") throw error;
+    const meta = await metaP;
+    this.current = { ...this.current, permissionMode: meta.permissionMode }; this.autoTitleEligible = !meta.hasName && !meta.hasUserMessage;
+    const state = this.rpc.command<"get_state">({ type: "get_state" }, 30_000).then((r) => r.data).catch(async (err) => {
+      if (!this.pending.size || this.current.status === "reclaimed") throw err;
       return (await this.rpc.command<"get_state">({ type: "get_state" })).data;
-    }).then(result => {
-      if (result.model && !this.current.model && this.current.status !== "reclaimed") {
-        this.current = {
-          ...this.current,
-          model: { provider: result.model.provider, modelId: result.model.id },
-        };
-      }
-      this.handshake.abort();
-      this.touch();
-      return result;
+    }).then((res) => {
+      if (res.model && !this.current.model && this.current.status !== "reclaimed") this.current = { ...this.current, model: { provider: res.model.provider, modelId: res.model.id } };
+      this.handshake.abort(); this.touch(); return res;
     });
-    const dialogOrClose = new Promise<void>(resolve => {
-      this.finishStartup = resolve;
-      if (this.pending.size) resolve();
-    });
-    try {
-      await Promise.race([state, dialogOrClose]);
-    } finally {
-      this.finishStartup = undefined;
-    }
+    try { await Promise.race([state, new Promise<void>((r) => { this.finishStartup = r; if (this.pending.size) r(); })]); } finally { this.finishStartup = undefined; }
     if (this.current.status === "reclaimed") throw new Error("RPC 会话在启动期间关闭");
-    this.ready = true;
-    this.touch();
-    void this.refreshMetrics(state);
+    this.ready = true; this.touch(); void this.refreshMetrics(state);
   }
 
-  notifyProjectChange(change: WorkspaceChange) {
-    this.publish({type: "project_change", change});
-  }
-
-  private publish(message: WsServerMessage) {
-    for (const listener of this.listeners) {
-      try { listener(message); } catch { this.listeners.delete(listener); }
-    }
-  }
-
-  /** 更新用量时不覆盖查询期间收到的运行状态或模型变更。 */
   private async refreshMetrics(initialState?: Promise<RpcSessionState>) {
-    const version = ++this.metricsVersion;
+    const ver = ++this.metricsVer;
     try {
-      const [state, stats] = await Promise.all([initialState ?? this.rpc.client.getState(), this.rpc.client.getSessionStats()]);
-      let availableThinkingLevels: ThinkingLevel[] | undefined = this.current.availableThinkingLevels;
-      if (state.thinkingLevel !== undefined) {
-        try {
-          const levels = await this.rpc.command<"get_available_thinking_levels">({
-            type: "get_available_thinking_levels",
-          });
-          if (Array.isArray(levels.data?.levels)) availableThinkingLevels = levels.data.levels;
-        } catch {
-          // 兼容不返回思考级别列表的精简测试夹具
-        }
-      }
-      if (version !== this.metricsVersion || this.current.status === "reclaimed") return;
-      this.current = {
-        ...this.current,
-        model: state.model && { provider: state.model.provider, modelId: state.model.id },
-        ...(state.thinkingLevel !== undefined ? { thinkingLevel: state.thinkingLevel } : {}),
-        ...(availableThinkingLevels ? { availableThinkingLevels } : {}),
-        contextUsage: stats.contextUsage,
-        usage: { tokens: stats.tokens, cost: stats.cost },
-      };
-      this.publish({ type: "session_state", state: this.current });
-    } catch { /* RPC 退出时由子进程监听器发送 reclaimed。 */ }
+      const [state, stats] = await Promise.all([initialState ?? this.rpc.command<"get_state">({ type: "get_state" }, 30_000).then((r) => r.data), this.rpc.command<"get_session_stats">({ type: "get_session_stats" }, 30_000).then((r) => r.data)]);
+      const lv = state.thinkingLevel !== undefined ? await this.rpc.command<"get_available_thinking_levels">({ type: "get_available_thinking_levels" }, 10_000).catch(() => undefined) : undefined;
+      const levels = Array.isArray(lv?.data?.levels) ? lv.data.levels : this.current.availableThinkingLevels;
+      if (ver !== this.metricsVer || this.current.status === "reclaimed") return;
+      this.patchState({ model: state.model && { provider: state.model.provider, modelId: state.model.id }, ...(state.thinkingLevel !== undefined ? { thinkingLevel: state.thinkingLevel } : {}), ...(levels ? { availableThinkingLevels: levels } : {}), contextUsage: stats.contextUsage, usage: { tokens: stats.tokens, cost: stats.cost } });
+    } catch {}
   }
 
-  private canReclaim() {
-    return this.ready && this.handshake.signal.aborted && this.current.status === "idle" &&
-      !this.openingDialogs.size && !this.pending.size && !this.commands;
+  private emitEvent(payload: JsonAgentSessionEvent) {
+    const frame: EventFrame = { type: "event", seq: ++this.seq, payload }, raw = JSON.stringify(frame), cap = this.options.bufferSize, slot: Slot = { seq: frame.seq, frame, jsonStr: raw };
+    if (this.ringCount < cap) { if (!this.ringCount) this.ringFirstSeq = frame.seq; this.ring[(this.ringHead + this.ringCount++) % cap] = slot; }
+    else { this.ring[this.ringHead] = slot; this.ringHead = (this.ringHead + 1) % cap; this.ringFirstSeq = this.ring[this.ringHead]!.seq; }
+    if (payload.type === "entry_appended") { this.cursors.push({ seq: this.seq, id: payload.entry.id }); if (this.cursors.length > cap + 1) this.cursors.shift(); }
+    this.publish(frame, raw);
   }
 
-  reclaimWhenIdle(enabled: boolean) {
-    if (this.reclaimOnIdle === enabled) return;
-    this.reclaimOnIdle = enabled;
-    this.touch();
+  private flushDelta() {
+    if (!this.pendingDelta) return;
+    const { delta, template } = this.pendingDelta; this.pendingDelta = undefined;
+    const ev = template as Extract<JsonAgentSessionEvent, { type: "message_update" }>;
+    this.emitEvent({ ...ev, assistantMessageEvent: { ...(ev.assistantMessageEvent as { type: "text_delta"; contentIndex: number; delta: string }), delta } } as JsonAgentSessionEvent);
   }
 
-  private touch() {
-    clearTimeout(this.idleTimer);
-    if (!this.canReclaim()) return;
-    this.idleTimer = setTimeout(() => {
-      if (this.canReclaim()) this.reclaim();
-    }, this.reclaimOnIdle ? 0 : this.options.idleTtlMs).unref();
-  }
-
-  private setRunning(agentRunning: boolean) {
-    this.agentRunning = agentRunning;
-    const status = agentRunning || this.activeTasks.size ? "running" : "idle";
-    if (this.current.status === status || this.current.status === "reclaimed") return;
-    this.current = { ...this.current, status };
-    this.publish({ type: "session_state", state: this.current });
-  }
-
-  private syncPendingCount() {
-    if (this.current.status === "reclaimed") return;
-    const pendingUiCount = this.pending.size;
-    if (this.current.pendingUiCount === pendingUiCount) return;
-    this.current = { ...this.current, pendingUiCount };
-    this.publish({ type: "session_state", state: this.current });
-  }
-
-  private trackTask(entry: SessionEntry) {
-    if (entry.type !== "custom") return;
-    if (entry.customType === "rspi-permission") {
-      const data = entry.data as { mode?: unknown } | undefined;
-      if (data?.mode === "yolo" || data?.mode === "default") {
-        if (this.current.permissionMode !== data.mode) {
-          this.current = { ...this.current, permissionMode: data.mode };
-          this.publish({ type: "session_state", state: this.current });
-        }
-      }
-      return;
-    }
-    if (entry.customType !== "rspi-task") return;
-    const data = entry.data;
-    if (!data || typeof data !== "object" || !("taskId" in data) || typeof data.taskId !== "string" || !("status" in data)) return;
-    if (data.status === "running") this.activeTasks.add(data.taskId);
-    else if (["done","failed","cancelled","approved","draft"].includes(String(data.status))) this.activeTasks.delete(data.taskId);
-    this.setRunning(this.agentRunning);
-  }
-
-  private ingest(event: JsonAgentSessionEvent | RpcExtensionUIRequest) {
+  private ingest(event: WireEvent) {
     if (this.current.status === "reclaimed") return;
     if (event.type === "extension_ui_request") {
-      if (event.method === "setStatus" && this.trackDialogStatus(event.statusKey, event.statusText)) {
-        this.touch();
-        return;
+      this.flushDelta();
+      if (event.method === "setStatus" && (event.statusKey === dialogOpening || event.statusKey === dialogFinished)) {
+        if (event.statusKey === dialogOpening && event.statusText) this.openingDialogs.push(event.statusText);
+        else if (event.statusKey === dialogFinished && event.statusText) {
+          const i = this.openingDialogs.indexOf(event.statusText); if (i >= 0) this.openingDialogs.splice(i, 1);
+          const id = this.dialogIds.get(event.statusText); this.dialogIds.delete(event.statusText); if (id) this.resolveDialog(id);
+        }
+        return this.touch();
       }
       if (isDialog(event)) {
-        const openingKey = this.openingDialogs.values().next().value;
-        if (openingKey !== undefined) {
-          this.openingDialogs.delete(openingKey);
-          this.dialogIds.set(openingKey, event.id);
-        }
+        let idx = this.openingDialogs.findIndex((k) => k.startsWith(`${event.method}:`)); if (idx < 0 && this.openingDialogs.length) idx = 0;
+        if (idx >= 0) this.dialogIds.set(this.openingDialogs.splice(idx, 1)[0], event.id);
         this.pending.set(event.id, event);
-        if ("timeout" in event && event.timeout) {
-          this.deadlines.set(event.id, setTimeout(() => this.resolveDialog(event.id), event.timeout).unref());
-        }
+        if ("timeout" in event && event.timeout) this.deadlines.set(event.id, setTimeout(() => this.resolveDialog(event.id), event.timeout).unref());
         this.finishStartup?.();
       }
       this.publish({ type: "ui_request", request: event });
-      if (isDialog(event)) this.syncPendingCount();
+      if (isDialog(event) && this.current.pendingUiCount !== this.pending.size) this.patchState({ pendingUiCount: this.pending.size });
+    } else if (event.type === "message_update" && event.assistantMessageEvent?.type === "text_delta" && typeof event.assistantMessageEvent.delta === "string") {
+      const ci = event.assistantMessageEvent.contentIndex;
+      if (this.pendingDelta?.contentIndex === ci) { this.pendingDelta.delta += event.assistantMessageEvent.delta; this.pendingDelta.template = event; }
+      else { this.flushDelta(); this.pendingDelta = { contentIndex: ci, delta: event.assistantMessageEvent.delta, template: event }; }
+      if (!this.deltaScheduled) { this.deltaScheduled = true; queueMicrotask(() => { this.deltaScheduled = false; this.flushDelta(); }); }
     } else {
-      const frame: EventFrame = { type: "event", seq: ++this.seq, payload: event };
-      this.events.push(frame);
-      if (event.type === "entry_appended") {
-        this.cursors.push({ seq: this.seq, id: event.entry.id });
-      }
-      this.publish(frame);
-      if (event.type === "entry_appended") this.trackTask(event.entry);
-      if (event.type === "session_info_changed" && typeof event.name === "string" && event.name.trim()) {
-        this.autoTitleEligible = false;
-        this.autoTitleController?.abort();
-      }
-      if (event.type === "agent_start" || event.type === "compaction_start" || event.type === "auto_retry_start") {
-        this.setRunning(true);
-      } else if (event.type === "compaction_end" && event.reason === "manual") {
-        this.setRunning(false);
-      } else if (event.type === "agent_settled") {
-        this.settled++;
-        this.setRunning(false);
+      this.flushDelta(); this.emitEvent(event);
+      if (event.type === "entry_appended") this.trackEntry(event.entry);
+      if (event.type === "session_info_changed" && typeof event.name === "string" && event.name.trim()) { this.autoTitleEligible = false; this.autoTitleCtrl?.abort(); }
+      if (event.type === "agent_start" || event.type === "compaction_start" || event.type === "auto_retry_start") this.setRunning(true);
+      else if (event.type === "compaction_end" && event.reason === "manual") this.setRunning(false);
+      else if (event.type === "agent_settled") {
+        this.settled++; this.setRunning(false);
+        for (let i = 0; i < this.ringCount - 1; i++) { const s = this.ring[(this.ringHead + i) % this.options.bufferSize]; if (s && s.jsonStr.length > 65_536 && s.frame.payload.type !== "entry_appended") s.replayStr = undefined; }
         void this.refreshMetrics();
       }
     }
     this.touch();
   }
 
-  private trackDialogStatus(key: string, value: string | undefined): boolean {
-    if (key === dialogOpening) {
-      if (value) this.openingDialogs.add(value);
-      return true;
+  private trackEntry(entry: SessionEntry) {
+    if (entry.type !== "custom") return;
+    if (entry.customType === "rspi-permission") {
+      const m = (entry.data as { mode?: unknown } | undefined)?.mode;
+      if ((m === "yolo" || m === "default") && this.current.permissionMode !== m) this.patchState({ permissionMode: m });
+    } else if (entry.customType === "rspi-task" && entry.data && typeof entry.data === "object" && "taskId" in entry.data && typeof entry.data.taskId === "string" && "status" in entry.data) {
+      if (entry.data.status === "running") this.activeTasks.add(entry.data.taskId);
+      else if (["done", "failed", "cancelled", "approved", "draft"].includes(String(entry.data.status))) this.activeTasks.delete(entry.data.taskId);
+      this.setRunning(this.agentRunning);
     }
-    if (key !== dialogFinished) return false;
-    if (value) {
-      this.openingDialogs.delete(value);
-      const id = this.dialogIds.get(value);
-      this.dialogIds.delete(value);
-      if (id) this.resolveDialog(id);
-    }
-    return true;
   }
 
   private resolveDialog(id: string) {
-    clearTimeout(this.deadlines.get(id));
-    this.deadlines.delete(id);
-    for (const [key, dialogId] of this.dialogIds) {
-      if (dialogId === id) this.dialogIds.delete(key);
-    }
+    clearTimeout(this.deadlines.get(id)); this.deadlines.delete(id);
+    for (const [k, v] of this.dialogIds) if (v === id) this.dialogIds.delete(k);
     if (!this.pending.delete(id)) return;
     this.publish({ type: "ui_resolved", id });
-    this.syncPendingCount();
+    if (this.current.pendingUiCount !== this.pending.size) this.patchState({ pendingUiCount: this.pending.size });
     this.touch();
   }
 
-  async getEntries(since?: string) {
-    this.ensureOpen();
-    this.commands++;
-    this.touch();
-    try {
-      return await this.rpc.client.getEntries(since);
-    } catch (error) {
-      if (since && error instanceof Error && error.message.startsWith("Entry not found:")) {
-        throw new HTTPException(404, { message: "会话条目不存在" });
-      }
-      throw rpcError(error);
-    } finally {
-      this.commands--;
-      this.touch();
-    }
+  private async withCmd<T>(fn: () => Promise<T>): Promise<T> {
+    this.ensureOpen(); this.commands++; this.touch();
+    try { return await fn(); } catch (e) { throw rpcError(e); } finally { this.commands--; this.touch(); }
   }
 
-  private async applySessionName(name: string): Promise<void> {
-    this.ensureOpen();
-    this.commands++;
-    this.touch();
-    try {
-      await this.rpc.command<"set_session_name">({ type: "set_session_name", name });
-    } catch (error) {
-      throw rpcError(error);
-    } finally {
-      this.commands--;
-      this.touch();
-    }
+  getEntries(since?: string) {
+    return this.withCmd(async () => {
+      try { return (await this.rpc.command<"get_entries">({ type: "get_entries", ...(since ? { since } : {}) })).data; }
+      catch (e) { if (since && e instanceof Error && e.message.startsWith("Entry not found:")) throw new HTTPException(404, { message: "会话条目不存在" }); throw e; }
+    });
   }
+  setSessionName(name: string) { this.autoTitleEligible = false; this.autoTitleCtrl?.abort(); return this.withCmd(async () => { await this.rpc.command<"set_session_name">({ type: "set_session_name", name }); }); }
+  getCommands(): Promise<SlashCommandItem[]> { return this.withCmd(async () => ((await this.rpc.command<"get_commands">({ type: "get_commands" })).data?.commands ?? []).map(({ name, description, source }) => ({ name, description, source }))); }
 
-  async setSessionName(name: string): Promise<void> {
-    this.autoTitleEligible = false;
-    this.autoTitleController?.abort();
-    await this.applySessionName(name);
-  }
-
-  private async runAutoTitle(input: {
-    userText: string;
-    files?: readonly string[];
-    hasImages?: boolean;
-  }): Promise<void> {
-    const controller = new AbortController();
-    this.autoTitleController?.abort();
-    this.autoTitleController = controller;
+  private async runAutoTitle(input: { userText: string; files?: readonly string[]; hasImages?: boolean }) {
+    const ctrl = new AbortController(); this.autoTitleCtrl?.abort(); this.autoTitleCtrl = ctrl;
     try {
-      const raw = await this.options.generateTitle({
-        agentDir: this.options.agentDir,
-        cwd: this.rootPath,
-        model: this.current.model,
-        userText: input.userText,
-        files: input.files,
-        hasImages: input.hasImages,
-        signal: controller.signal,
-      });
-      if (controller.signal.aborted || this.current.status === "reclaimed") return;
-      const title = raw ? sanitizeSessionTitle(raw) : null;
-      if (!title) return;
-      await this.applySessionName(title);
-    } catch (error) {
-      // 自动重命名属于增强能力，失败时记录告警并保留默认名称，不影响正常对话。
-      if (!controller.signal.aborted && this.current.status !== "reclaimed") {
-        const msg = error instanceof Error ? error.message : String(error);
-        console.warn(`RSPi 应用自动会话名称失败: ${msg}`);
-      }
-    } finally {
-      if (this.autoTitleController === controller) this.autoTitleController = undefined;
-    }
-  }
-
-  async getCommands(): Promise<SlashCommandItem[]> {
-    this.ensureOpen();
-    this.commands++;
-    this.touch();
-    try {
-      const response = await this.rpc.command<"get_commands">({ type: "get_commands" });
-      return (response.data?.commands ?? []).map(cmd => ({
-        name: cmd.name,
-        description: cmd.description,
-        source: cmd.source,
-      }));
-    } catch (error) {
-      throw rpcError(error);
-    } finally {
-      this.commands--;
-      this.touch();
-    }
+      const raw = await this.options.generateTitle({ agentDir: this.options.agentDir, cwd: this.target.rootPath, model: this.current.model, ...input, signal: ctrl.signal });
+      const title = !ctrl.signal.aborted && this.current.status !== "reclaimed" && raw ? sanitizeSessionTitle(raw) : null;
+      if (title) await this.withCmd(async () => { await this.rpc.command<"set_session_name">({ type: "set_session_name", name: title }); });
+    } catch (e) { if (!ctrl.signal.aborted && this.current.status !== "reclaimed") console.warn(`RSPi 应用自动会话名称失败: ${e instanceof Error ? e.message : String(e)}`); }
+    finally { if (this.autoTitleCtrl === ctrl) this.autoTitleCtrl = undefined; }
   }
 
   async subscribe(lastSeq: number | undefined, send: Send, lastEntryId?: string, signal?: AbortSignal): Promise<() => void> {
-    this.ensureOpen();
-    this.touch();
-    const watermark = this.seq;
-    const snapshot = this.events.snapshot();
-    const oldest = snapshot[0]?.seq ?? watermark + 1;
-    const backlog: WsServerMessage[] = [];
-    const startupDialogs = new Set<string>();
-    const sendStartupDialog = (request: Dialog) => {
-      if (startupDialogs.has(request.id)) return;
-      startupDialogs.add(request.id);
-      send({ type: "ui_request", request });
-    };
-    let replaying = true;
-    let active = true;
-    const deliver: Send = message => {
+    this.ensureOpen(); this.flushDelta(); this.touch();
+    const watermark = this.seq, cap = this.options.bufferSize, oldest = this.ringCount ? this.ringFirstSeq : watermark + 1;
+    const backlog: Array<{ msg: WsServerMessage; raw?: string }> = [], startupDialogs = new Set<string>();
+    const sendStartup = (request: Dialog) => { if (!startupDialogs.has(request.id)) { startupDialogs.add(request.id); send({ type: "ui_request", request }); } };
+    let replaying = true, active = true;
+    const deliver: Send = (msg, raw) => {
       if (!active) return;
-      if (!replaying || message.type === "command_error"
-        || (message.type === "project_change" && message.change.customType === "rspi-settings"
-          && message.change.data.section === "project-trust")
-        || (message.type === "session_state" && message.state.status === "reclaimed")) return send(message);
-      if (!this.handshake.signal.aborted && message.type === "ui_request" && isDialog(message.request)) {
-        return sendStartupDialog(message.request);
-      }
-      if (message.type === "ui_resolved" && startupDialogs.delete(message.id)) return send(message);
-      backlog.push(message);
+      if (!replaying || msg.type === "command_error" || (msg.type === "project_change" && msg.change.customType === "rspi-settings" && msg.change.data.section === "project-trust") || (msg.type === "session_state" && msg.state.status === "reclaimed")) return send(msg, raw);
+      if (!this.handshake.signal.aborted && msg.type === "ui_request" && isDialog(msg.request)) return sendStartup(msg.request);
+      if (msg.type === "ui_resolved" && startupDialogs.delete(msg.id)) return send(msg, raw);
+      backlog.push({ msg, raw });
     };
-    const detach = () => {
-      active = false;
-      backlog.length = 0;
-      this.listeners.delete(deliver);
-      signal?.removeEventListener("abort", detach);
-    };
+    const detach = () => { active = false; backlog.length = 0; this.listeners.delete(deliver); signal?.removeEventListener("abort", detach); };
     if (signal?.aborted) return detach;
-    signal?.addEventListener("abort", detach, { once: true });
-    this.listeners.add(deliver);
+    signal?.addEventListener("abort", detach, { once: true }); this.listeners.add(deliver);
     try {
-      let recoveredIds: Set<string> | undefined;
-      let lastDelivered = watermark;
-      let skippedThrough = watermark;
-      let recoveredLeaf: string | null = null;
-      const replayEvent = (event: EventFrame) => {
-        if (event.payload.type === "entry_appended" && recoveredIds?.has(event.payload.entry.id)) {
-          skippedThrough = Math.max(skippedThrough, event.seq);
-        } else if (active) {
-          send(event);
-          lastDelivered = event.seq;
-        }
-      };
+      let recIds: Set<string> | undefined, lastDel = watermark, skipped = watermark, recLeaf: string | null = null;
+      const emit = (ev: EventFrame, raw?: string) => { if (ev.payload.type === "entry_appended" && recIds?.has(ev.payload.entry.id)) skipped = Math.max(skipped, ev.seq); else if (active) { send(ev, raw); lastDel = ev.seq; } };
       if (lastSeq !== undefined && (lastSeq < oldest - 1 || lastSeq > watermark)) {
         if (!this.handshake.signal.aborted) {
-          for (const request of this.pending.values()) if (active) sendStartupDialog(request);
+          for (const req of this.pending.values()) if (active) sendStartup(req);
           const wake = signal ? AbortSignal.any([signal, this.handshake.signal]) : this.handshake.signal;
           if (!wake.aborted) await once(wake, "abort");
           if (!active) return detach;
         }
-        const since = lastEntryId ?? (lastSeq <= watermark
-          ? this.cursors.snapshot().findLast(cursor => cursor.seq <= lastSeq)?.id : undefined);
-        let history;
-        try { history = await this.getEntries(since); }
-        catch (error) {
-          if (!(error instanceof HTTPException && error.status === 404 && since)) throw error;
-          history = await this.getEntries();
-        }
-        recoveredIds = new Set(history.entries.map(entry => entry.id));
-        recoveredLeaf = history.leafId;
-        // 历史含已持久化消息；当前运行中尚未落盘的消息/工具增量只存在于环上。
-        const tail = snapshot.slice(snapshot.findLastIndex(frame => frame.payload.type === "agent_settled") + 1);
-        lastDelivered = tail.length ? tail[0].seq - 1 : watermark;
-        skippedThrough = lastDelivered;
-        if (active) send({ type: "history", seq: lastDelivered, ...history });
-        for (const event of tail) replayEvent({ ...event, replayed: true });
-      } else {
-        for (const event of snapshot) if (active && (lastSeq === undefined || event.seq > lastSeq)) {
-          send({ ...event, replayed: true });
-        }
+        const since = lastEntryId ?? (lastSeq <= watermark ? this.cursors.findLast((c) => c.seq <= lastSeq)?.id : undefined);
+        let settledIdx = -1;
+        for (let i = this.ringCount - 1; i >= 0; i--) if (this.ring[(this.ringHead + i) % cap]!.frame.payload.type === "agent_settled") { settledIdx = i; break; }
+        const tail: Slot[] = []; for (let i = settledIdx + 1; i < this.ringCount; i++) tail.push(this.ring[(this.ringHead + i) % cap]!);
+        let history; try { history = await this.getEntries(since); } catch (e) { if (!(e instanceof HTTPException && e.status === 404 && since)) throw e; history = await this.getEntries(); }
+        recIds = new Set(history.entries.map((e) => e.id)); recLeaf = history.leafId; lastDel = tail.length ? tail[0].seq - 1 : watermark; skipped = lastDel;
+        if (active) send({ type: "history", seq: lastDel, ...history });
+        for (const s of tail) emit({ ...s.frame, replayed: true }, replayJson(s));
+      } else if (this.ringCount) {
+        for (let i = lastSeq === undefined ? 0 : Math.max(0, lastSeq - this.ringFirstSeq + 1); i < this.ringCount && active; i++) { const s = this.ring[(this.ringHead + i) % cap]!; send({ ...s.frame, replayed: true }, replayJson(s)); }
       }
-      // 挂起集合和状态在回放完成时取快照，避免重发补历史期间已经答复的对话。
-      for (const message of backlog) {
-        if (message.type === "session_state" || message.type === "ui_resolved"
-          || (message.type === "ui_request" && isDialog(message.request))) continue;
-        if (message.type === "event") replayEvent(message);
-        else if (active) send(message);
-      }
-      // 尾部仅有已合并条目时也推进游标，下次重连无需重复补发这些条目。
-      if (active && recoveredIds && skippedThrough > lastDelivered) {
-        send({ type: "history", seq: skippedThrough, entries: [], leafId: recoveredLeaf });
-      }
+      for (const { msg, raw } of backlog) { if (msg.type === "session_state" || msg.type === "ui_resolved" || (msg.type === "ui_request" && isDialog(msg.request))) continue; if (msg.type === "event") emit(msg, raw); else if (active) send(msg, raw); }
+      if (active && recIds && skipped > lastDel) send({ type: "history", seq: skipped, entries: [], leafId: recLeaf });
       replaying = false;
       if (active) send({ type: "session_state", state: this.current });
-      for (const request of this.pending.values()) {
-        if (active && !startupDialogs.has(request.id)) send({ type: "ui_request", request });
-      }
-      backlog.length = 0;
-      return detach;
-    } catch (error) {
-      detach();
-      throw error;
-    }
+      for (const req of this.pending.values()) if (active && !startupDialogs.has(req.id)) send({ type: "ui_request", request: req });
+      backlog.length = 0; return detach;
+    } catch (e) { detach(); throw e; }
   }
 
-  private ensureOpen() {
-    if (this.current.status === "reclaimed") throw new HTTPException(410, { message: "会话已关闭" });
+  dispatch(message: WsClientMessage): Promise<void> {
+    if (message.type === "abort" || message.type === "ui_response" || message.type === "compact") return this.dispatchNow(message);
+    const run = this.cmdChain.then(() => this.dispatchNow(message), () => this.dispatchNow(message));
+    this.cmdChain = run.catch(() => {}); return run;
   }
 
-  async dispatch(message: WsClientMessage): Promise<void> {
+  private async dispatchNow(msg: WsClientMessage): Promise<void> {
     this.ensureOpen();
-    const compact = message.type === "compact";
+    const compact = msg.type === "compact";
     if (compact && this.compacting) throw new HTTPException(409, { message: "会话正在压缩" });
     if (compact) this.compacting = true;
-    this.commands++;
-    this.touch();
     try {
-      if (message.type === "ui_response") {
-        const { response } = message;
-        const request = this.pending.get(response.id);
-        if (!request || this.answering.has(response.id)) throw new HTTPException(409, { message: "该请求已被答复" });
-        if (!validResponse(request, response)) throw new HTTPException(400, { message: "答复与请求不匹配" });
-        this.answering.add(response.id);
-        try {
-          const verifyStartup = !this.handshake.signal.aborted;
-          await this.rpc.respond(response);
-          if (verifyStartup) {
-            try {
-              // Pi 1.6.1 仅在 session_start 返回后绑定 stdin。写入管道不能证明 Pi 已读取回复。
-              await this.rpc.client.getState();
-              this.handshake.abort();
-            } catch (cause) {
-              const message = "Pi 未读取启动答复。session_start 钩子必须返回后才能从 RPC stdin 接收对话回复。";
-              this.publish({ type: "command_error", command: "ui_response", message });
-              this.reclaim();
-              throw new HTTPException(502, { message, cause });
+      await this.withCmd(async () => {
+        if (msg.type === "ui_response") {
+          const { response } = msg, req = this.pending.get(response.id);
+          if (!req || this.answering.has(response.id)) throw new HTTPException(409, { message: "该请求已被答复" });
+          if (!validReply(req, response)) throw new HTTPException(400, { message: "答复与请求不匹配" });
+          this.answering.add(response.id);
+          try {
+            const verify = !this.handshake.signal.aborted; await this.rpc.respond(response);
+            if (verify) {
+              try { await this.rpc.command<"get_state">({ type: "get_state" }, 30_000); this.handshake.abort(); }
+              catch (cause) {
+                const message = "Pi 未读取启动答复。session_start 钩子必须返回后才能从 RPC stdin 接收对话回复。";
+                this.publish({ type: "command_error", command: "ui_response", message }); this.reclaim();
+                throw new HTTPException(502, { message, cause });
+              }
             }
+            this.resolveDialog(response.id);
+          } finally { this.answering.delete(response.id); }
+        } else if (msg.type === "set_permission_mode") {
+          await this.rpc.command<"prompt">({ type: "prompt", message: msg.mode === "yolo" ? "/yolo yolo" : "/yolo default" });
+          if (this.current.permissionMode !== msg.mode) this.patchState({ permissionMode: msg.mode });
+        } else if (msg.type === "prompt") {
+          const before = this.settled, refs = msg.files?.length ? msg.files.map((f) => JSON.stringify(f)).join(" ") : "", raw = msg.text.trim();
+          const planPrompt = /^\/plan\s+([\s\S]+)$/i.exec(raw)?.[1]?.trim(), isPlan = Boolean(planPrompt && !/^(?:on|off)$/i.test(planPrompt));
+          if (isPlan) await this.rpc.command<"prompt">({ type: "prompt", message: "/plan on" });
+          const eff = isPlan ? planPrompt! : msg.text, base = eff.trim() || (refs || msg.images?.length ? "请查看并分析附带的文件。" : "");
+          const res = await this.rpc.command<"prompt">({ type: "prompt", message: [base, refs].filter(Boolean).join("\n"), images: msg.images, streamingBehavior: msg.mode });
+          if (res.data.disposition !== "handled") {
+            if (before === this.settled) this.setRunning(true);
+            if (this.autoTitleEligible && (isPlan || !raw.startsWith("/"))) { this.autoTitleEligible = false; void this.runAutoTitle({ userText: eff, files: msg.files, hasImages: Boolean(msg.images?.length) }); }
           }
-          this.resolveDialog(response.id);
-        } finally { this.answering.delete(response.id); }
-      } else if (message.type === "set_permission_mode") {
-        await this.rpc.command<"prompt">({
-          type: "prompt",
-          message: message.mode === "yolo" ? "/yolo yolo" : "/yolo default",
-        });
-        if (this.current.status !== "reclaimed" && this.current.permissionMode !== message.mode) {
-          this.current = { ...this.current, permissionMode: message.mode };
-          this.publish({ type: "session_state", state: this.current });
-        }
-      } else if (message.type === "prompt") {
-        const before = this.settled;
-        const fileRefs = message.files?.length
-          ? message.files.map((file) => JSON.stringify(file)).join(" ")
-          : "";
-        const rawText = message.text.trim();
-        const planMatch = /^\/plan\s+([\s\S]+)$/i.exec(rawText);
-        const planPrompt = planMatch?.[1]?.trim();
-        const isPlanWithPrompt = Boolean(planPrompt && !/^(?:on|off)$/i.test(planPrompt));
-        if (isPlanWithPrompt) {
-          await this.rpc.command<"prompt">({ type: "prompt", message: "/plan on" });
-        }
-        const effectiveText = isPlanWithPrompt ? planPrompt! : message.text;
-        const baseText = effectiveText.trim()
-          ? effectiveText
-          : (fileRefs || message.images?.length)
-            ? "请查看并分析附带的文件。"
-            : "";
-        const fullMessage = [baseText, fileRefs].filter(Boolean).join("\n");
-        const result = await this.rpc.command<"prompt">({
-          type: "prompt", message: fullMessage,
-          images: message.images, streamingBehavior: message.mode,
-        });
-        if (result.data.disposition !== "handled") {
-          if (before === this.settled) this.setRunning(true);
-          if (this.autoTitleEligible && (isPlanWithPrompt || !rawText.startsWith("/"))) {
-            this.autoTitleEligible = false;
-            void this.runAutoTitle({
-              userText: effectiveText,
-              files: message.files,
-              hasImages: Boolean(message.images?.length),
-            });
-          }
-        }
-      } else if (message.type === "set_model") {
-        const { thinkingLevel, ...command } = message;
-        await this.rpc.command(command);
-        this.current = { ...this.current, model: { provider: command.provider, modelId: command.modelId } };
-        if (thinkingLevel !== undefined) {
-          await this.rpc.command({ type: "set_thinking_level", level: thinkingLevel });
-        }
-        void this.refreshMetrics();
-      } else {
-        await this.rpc.command(message);
-        if (message.type !== "abort") void this.refreshMetrics();
-      }
-    } catch (error) {
-      throw rpcError(error);
-    } finally {
-      if (compact) this.compacting = false;
-      this.commands--;
-      this.touch();
-    }
+        } else if (msg.type === "set_model") {
+          const { thinkingLevel, ...cmd } = msg; await this.rpc.command(cmd);
+          this.current = { ...this.current, model: { provider: cmd.provider, modelId: cmd.modelId } };
+          if (thinkingLevel !== undefined) await this.rpc.command({ type: "set_thinking_level", level: thinkingLevel });
+          void this.refreshMetrics();
+        } else { await this.rpc.command(msg); if (msg.type !== "abort") void this.refreshMetrics(); }
+      });
+    } finally { if (compact) this.compacting = false; }
   }
 
   markClosed() {
     if (this.current.status === "reclaimed") return;
-    this.autoTitleEligible = false;
-    this.autoTitleController?.abort();
-    this.autoTitleController = undefined;
-    clearTimeout(this.idleTimer);
-    this.current = { ...this.current, status: "reclaimed", pendingUiCount: 0 };
-    this.finishStartup?.();
-    this.handshake.abort();
-    for (const timer of this.deadlines.values()) clearTimeout(timer);
-    this.deadlines.clear();
-    this.publish({ type: "session_state", state: this.current });
-    this.pending.clear();
-    this.dialogIds.clear();
-    this.openingDialogs.clear();
-    this.listeners.clear();
+    this.flushDelta(); this.autoTitleEligible = false; this.autoTitleCtrl?.abort(); this.autoTitleCtrl = undefined;
+    clearTimeout(this.idleTimer); this.current = { ...this.current, status: "reclaimed", pendingUiCount: 0 };
+    this.finishStartup?.(); this.handshake.abort();
+    for (const t of this.deadlines.values()) clearTimeout(t);
+    this.deadlines.clear(); this.publish({ type: "session_state", state: this.current });
+    this.pending.clear(); this.dialogIds.clear(); this.openingDialogs.length = 0; this.listeners.clear();
   }
-
   stop() { return this.rpc.stop(); }
   terminate() { this.rpc.terminate(); }
 }
