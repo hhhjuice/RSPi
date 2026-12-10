@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir, ledgerPath, stringEnum, toolJson, withTx } from "@rspi/core";
@@ -37,10 +37,35 @@ function editSection(content: string, title: string, body: string, replace: bool
   lines.splice(replace ? start + 1 : end, replace ? end - start - 1 : 0, "", body, "");
   return lines.join("\n").trimEnd() + "\n";
 }
-function writeMem(cwd: string, name: string, global: boolean, fn: (prior: string) => string | false): boolean {
+const LOCK_TIMEOUT_MS = 5000, LOCK_STALE_MS = 10_000;
+async function withLockFile<T>(lockPath: string, fn: () => T): Promise<T> {
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  let delay = 5;
+  for (;;) {
+    try {
+      const fd = openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+      const own = fstatSync(fd, { bigint: true });
+      try { writeFileSync(fd, `${process.pid}\n`); } finally { closeSync(fd); }
+      try { return fn(); } finally {
+        const cur = lstatSync(lockPath, { bigint: true, throwIfNoEntry: false });
+        if (cur && cur.dev === own.dev && cur.ino === own.ino) try { unlinkSync(lockPath); } catch { /* ignore */ }
+      }
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      const st = lstatSync(lockPath, { throwIfNoEntry: false });
+      if (st?.isSymbolicLink()) throw new Error("记忆锁文件包含符号链接");
+      if (st && Date.now() - st.mtimeMs > LOCK_STALE_MS) { try { unlinkSync(lockPath); } catch { /* ignore */ } continue; }
+      if (Date.now() >= deadline) throw new Error("获取全局记忆写锁超时");
+      await new Promise((r) => setTimeout(r, delay + Math.random() * 5));
+      delay = Math.min(delay * 1.5, 50);
+    }
+  }
+}
+
+async function writeMem(cwd: string, name: string, global: boolean, fn: (prior: string) => string | false): Promise<boolean> {
   const { base, path } = loc(cwd, name, global);
   const apply = () => { const next = fn(readMem(cwd, name, global)); if (next === false) return false; writeProjectFile(base, path, next); return true; };
-  if (global) { mkdirSync(base, { recursive: true, mode: 0o700 }); return apply(); }
+  if (global) { mkdirSync(base, { recursive: true, mode: 0o700 }); const dir = projectDirectory(base, "memory"); return withLockFile(join(dir, ".write.lock"), apply); }
   projectDirectory(base, ".pi/rspi"); return withTx(ledgerPath(cwd), apply);
 }
 
@@ -63,7 +88,7 @@ export default function memoryExtension(pi: ExtensionAPI) {
   pi.on("session_start", (_e, ctx) => { if (process.env.RSPI_SUBAGENT === "1") return; lastIdx = 0; lastId = undefined; startBackfill(ctx.cwd).catch(() => {}); index(ctx); });
   pi.on("session_shutdown", async (e, ctx) => {
     stopHistory?.abort();
-    try { const note = await reflectOnShutdown(ctx, e.reason, () => readMem(ctx.cwd, "lessons.md", false)); if (note && writeMem(ctx.cwd, "lessons.md", false, (p) => (p.includes(note.marker) ? false : editSection(p, note.title, note.text, true)))) pi.appendEntry("rspi-memory", { path: "lessons.md", scope: "project" }); } catch { /* ignore */ }
+    try { const note = await reflectOnShutdown(ctx, e.reason, () => readMem(ctx.cwd, "lessons.md", false)); if (note && await writeMem(ctx.cwd, "lessons.md", false, (p) => (p.includes(note.marker) ? false : editSection(p, note.title, note.text, true)))) pi.appendEntry("rspi-memory", { path: "lessons.md", scope: "project" }); } catch { /* ignore */ }
   });
   pi.on("turn_end", (_e, ctx) => index(ctx));
   pi.on("agent_settled", (_e, ctx) => index(ctx));
@@ -86,10 +111,10 @@ export default function memoryExtension(pi: ExtensionAPI) {
   } });
   if (process.env.RSPI_SUBAGENT === "1") return;
   pi.registerTool({ name: "memory_write", label: "写入记忆", description: "Append to or replace a named Markdown heading, with provenance.", executionMode: "sequential", parameters: Type.Object({ scope, file, title: req, text: req, source: req, mode: Type.Optional(stringEnum(["append", "replace"] as const)) }),
-    async execute(_id, a, _s, _u, ctx) { writeMem(ctx.cwd, a.file, a.scope === "global", (p) => editSection(p, a.title.trim(), `${a.text.trim()}\n\n来源 ${a.source} · ${new Date().toISOString().slice(0, 10)}`, a.mode === "replace")); pi.appendEntry("rspi-memory", { path: a.file, scope: a.scope ?? "project" }); return toolJson({ path: a.file }, "已保存 " + a.file); } });
+    async execute(_id, a, _s, _u, ctx) { await writeMem(ctx.cwd, a.file, a.scope === "global", (p) => editSection(p, a.title.trim(), `${a.text.trim()}\n\n来源 ${a.source} · ${new Date().toISOString().slice(0, 10)}`, a.mode === "replace")); pi.appendEntry("rspi-memory", { path: a.file, scope: a.scope ?? "project" }); return toolJson({ path: a.file }, "已保存 " + a.file); } });
   pi.registerCommand("memory", { description: "查看或编辑项目记忆", handler: async (args, ctx) => {
     const name = args.trim() || "project.md", cur = readMem(ctx.cwd, name, false); if (!ctx.hasUI) return;
     const upd = await ctx.ui.editor("项目记忆 " + name, cur);
-    if (upd !== undefined && upd !== cur) { writeMem(ctx.cwd, name, false, () => upd); pi.appendEntry("rspi-memory", { path: name }); }
+    if (upd !== undefined && upd !== cur) { await writeMem(ctx.cwd, name, false, () => upd); pi.appendEntry("rspi-memory", { path: name }); }
   } });
 }

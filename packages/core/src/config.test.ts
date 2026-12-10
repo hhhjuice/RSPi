@@ -96,3 +96,26 @@ it("applies valid project over invalid global, reports both bad layers, and isol
   expect(badProjMap.errors.join(" ")).toContain("/map/tiandituStyle");
   expect(badProjMap.config).toMatchObject({ map: goodMap, permissions: { rules }, web: { dataRoots: [join(workspace, "imagery")] } });
 });
+
+it("isolates cache keys between undefined and empty RSPI_WEB_DATA_ROOTS so invalid empty string fails closed", () => {
+  writeGlobal({ web: { dataRoots: ["imagery"] } });
+  const prev = process.env.RSPI_WEB_DATA_ROOTS;
+  try {
+    delete process.env.RSPI_WEB_DATA_ROOTS;
+    const unset = loadConfig({ workspace, agentDir, trusted: true });
+    expect(unset.errors).toEqual([]);
+    expect(unset.config.web.dataRoots).toEqual([join(agentDir, "imagery")]);
+
+    process.env.RSPI_WEB_DATA_ROOTS = "";
+    const empty = loadConfig({ workspace, agentDir, trusted: true });
+    expect(empty.config.web.dataRoots).toEqual([]);
+    expect(empty.errors).toContain("RSPI_WEB_DATA_ROOTS 格式错误");
+
+    delete process.env.RSPI_WEB_DATA_ROOTS;
+    const restored = loadConfig({ workspace, agentDir, trusted: true });
+    expect(restored.errors).toEqual([]);
+    expect(restored.config.web.dataRoots).toEqual([join(agentDir, "imagery")]);
+  } finally {
+    if (prev === undefined) delete process.env.RSPI_WEB_DATA_ROOTS; else process.env.RSPI_WEB_DATA_ROOTS = prev;
+  }
+});

@@ -15,7 +15,15 @@ interface RoleInfo { name: string; description: string; tools: string[]; toolsCs
 interface TaskProgress { agent: string; stepId?: string; status: "pending" | "running" | "done" | "failed"; summary?: string; assets: string[]; tokens?: number; log?: string; }
 
 const builtInRole = (name: string) => [process.argv[1] ? join(dirname(process.argv[1]), "agents", name + ".md") : "", join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "resources", "agents", name + ".md")].filter(Boolean).find((p) => existsSync(p));
-const dirSig = (d: string) => { const s = statSync(d, { bigint: true, throwIfNoEntry: false }); return s ? `${s.ino}:${s.mtimeNs}:${s.ctimeNs}` : "-"; };
+const fileSig = (p: string) => { const s = statSync(p, { bigint: true, throwIfNoEntry: false }); return s ? `${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}` : "-"; };
+function roleDirSig(dir: string): { sig: string; names: string[] } {
+  const ds = statSync(dir, { bigint: true, throwIfNoEntry: false });
+  if (!ds) return { sig: "-", names: [] };
+  let files: string[];
+  try { files = readdirSync(dir).filter((f) => f.endsWith(".md") && SUBAGENT_NAME_RE.test(f.slice(0, -3))).sort(); }
+  catch { return { sig: "err", names: [] }; }
+  return { sig: `${ds.ino}:${ds.mtimeNs}:${ds.ctimeNs}[${files.map((f) => `${f}=${fileSig(join(dir, f))}`).join(",")}]`, names: files.map((f) => f.slice(0, -3)) };
+}
 const roleCache = new Map<string, { sig: string; roles: RoleInfo[] }>();
 
 function loadRole(cwd: string, name: string, trusted: boolean): RoleInfo {
@@ -31,10 +39,10 @@ function loadRole(cwd: string, name: string, trusted: boolean): RoleInfo {
 
 export function listAvailableRoles(cwd: string, trusted: boolean): RoleInfo[] {
   const gDir = join(getAgentDir(), "agents"), pDir = join(cwd, ".pi", "agents");
-  const key = `${cwd}\0${gDir}\0${trusted ? 1 : 0}`, sig = `${dirSig(gDir)}|${trusted ? dirSig(pDir) : "-"}`, hit = roleCache.get(key);
+  const g = roleDirSig(gDir), p = trusted ? roleDirSig(pDir) : { sig: "-", names: [] };
+  const key = `${cwd}\0${gDir}\0${trusted ? 1 : 0}`, sig = `${g.sig}|${p.sig}`, hit = roleCache.get(key);
   if (hit?.sig === sig) return hit.roles;
-  const names = new Set<string>(BUILTIN_SUBAGENT_NAMES);
-  for (const dir of trusted ? [gDir, pDir] : [gDir]) if (existsSync(dir)) try { for (const f of readdirSync(dir)) if (f.endsWith(".md") && SUBAGENT_NAME_RE.test(f.slice(0, -3))) names.add(f.slice(0, -3)); } catch { /* ignore */ }
+  const names = new Set<string>([...BUILTIN_SUBAGENT_NAMES, ...g.names, ...p.names]);
   const roles: RoleInfo[] = [];
   for (const n of [...names].sort((a, b) => a.localeCompare(b))) try { roles.push(loadRole(cwd, n, trusted)); } catch { /* skip invalid */ }
   if (roleCache.size > 16) roleCache.clear();

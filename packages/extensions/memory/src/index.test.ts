@@ -1,13 +1,17 @@
-import { appendFileSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { promisify } from "node:util";
 import { closeLedgers, ledgerPath, openDatabase } from "@rspi/core";
 import { afterEach, expect, test, vi } from "vitest";
 import { extensionHarness, makeTempDirs } from "../../../cli/src/__fixtures__/extension-harness.js";
 import memory from "./index.js";
+import { reflectOnShutdown } from "./reflection.js";
 
 const tmp = makeTempDirs();
-afterEach(() => { vi.unstubAllEnvs(); tmp.clean(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); closeLedgers(); tmp.clean(); });
 
 test("edits headings, blocks traversal, searches project/global memory without creating orphan ~/.rspi/memory/index.db", async () => {
   const cwd = tmp.create("rspi-memory-"), agentDir = join(cwd, "agent");
@@ -100,3 +104,89 @@ test("supports non-FTS5 plain table CJK search, current-session dedupe, and opti
   stream.mockImplementationOnce(() => { throw new Error("offline"); });
   await expect(h2.emit("session_shutdown", { reason: "new" })).resolves.toBeUndefined();
 });
+
+test("upgrades legacy v3 ledger for memory_search, enforces 3s hard timeout in reflection, and serializes concurrent global writes with stale lock recovery", async () => {
+  // 1. Legacy v3 ledger (without memory_entries / memory_history_files) works seamlessly with memory extension
+  const v3Cwd = tmp.create("rspi-mem-v3-");
+  const v3DbPath = ledgerPath(v3Cwd);
+  mkdirSync(join(v3Cwd, ".pi", "rspi"), { recursive: true });
+  const seed = new DatabaseSync(v3DbPath);
+  seed.exec(`
+    CREATE TABLE tasks (task_id TEXT PRIMARY KEY NOT NULL, goal TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('draft','approved','running','done','failed','cancelled')), plan_json TEXT);
+    CREATE TABLE assets (asset_id TEXT PRIMARY KEY NOT NULL, task_id TEXT REFERENCES tasks(task_id), local_path TEXT, composite_hash TEXT, kind TEXT NOT NULL CHECK (kind IN ('raster','vector','image','table','report','other')), data_role TEXT CHECK (data_role IN ('quantitative','categorical','display_only','metadata')), spatial_json TEXT, spectral_json TEXT, produced_by_json TEXT, notes TEXT);
+    CREATE TABLE asset_files (asset_id TEXT NOT NULL REFERENCES assets(asset_id) ON DELETE CASCADE, realpath TEXT NOT NULL, size INTEGER NOT NULL, mtime REAL NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY (asset_id, realpath));
+    CREATE TABLE hash_cache (realpath TEXT NOT NULL, size INTEGER NOT NULL, mtime REAL NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY (realpath, size, mtime));
+    CREATE VIRTUAL TABLE sessions_fts USING fts5(session_id UNINDEXED, entry_id UNINDEXED, content);
+    INSERT INTO sessions_fts(session_id, entry_id, content) VALUES ('old-v3-sess', 'e-v3', 'legacy sentinel 淹没分析');
+    PRAGMA user_version = 3;
+  `);
+  seed.close();
+  const hv3 = extensionHarness(memory, v3Cwd);
+  await hv3.emit("session_start", {});
+  Object.assign(hv3.ctx.sessionManager, { getSessionFile: () => join(v3Cwd, ".pi/sessions/cur.jsonl") });
+  hv3.entries.push({ type: "message", id: "e-new", parentId: null, timestamp: new Date().toISOString(), message: { role: "user", content: "new v4 observation", timestamp: Date.now() } });
+  await hv3.emit("turn_end", {});
+  const oldHits = ((await hv3.run("memory_search", { query: "淹没分析" })).details as { hits: Array<{ sessionId?: string; entryId?: string }> }).hits;
+  expect(oldHits).toContainEqual(expect.objectContaining({ sessionId: "old-v3-sess", entryId: "e-v3" }));
+  const newHits = ((await hv3.run("memory_search", { query: "new v4 observation" })).details as { hits: Array<{ entryId?: string }> }).hits;
+  expect(newHits).toContainEqual(expect.objectContaining({ entryId: "e-new" }));
+
+  // 2. reflectOnShutdown enforces 3s hard Promise.race timeout even when SDK ignores AbortSignal
+  const reflCwd = tmp.create("rspi-reflect-timeout-"), reflAgent = join(reflCwd, "agent");
+  mkdirSync(reflAgent, { recursive: true });
+  writeFileSync(join(reflAgent, "rspi.json"), JSON.stringify({ memory: { reflectOnSessionEnd: true } }));
+  vi.stubEnv("PI_CODING_AGENT_DIR", reflAgent);
+  const hrefl = extensionHarness(memory, reflCwd);
+  let capturedSignal: AbortSignal | undefined;
+  Object.assign(hrefl.ctx, {
+    model: { id: "hang-model", provider: "test" },
+    modelRegistry: {
+      streamSimple: (_m: unknown, _p: unknown, opts: { signal?: AbortSignal }) => {
+        capturedSignal = opts?.signal;
+        return { result: () => new Promise(() => { /* intentionally never resolves even on abort */ }) };
+      },
+    },
+  });
+  Object.assign(hrefl.ctx.sessionManager, { getSessionFile: () => join(reflCwd, ".pi/sessions/c.jsonl") });
+  hrefl.entries.push(
+    { type: "message", id: "u1", parentId: null, timestamp: new Date().toISOString(), message: { role: "user", content: "q", timestamp: Date.now() } },
+    { type: "message", id: "a1", parentId: "u1", timestamp: new Date().toISOString(), message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "a" }], timestamp: Date.now() } } as (typeof hrefl.entries)[number],
+  );
+  vi.useFakeTimers();
+  const pendingRefl = reflectOnShutdown(hrefl.ctx, "quit", () => "");
+  await vi.advanceTimersByTimeAsync(3100);
+  expect(await pendingRefl).toBeUndefined();
+  expect(capturedSignal?.aborted).toBe(true);
+  vi.useRealTimers();
+
+  // 3. Global memory write cleans up stale lock file and prevents cross-process lost updates
+  const globCwd = tmp.create("rspi-glob-lock-"), globAgent = join(globCwd, "agent"), memDir = join(globAgent, "memory");
+  mkdirSync(memDir, { recursive: true });
+  const staleLock = join(memDir, ".write.lock");
+  writeFileSync(staleLock, "999999\n");
+  const past = new Date(Date.now() - 60_000);
+  utimesSync(staleLock, past, past);
+  vi.stubEnv("PI_CODING_AGENT_DIR", globAgent);
+  const hg = extensionHarness(memory, globCwd);
+  await hg.run("memory_write", { scope: "global", file: "user.md", title: "初始", text: "recovered", source: "test" });
+  expect(existsSync(staleLock)).toBe(false);
+  expect(readFileSync(join(memDir, "user.md"), "utf8")).toContain("## 初始");
+
+  const memUrl = new URL("../dist/index.js", import.meta.url).href;
+  const workerScript = `
+    const { default: memory } = await import(process.argv[1]);
+    const [cwd, agentDir, id] = process.argv.slice(2);
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    const tools = new Map();
+    memory({ on() {}, registerCommand() {}, registerTool(t) { tools.set(t.name, t.execute); }, appendEntry() {} });
+    const ctx = { cwd, isProjectTrusted: () => false, hasUI: false, sessionManager: { getBranch: () => [], getEntries: () => [], getSessionId: () => id } };
+    await tools.get("memory_write")("c", { scope: "global", file: "user.md", title: "条目-" + id, text: "内容-" + id, source: "p" + id }, undefined, undefined, ctx);
+  `;
+  const runs = await Promise.allSettled(Array.from({ length: 4 }, (_, i) =>
+    promisify(execFile)(process.execPath, ["--input-type=module", "-e", workerScript, memUrl, globCwd, globAgent, String(i)])));
+  for (const r of runs) if (r.status === "rejected") throw r.reason;
+  const finalUser = readFileSync(join(memDir, "user.md"), "utf8");
+  for (let i = 0; i < 4; i++) expect(finalUser).toContain(`## 条目-${i}`);
+  expect(existsSync(staleLock)).toBe(false);
+  expect(existsSync(join(memDir, "index.db"))).toBe(false);
+}, 15_000);

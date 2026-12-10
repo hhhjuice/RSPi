@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { upsertAsset } from "@rspi/core";
 import { readPlan } from "@rspi/core/tasks";
 import type { Plan, PlanStep, SessionEntry } from "@rspi/protocol";
 import { afterEach, expect, test } from "vitest";
@@ -65,4 +66,30 @@ test("writes report/manifest, starts new tasks on new turns, and preserves usage
   const stale = h.entries.find((e): e is Extract<SessionEntry, { type: "custom" }> => e.type === "custom" && e.customType === "rspi-report")?.data as { taskId: string; path: string; summary: string; artifacts: string[]; updatedAt?: string };
   exportManifest(cwd, readPlan(cwd, first.taskId)!, stale, h.entries, { preserveUsage: true });
   expect(JSON.parse(readFileSync(mPath(first.taskId), "utf8"))).toMatchObject(cur);
+});
+
+test("exportManifest resolves file-path references in plan.inputs/steps with files & sha256 and deduplicates", () => {
+  const cwd = tmp.create("rspi-manifest-paths-");
+  mkdirSync(join(cwd, "inputs"), { recursive: true });
+  writeFileSync(join(cwd, "inputs", "scene.tif"), "raster-bytes");
+  writeFileSync(join(cwd, "inputs", "scene.tfw"), "world-bytes");
+  const registered = upsertAsset(cwd, { localPath: "inputs/scene.tif", dataRole: "quantitative" });
+  const plan: Plan = {
+    taskId: "t-paths",
+    goal: "路径引用溯源",
+    status: "done",
+    inputs: ["inputs/scene.tif", registered.assetId],
+    revisions: [],
+    steps: [{ id: "s1", title: "分析", executor: "main", dependsOn: [], inputs: [join(cwd, "inputs", "scene.tif")], status: "done" }],
+  };
+  const mRel = exportManifest(cwd, plan);
+  const manifest = JSON.parse(readFileSync(join(cwd, mRel), "utf8")) as {
+    assets: Array<{ assetId: string; sha256?: string; files: Array<{ path: string; sha256: string }> }>;
+  };
+  expect(manifest.assets).toHaveLength(1);
+  expect(manifest.assets[0]).toMatchObject({
+    assetId: registered.assetId,
+    sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+  });
+  expect(manifest.assets[0].files).toHaveLength(2);
 });

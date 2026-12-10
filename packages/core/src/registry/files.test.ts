@@ -1,18 +1,20 @@
 import { createHash } from "node:crypto";
+import { closeSync, renameSync, symlinkSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { dirname, join } from "node:path";
+import { Worker } from "node:worker_threads";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { closeLedgers, openDatabase } from "../db/index.js";
-import { getProjectPaths } from "../paths.js";
+import { getProjectPaths, openAssetFd } from "../paths.js";
 import {
-  assetKind, describeFiles, getAsset, getAssetFiles, ledgerPath,
+  assetKind, describeFiles, getAsset, getAssetFiles, isDisplayOnlyRef, ledgerPath,
   listProjectAssets, upsertAsset, upsertAssetAsync, type AssetInput,
 } from "./index.js";
 
 let cwd: string;
 beforeEach(async () => { cwd = await mkdtemp(join(tmpdir(), "rspi-registry-")); });
-afterEach(async () => { closeLedgers(); await rm(cwd, { recursive: true, force: true }); });
+afterEach(async () => { vi.restoreAllMocks(); closeLedgers(); await rm(cwd, { recursive: true, force: true }); });
 
 it("discovers world-file/ENVI/Shapefile companions, ignores .ovr, updates composite hash, and blocks symlink escape", async () => {
   await writeFile(join(cwd, "scene.tif"), "primary");
@@ -99,4 +101,71 @@ it("supports dataRoots, assetKind branches, missing kind guard, and rejects ledg
     const link = dbPath + s; await rm(link, { force: true }); await symlink(dummy, link);
     try { expect(() => ledgerPath(cwd)).toThrow(/无效的账本辅助文件/); } finally { await rm(link, { force: true }); }
   }
+});
+
+it("blocks openAssetFd intermediate symlink TOCTOU, rejects on hashWorker crash without hanging, and catches multi-row display_only refs", async () => {
+  // 1. Intermediate directory symlink replacement between first resolveAssetFile and openSync
+  const base = await mkdtemp(join(tmpdir(), "rspi-toctou-"));
+  try {
+    const dataRoot = join(base, "data"), outside = join(base, "outside"), sub = join(dataRoot, "sub");
+    await mkdir(sub, { recursive: true });
+    await mkdir(outside, { recursive: true });
+    await writeFile(join(sub, "scene.tif"), "inside");
+    await writeFile(join(outside, "scene.tif"), "secret");
+    let swapped = false;
+    const roots = new Proxy([dataRoot], {
+      get(target, prop, receiver) {
+        if (prop === "some") {
+          return (cb: (v: string, i: number, a: string[]) => boolean) => {
+            const ok = target.some(cb);
+            if (ok && !swapped) {
+              swapped = true;
+              renameSync(sub, join(dataRoot, "sub-old"));
+              symlinkSync(outside, sub);
+            }
+            return ok;
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    expect(() => {
+      const fd = openAssetFd(cwd, join(sub, "scene.tif"), roots);
+      closeSync(fd);
+    }).toThrow(/之外|发生变化/);
+    expect(swapped).toBe(true);
+  } finally { await rm(base, { recursive: true, force: true }); }
+
+  // 2. hashInWorker unexpected exit rejects instead of hanging and recovers cleanly on retry
+  const big = Buffer.alloc(9 * 1024 * 1024, 0x42);
+  await writeFile(join(cwd, "big-crash.tif"), big);
+  const postSpy = vi.spyOn(Worker.prototype, "postMessage").mockImplementationOnce(function (this: Worker) {
+    void this.terminate();
+  });
+  await expect(upsertAssetAsync(cwd, { localPath: "big-crash.tif" })).rejects.toThrow(/退出/);
+  postSpy.mockRestore();
+  const recovered = await upsertAssetAsync(cwd, { localPath: "big-crash.tif" });
+  expect(getAssetFiles(cwd, recovered.assetId)[0].sha256).toBe(createHash("sha256").update(big).digest("hex"));
+
+  // 3. upsertAssetAsync rejects if >8 MiB file changes during worker hash
+  const mutPath = join(cwd, "mutating.tif");
+  await writeFile(mutPath, Buffer.alloc(9 * 1024 * 1024, 0x43));
+  const origPost = Worker.prototype.postMessage;
+  const mutSpy = vi.spyOn(Worker.prototype, "postMessage").mockImplementationOnce(function (this: Worker, msg, ...rest) {
+    void writeFile(mutPath, Buffer.alloc(9 * 1024 * 1024 + 7, 0x44)).then(() => origPost.call(this, msg, ...rest));
+  });
+  await expect(upsertAssetAsync(cwd, { localPath: "mutating.tif" })).rejects.toThrow(/发生变化/);
+  mutSpy.mockRestore();
+
+  // 4. isDisplayOnlyRef inspects all matching rows for the same local_path (no LIMIT 1 bypass)
+  await writeFile(join(cwd, "shared.png"), "png-bytes");
+  await writeFile(join(cwd, "view-only.png"), "png-bytes-2");
+  upsertAsset(cwd, { assetId: "a-quant", localPath: "shared.png", kind: "image", dataRole: "quantitative" });
+  upsertAsset(cwd, { assetId: "a-disp", localPath: "shared.png", kind: "image", dataRole: "display_only" });
+  expect(isDisplayOnlyRef(cwd, "shared.png")).toBe("a-disp");
+  expect(isDisplayOnlyRef(cwd, join(cwd, "shared.png"))).toBe("a-disp");
+
+  upsertAsset(cwd, { assetId: "a-q2", localPath: "view-only.png", kind: "image", dataRole: "quantitative" });
+  upsertAsset(cwd, { assetId: "a-gv", localPath: "view-only.png", kind: "image", producedBy: { tool: "geo_view", toolCallId: "v1" } });
+  expect(isDisplayOnlyRef(cwd, "view-only.png")).toBe("a-gv");
 });

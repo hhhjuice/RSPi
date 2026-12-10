@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAsset } from "@rspi/core";
@@ -6,7 +7,7 @@ import { currentPlan, savePlan } from "@rspi/core/tasks";
 import type { Plan } from "@rspi/protocol";
 import { afterEach, expect, test, vi } from "vitest";
 import { extensionHarness, makeTempDirs } from "../../../cli/src/__fixtures__/extension-harness.js";
-import subagent, { boundedText, runChild, SubagentWorkerPool } from "./index.js";
+import subagent, { boundedText, listAvailableRoles, runChild, SubagentWorkerPool } from "./index.js";
 
 const tmp = makeTempDirs(), origArgv1 = process.argv[1];
 afterEach(() => { process.argv[1] = origArgv1; vi.unstubAllEnvs(); tmp.clean(); });
@@ -118,3 +119,113 @@ test("SubagentWorkerPool reuses a warm Pi 1.6.1 AgentSession worker with role/to
     expect(p2.stepDir).toBe("outputs/t2/steps/s2"); expect(p2.append).toContain("Report role");
   } finally { pool.close(); }
 }, 20_000);
+
+test("SubagentWorkerPool rejects immediately on startup exit/abort, drains heavy stderr, and runs full non-probeOnly session with shutdown & model validation", async () => {
+  const root = tmp.create("rspi-warm-hardening-"), agentDir = join(root, "agent"), cwd = join(root, "ws");
+  mkdirSync(agentDir, { recursive: true }); mkdirSync(join(cwd, ".pi", "extensions"), { recursive: true });
+
+  // 1. Startup abnormal exit rejects promptly instead of hanging
+  const crashCli = join(root, "crash-worker.mjs");
+  writeFileSync(crashCli, 'process.stderr.write("worker boot crash\\n"); process.exit(2);');
+  const pool1 = new SubagentWorkerPool(60_000);
+  try {
+    await expect(pool1.run(crashCli, { cwd, agentDir, trusted: false, taskId: "t1", stepId: "s1", stepDir: "outputs/t1/steps/s1", tools: ["read"], rolePrompt: "R", prompt: "hi", maxTurns: 2 }, {})).rejects.toThrow(/worker boot crash|启动失败/);
+  } finally { pool1.close(); }
+
+  // 2. Startup abort via signal rejects cleanly
+  const hangCli = join(root, "hang-worker.mjs");
+  writeFileSync(hangCli, "setInterval(() => {}, 1000);");
+  const pool2 = new SubagentWorkerPool(60_000);
+  try {
+    await expect(pool2.run(hangCli, { cwd, agentDir, trusted: false, taskId: "t1", stepId: "s1", stepDir: "outputs/t1/steps/s1", tools: ["read"], rolePrompt: "R", prompt: "hi", maxTurns: 2 }, { signal: AbortSignal.timeout(150) })).rejects.toThrow(/中止/);
+  } finally { pool2.close(); }
+
+  // 3. Heavy stderr (>128 KiB) never blocks worker pipe
+  const noisyCli = join(root, "noisy-worker.mjs");
+  writeFileSync(noisyCli, `import{createInterface}from"node:readline";process.stdout.write('{"type":"rspi_worker_ready"}\\n');for await(const l of createInterface({input:process.stdin})){if(!l.trim())continue;process.stderr.write("x".repeat(200_000)+"\\n");process.stdout.write(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:"noisy-ok"}],usage:{totalTokens:3}}})+"\\n");process.stdout.write('{"type":"rspi_worker_done","ok":true}\\n');}`);
+  const pool3 = new SubagentWorkerPool(60_000);
+  try {
+    const res = await pool3.run(noisyCli, { cwd, agentDir, trusted: false, taskId: "t1", stepId: "s1", stepDir: "outputs/t1/steps/s1", tools: ["read"], rolePrompt: "R", prompt: "hi", maxTurns: 2 }, {});
+    expect(res.summary).toBe("noisy-ok");
+  } finally { pool3.close(); }
+
+  // 4. Real non-probeOnly execution against local OpenAI-compatible mock server:
+  //    verifies stdout takeover (console.log isolation), message_update omission, :thinkingLevel parsing,
+  //    invalid model rejection, and session_shutdown emission before rspi_worker_done
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+      res.write(`data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", created: 1, model: "test-model", choices: [{ index: 0, delta: { role: "assistant", content: "真实" }, finish_reason: null }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", created: 1, model: "test-model", choices: [{ index: 0, delta: { content: "分析完成" }, finish_reason: null }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", created: 1, model: "test-model", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 12, completion_tokens: 6, total_tokens: 18 } })}\n\n`);
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+  const addr = server.address() as { port: number };
+  writeFileSync(join(agentDir, "models.json"), JSON.stringify({
+    providers: {
+      mocklocal: {
+        baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+        apiKey: "test-key",
+        api: "openai-completions",
+        models: [{ id: "test-model", name: "Test Model", reasoning: true, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192, maxTokens: 1024 }],
+      },
+    },
+  }));
+  const shutdownMarker = join(root, "shutdown.marker");
+  const startMarker = join(root, "start.marker");
+  writeFileSync(join(cwd, ".pi", "extensions", "probe.ts"), `import{writeFileSync}from"node:fs";export default function(pi){pi.on("session_start",()=>{writeFileSync(${JSON.stringify(startMarker)},"started");console.log("STDOUT_NOISE_SHOULD_GO_TO_STDERR");});pi.on("session_shutdown",()=>{writeFileSync(${JSON.stringify(shutdownMarker)},"closed");});}`);
+
+  const cli = fileURLToPath(new URL("../../../cli/dist/bin.js", import.meta.url));
+  const log = join(root, "real-warm.jsonl");
+  const pool4 = new SubagentWorkerPool(60_000);
+  try {
+    // Thinking level suffix parsed via resolveCliModel
+    const probe = await pool4.run(cli, { cwd, agentDir, trusted: true, taskId: "t-p", stepId: "s-p", stepDir: "outputs/t-p/steps/s-p", tools: ["read"], model: "mocklocal/test-model:high", rolePrompt: "Probe", prompt: "hi", maxTurns: 2, probeOnly: true }, {});
+    expect(JSON.parse(probe.summary)).toMatchObject({ model: "mocklocal/test-model", thinkingLevel: "high" });
+
+    // Real prompt execution (probeOnly=false)
+    const real = await pool4.run(cli, { cwd, agentDir, trusted: true, taskId: "t-r", stepId: "s-r", stepDir: "outputs/t-r/steps/s-r", tools: ["read"], model: "mocklocal/test-model:high", rolePrompt: "Analyst", prompt: "请分析", maxTurns: 3 }, { log });
+    expect(real.summary).toContain("真实分析完成");
+    expect(existsSync(startMarker)).toBe(true);
+    expect(existsSync(shutdownMarker)).toBe(true);
+    expect(readFileSync(shutdownMarker, "utf8")).toBe("closed");
+    const logLines = readFileSync(log, "utf8").trim().split("\n");
+    expect(logLines.some((l) => l.includes("STDOUT_NOISE_SHOULD_GO_TO_STDERR"))).toBe(false);
+    const parsedTypes = logLines.map((l) => (JSON.parse(l) as { type: string }).type);
+    expect(parsedTypes).toContain("message_end");
+    expect(parsedTypes).not.toContain("message_update");
+
+    // Explicit invalid model fails loudly instead of silently falling back
+    await expect(pool4.run(cli, { cwd, agentDir, trusted: true, taskId: "t-bad", stepId: "s-bad", stepDir: "outputs/t-bad/steps/s-bad", tools: ["read"], model: "unknown-provider/nonexistent-model", rolePrompt: "Analyst", prompt: "hi", maxTurns: 2 }, {})).rejects.toThrow(/not found|Unknown provider/i);
+  } finally {
+    pool4.close();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+}, 25_000);
+
+test("runChild kills surviving grandchild holding stdio after leader exits, and listAvailableRoles reflects in-place edits immediately", async () => {
+  // 1. Grandchild cleanup when leader exits early leaving stdio held open
+  if (process.platform !== "win32") {
+    const cwd = tmp.create("rspi-grandchild-"), cli = join(cwd, "leader.mjs"), pidFile = join(cwd, "gc.pid");
+    writeFileSync(cli, `import{spawn}from"node:child_process";import{writeFileSync}from"node:fs";const gc=spawn(process.execPath,["-e","setInterval(()=>{},1000)"],{stdio:"inherit"});writeFileSync(${JSON.stringify(pidFile)},String(gc.pid));process.exit(0);`);
+    await expect(runChild({ cli, cwd, args: [], env: {}, maxTurns: 3, idleTimeoutMs: 200 })).rejects.toThrow(/空闲超时/);
+    const gcPid = Number(readFileSync(pidFile, "utf8").trim());
+    expect(gcPid).toBeGreaterThan(0);
+    expect(() => process.kill(gcPid, 0)).toThrow();
+  }
+
+  // 2. listAvailableRoles detects in-place modification of existing role .md files
+  const root = tmp.create("rspi-role-cache-"), agentDir = join(root, "agent"), cwd = join(root, "project");
+  mkdirSync(join(agentDir, "agents"), { recursive: true }); mkdirSync(join(cwd, ".pi", "agents"), { recursive: true });
+  vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+  const roleFile = join(cwd, ".pi", "agents", "custom-role.md");
+  writeFileSync(roleFile, "---\nname: custom-role\ndescription: First version\ntools: read\nmaxTurns: 5\n---\nV1.\n");
+  expect(listAvailableRoles(cwd, true).find((r) => r.name === "custom-role")).toMatchObject({ description: "First version", tools: ["read"], maxTurns: 5 });
+
+  writeFileSync(roleFile, "---\nname: custom-role\ndescription: Updated in-place version\ntools: read,geo_inspect\nmaxTurns: 12\n---\nV2.\n");
+  expect(listAvailableRoles(cwd, true).find((r) => r.name === "custom-role")).toMatchObject({ description: "Updated in-place version", tools: ["read", "geo_inspect"], maxTurns: 12 });
+});

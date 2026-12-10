@@ -2,7 +2,7 @@ import { mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 
-const SCHEMA_VERSION = 3, BUSY_MS = 5000, MAX_POOL = 8;
+const SCHEMA_VERSION = 4, BUSY_MS = 5000, MAX_POOL = 8, MAX_STMTS = 128;
 const EXTRA_DDL = "CREATE INDEX IF NOT EXISTS idx_assets_local_path ON assets(local_path);CREATE INDEX IF NOT EXISTS idx_assets_task_id ON assets(task_id);CREATE TABLE IF NOT EXISTS memory_entries(session TEXT NOT NULL,entry TEXT NOT NULL,fts_row INTEGER NOT NULL,PRIMARY KEY(session,entry)) WITHOUT ROWID;CREATE TABLE IF NOT EXISTS memory_history_files(path TEXT PRIMARY KEY,identity TEXT NOT NULL,bytes INTEGER NOT NULL,mtime REAL NOT NULL,offset INTEGER NOT NULL,session TEXT NOT NULL,anchor TEXT NOT NULL);";
 
 const readVersion = (db: DatabaseSync) => {
@@ -21,6 +21,7 @@ function enableWal(db: DatabaseSync): void {
 }
 
 function tx<T>(db: DatabaseSync, fn: () => T): T {
+  if (db.isTransaction) throw new Error("Nested ledger transaction is not supported");
   db.exec("BEGIN IMMEDIATE");
   try { const r = fn(); db.exec("COMMIT"); return r; } catch (e) { if (db.isTransaction) db.exec("ROLLBACK"); throw e; }
 }
@@ -34,7 +35,9 @@ function migrate(db: DatabaseSync): void {
       catch (e) { if (!(e instanceof Error && e.message === "no such module: fts5")) throw e; db.exec("CREATE TABLE sessions_fts(session_id TEXT,entry_id TEXT,content TEXT)"); }
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     } else if (version < SCHEMA_VERSION) {
-      db.exec(`DROP TABLE IF EXISTS remote_refs;DROP TABLE IF EXISTS transfer_usage;${EXTRA_DDL}INSERT OR IGNORE INTO memory_entries SELECT session_id,entry_id,rowid FROM sessions_fts;PRAGMA user_version = ${SCHEMA_VERSION};`);
+      if (version < 3) db.exec("DROP TABLE IF EXISTS remote_refs;DROP TABLE IF EXISTS transfer_usage;");
+      if (version < 4) db.exec(`${EXTRA_DDL}INSERT OR IGNORE INTO memory_entries SELECT session_id,entry_id,rowid FROM sessions_fts;`);
+      db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     }
   });
 }
@@ -62,12 +65,23 @@ export function withLedger<T>(path: string, readOnly: boolean, fn: (db: Database
   if (slot && (!st || slot.dev !== st.dev || slot.ino !== st.ino || (!readOnly && slot.ro))) { try { slot.db.close(); } catch { /* ignore */ } pool.delete(path); slot = undefined; }
   if (!slot) {
     if (pool.size >= MAX_POOL) { const k = pool.keys().next().value!; try { pool.get(k)?.db.close(); } catch { /* ignore */ } pool.delete(k); }
-    const db = openDatabase(path, { readOnly }), s = statSync(path);
-    slot = { db, dev: s.dev, ino: s.ino, ro: readOnly, sv: Number(db.prepare("PRAGMA schema_version").get()?.schema_version ?? 0), stmts: new Map() };
+    const db = openDatabase(path, { readOnly });
+    try {
+      const s = statSync(path);
+      slot = { db, dev: s.dev, ino: s.ino, ro: readOnly, sv: Number(db.prepare("PRAGMA schema_version").get()?.schema_version ?? 0), stmts: new Map() };
+    } catch (e) { try { db.close(); } catch { /* ignore */ } throw e; }
     pool.set(path, slot); if (!hooked) { hooked = true; process.once("exit", closeLedgers); }
   }
   const sv = Number(slot.db.prepare("PRAGMA schema_version").get()?.schema_version ?? 0);
   if (sv !== slot.sv) { slot.stmts.clear(); slot.sv = sv; }
-  return fn(slot.db, (sql) => slot!.stmts.get(sql) ?? (slot!.stmts.set(sql, slot!.db.prepare(sql)), slot!.stmts.get(sql)!));
+  return fn(slot.db, (sql) => {
+    let cached = slot!.stmts.get(sql);
+    if (!cached) {
+      if (slot!.stmts.size >= MAX_STMTS) slot!.stmts.clear();
+      cached = slot!.db.prepare(sql);
+      slot!.stmts.set(sql, cached);
+    }
+    return cached;
+  });
 }
 export const withTx = <T>(path: string, fn: (db: DatabaseSync, stmt: (sql: string) => StatementSync) => T): T => withLedger(path, false, (db, s) => tx(db, () => fn(db, s)));

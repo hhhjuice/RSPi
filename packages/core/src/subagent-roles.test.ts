@@ -33,6 +33,12 @@ describe("STATIC_TOOL_CATALOG & subagent-roles", () => {
     expect(parseSubagentMarkdown("---\nname: block-agent\ntools:\n  - read # inspect\n  - geo_view\n---\nPrompt")).toMatchObject({
       name: "block-agent", tools: ["read", "geo_view"], maxTurns: 30,
     });
+    expect(parseSubagentMarkdown("---\nname: multiline-agent\ndescription: |\n  第一行说明\n  第二行说明\ntools:\n  - read\n  - geo_*\n---\nPrompt body")).toMatchObject({
+      name: "multiline-agent", description: "第一行说明\n第二行说明", tools: ["read", "geo_*"], maxTurns: 30, prompt: "Prompt body",
+    });
+    expect(parseSubagentMarkdown('---\nname: quoted-comma\ndescription: "A, B: C"\ntools: ["read", "geo_*"]\n---\nBody')).toMatchObject({
+      name: "quoted-comma", description: "A, B: C", tools: ["read", "geo_*"],
+    });
   });
 
   it.each([
@@ -42,5 +48,6 @@ describe("STATIC_TOOL_CATALOG & subagent-roles", () => {
     () => serializeSubagentMarkdown({ name: "bad-hi", description: "b", tools: ["read"], maxTurns: 999, prompt: "hi" }),
     () => parseSubagentMarkdown("---\nname: mismatch\ntools: read\n---\nHello", "expected"),
     () => parseSubagentMarkdown("---\nname: empty\ntools: read\n---\n   "),
+    () => parseSubagentMarkdown('---\nname: bad-comma\ntools: ["read,geo_*"]\n---\nHello'),
   ])("rejects invalid role definitions (%#)", (fn) => expect(fn).toThrow());
 });

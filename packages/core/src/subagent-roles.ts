@@ -1,3 +1,5 @@
+import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
+
 export const BUILTIN_SUBAGENT_NAMES = ["data-inspector", "rs-analyst", "reporter"] as const;
 export type BuiltinSubagentName = (typeof BUILTIN_SUBAGENT_NAMES)[number];
 export const SUBAGENT_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/, SUBAGENT_TOOL_RE = /^[a-zA-Z0-9_* -]+$/;
@@ -17,29 +19,6 @@ export function normalizeSubagentTools(input: unknown): string[] {
   return out;
 }
 
-function unquote(raw: string): string {
-  const s = raw.trim(), dq = /^"((?:\\.|[^"\\])*)"(?:\s+#.*)?$/.exec(s), sq = /^'((?:''|[^'])*)'(?:\s+#.*)?$/.exec(s);
-  if (dq) try { return String(JSON.parse(`"${dq[1]}"`)); } catch { return dq[1]; }
-  return sq ? sq[1].replaceAll("''", "'") : s.replace(/\s+#.*$/, "").trim();
-}
-
-function parseFm(src: string): { fields: Record<string, unknown>; body: string } {
-  const norm = src.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n"), m = /^---\n([\s\S]*?)\n---(?:\n|$)([\s\S]*)$/.exec(norm);
-  if (!m) return { fields: {}, body: norm };
-  const fields: Record<string, unknown> = {}; let listKey: string | undefined;
-  for (const line of m[1].split("\n")) {
-    if (/^\s*(?:#.*)?$/.test(line)) continue;
-    const item = /^\s+-\s+(.+)$/.exec(line), kv = /^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/.exec(line);
-    if (item && listKey) { (fields[listKey] as string[]).push(unquote(item[1])); continue; }
-    if (!kv) continue;
-    const [, k, rest] = kv, v = rest.trim();
-    if (!v) { listKey = k; fields[k] = []; }
-    else if (v.startsWith("[")) { listKey = undefined; const inn = v.replace(/\s+#.*$/, "").trim().replace(/^\[|\]$/g, ""); fields[k] = inn ? inn.split(",").map(unquote).filter(Boolean) : []; }
-    else { listKey = undefined; fields[k] = unquote(v); }
-  }
-  return { fields, body: m[2] };
-}
-
 function validate(role: SubagentRoleDefinition, opts: { expected?: string; cap?: boolean } = {}): SubagentRoleDefinition {
   const name = role.name.trim(), tools = normalizeSubagentTools(role.tools), model = role.model?.trim() || undefined;
   if (!SUBAGENT_NAME_RE.test(name)) throw new Error("无效的角色名称");
@@ -53,8 +32,11 @@ function validate(role: SubagentRoleDefinition, opts: { expected?: string; cap?:
 }
 
 export function parseSubagentMarkdown(source: string, expectedName?: string): SubagentRoleDefinition {
-  const { fields: f, body } = parseFm(source);
-  const maxTurns = f.maxTurns == null || (Array.isArray(f.maxTurns) && !f.maxTurns.length) ? SUBAGENT_DEFAULT_MAX_TURNS : Number(f.maxTurns);
+  const { frontmatter: raw, body } = parseFrontmatter<Record<string, unknown>>(source);
+  const f = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const maxTurns = f.maxTurns == null || (Array.isArray(f.maxTurns) && !f.maxTurns.length)
+    ? SUBAGENT_DEFAULT_MAX_TURNS
+    : typeof f.maxTurns === "boolean" ? Number.NaN : Number(f.maxTurns);
   return validate({ name: typeof f.name === "string" ? f.name : "", description: typeof f.description === "string" ? f.description : "", tools: normalizeSubagentTools(f.tools), model: typeof f.model === "string" ? f.model : undefined, maxTurns, prompt: body }, { expected: expectedName });
 }
 

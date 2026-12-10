@@ -39,17 +39,18 @@ export function savePlan(pi: EntryWriter, ctx: TaskContext, plan: Plan): Plan {
   const dir = getTaskDir(ctx.cwd, plan.taskId);
   projectDirectory(ctx.cwd, relative(ctx.cwd, dir));
   projectDirectory(ctx.cwd, ".pi/rspi");
-  return withTx(ledgerPath(ctx.cwd), (_, s) => {
+  const { json, statusChanged } = withTx(ledgerPath(ctx.cwd), (_, s) => {
     const prev = s("SELECT status,plan_json FROM tasks WHERE task_id=?").get(plan.taskId), expected = snapshots.get(plan);
     if (expected !== undefined && expected !== prev?.plan_json) throw new Error("计划已更新，请读取最新步骤后重试");
     const json = JSON.stringify(plan, null, 2);
     s("INSERT INTO tasks(task_id,goal,status,plan_json) VALUES(?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET goal=excluded.goal,status=excluded.status,plan_json=excluded.plan_json").run(plan.taskId, plan.goal, plan.status, json);
     writeProjectFile(ctx.cwd, relative(ctx.cwd, join(dir, "plan.json")), json);
-    snapshots.set(plan, json);
-    if (prev?.status !== plan.status) pi.appendEntry("rspi-task", { taskId: plan.taskId, goal: plan.goal, status: plan.status });
-    pi.appendEntry("rspi-plan", plan);
-    return plan;
+    return { json, statusChanged: prev?.status !== plan.status };
   });
+  snapshots.set(plan, json);
+  if (statusChanged) pi.appendEntry("rspi-task", { taskId: plan.taskId, goal: plan.goal, status: plan.status });
+  pi.appendEntry("rspi-plan", plan);
+  return plan;
 }
 
 export function ensureTask(pi: EntryWriter, ctx: TaskContext, goal: string): Plan {

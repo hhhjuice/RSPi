@@ -1,7 +1,10 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { configFor, confirmPermission, findLastCustomEntry, permissionFor, planningAllowsTool, sessionPlanningReadOnly, sessionYolo, setSessionYolo } from "@rspi/core";
 
-const YOLO_MODES: Record<string, boolean> = { on: true, yolo: true, true: true, "1": true, off: false, default: false, false: false, "0": false };
+const YOLO_MODES = new Map<string, boolean>([
+  ["on", true], ["yolo", true], ["true", true], ["1", true],
+  ["off", false], ["default", false], ["false", false], ["0", false],
+]);
 
 export default function permission(pi: ExtensionAPI) {
   pi.on("session_start", (_, ctx) => {
@@ -12,7 +15,7 @@ export default function permission(pi: ExtensionAPI) {
 
   pi.registerCommand("yolo", { description: "切换本会话的免审批模式", handler: async (args, ctx) => {
     if (!ctx.hasUI || process.env.RSPI_SUBAGENT === "1") return;
-    const norm = args.trim().toLowerCase(), yolo = !norm ? !sessionYolo(ctx.sessionManager) : YOLO_MODES[norm];
+    const norm = args.trim().toLowerCase(), yolo = !norm ? !sessionYolo(ctx.sessionManager) : YOLO_MODES.get(norm);
     if (yolo === undefined) return void ctx.ui.notify("无效的权限模式参数，请使用 default 或 yolo", "warning");
     const changed = sessionYolo(ctx.sessionManager) !== yolo;
     setSessionYolo(ctx.sessionManager, yolo);

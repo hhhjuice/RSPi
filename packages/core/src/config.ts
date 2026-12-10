@@ -30,7 +30,7 @@ const sigOf = (p: string) => { const s = statSync(p, { bigint: true, throwIfNoEn
 
 export function loadConfig({ workspace, trusted, agentDir = getAgentDir() }: ConfigOptions): { config: RspiConfig; errors: string[] } {
   const files = trusted === true ? [join(agentDir, "rspi.json"), getProjectPaths(workspace).configPath] : [join(agentDir, "rspi.json")];
-  const runtimeRoots = process.env.RSPI_WEB_DATA_ROOTS, key = `${files.join("\0")}\0${runtimeRoots ?? ""}`, sig = files.map(sigOf).join("|"), hit = cache.get(key);
+  const runtimeRoots = process.env.RSPI_WEB_DATA_ROOTS, key = `${files.join("\0")}\0${runtimeRoots === undefined ? "u" : "s:" + runtimeRoots}`, sig = files.map(sigOf).join("|"), hit = cache.get(key);
   if (hit?.sig === sig) return { config: structuredClone(hit.config), errors: [...hit.errors] };
   const errors: string[] = []; let config = defaultConfig();
   for (const path of files) {

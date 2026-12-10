@@ -78,3 +78,14 @@ it("handles RPC confirmation, persisted /yolo session restore, and ignores yolo 
   expect(await h.emit("tool_call", { toolName: "write", input: { path: "outputs/t1/steps/s1/x" } })).toBeUndefined();
   expect(await h.emit("tool_call", { toolName: "edit", input: { path: "outputs/t1/steps/s2/x" } })).toMatchObject({ block: true });
 });
+
+it("rejects prototype-chain keys in /yolo without enabling yolo or persisting entries", async () => {
+  const h = extensionHarness(permission, cwd), ev = { toolName: "bash", input: { command: "date" } };
+  h.ui.confirm.mockResolvedValue(false);
+  for (const key of ["constructor", "__proto__", "toString", "valueOf", "hasOwnProperty"]) {
+    await h.command("yolo", key);
+    expect(h.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("无效的权限模式参数"), "warning");
+    expect(h.entries.filter((e) => e.type === "custom" && e.customType === "rspi-permission")).toHaveLength(0);
+    expect(await h.emit("tool_call", ev)).toMatchObject({ block: true });
+  }
+});

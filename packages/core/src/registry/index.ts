@@ -32,34 +32,57 @@ function expectedCompanions(main: string): Set<string> {
   return new Set(raw.map((n) => n.toLowerCase()));
 }
 
-const dirCache = new Map<string, { sig: string; files: Map<string, string> }>();
+interface DeferredFile { path: string; size: number; mtime: number; dev: bigint; ino: bigint; sizeBig: bigint; mtimeNs: bigint; }
+interface HashWorkerSlot { worker: Worker; pending: Map<number, [((h: string) => void), ((e: Error) => void)]>; }
+const dirCache = new Map<string, { sig: string; files: Map<string, string[]> }>();
 function cachedDir(dir: string) {
   const s = statSync(dir, { bigint: true }), sig = `${s.ino}:${s.mtimeNs}:${s.ctimeNs}`, hit = dirCache.get(dir);
   if (hit?.sig === sig) return hit.files;
-  const files = new Map(readdirSync(dir).map((n) => [n.toLowerCase(), join(dir, n)]));
+  const files = new Map<string, string[]>();
+  for (const n of readdirSync(dir)) {
+    const k = n.toLowerCase(), list = files.get(k);
+    if (list) list.push(join(dir, n)); else files.set(k, [join(dir, n)]);
+  }
   if (dirCache.size > 64) dirCache.clear();
   dirCache.set(dir, { sig, files });
   return files;
 }
 
-const WORKER_SRC = `import{parentPort}from"node:worker_threads";import{createHash}from"node:crypto";import{closeSync,constants,fstatSync,openSync,readSync}from"node:fs";const b=Buffer.allocUnsafe(1<<20);parentPort.on("message",({id,path,size,mtime})=>{try{const fd=openSync(path,constants.O_RDONLY|constants.O_NONBLOCK|constants.O_NOFOLLOW);try{const s=fstatSync(fd);if(!s.isFile()||s.size!==size||s.mtimeMs!==mtime)throw new Error("资产在读取过程中发生变化");const h=createHash("sha256");for(let n;(n=readSync(fd,b))>0;)h.update(b.subarray(0,n));const a=fstatSync(fd);if(a.size!==s.size||a.mtimeMs!==s.mtimeMs)throw new Error("资产在读取过程中发生变化");parentPort.postMessage({id,sha256:h.digest("hex")});}finally{closeSync(fd);}}catch(e){parentPort.postMessage({id,error:e instanceof Error?e.message:String(e)});}});`;
-let hashWorker: Worker | undefined, hashSeq = 0, workerIdle: NodeJS.Timeout | undefined;
-const hashPending = new Map<number, [((h: string) => void), ((e: Error) => void)]>();
+const WORKER_SRC = `import{parentPort}from"node:worker_threads";import{createHash}from"node:crypto";import{closeSync,constants,fstatSync,openSync,readSync}from"node:fs";const b=Buffer.allocUnsafe(1<<20);parentPort.on("message",({id,path,dev,ino,size,mtimeNs})=>{try{const fd=openSync(path,constants.O_RDONLY|constants.O_NONBLOCK|constants.O_NOFOLLOW);try{const s=fstatSync(fd,{bigint:true});if(!s.isFile()||s.dev!==dev||s.ino!==ino||s.size!==size||s.mtimeNs!==mtimeNs)throw new Error("资产在读取过程中发生变化");const h=createHash("sha256");for(let n;(n=readSync(fd,b))>0;)h.update(b.subarray(0,n));const a=fstatSync(fd,{bigint:true});if(a.dev!==s.dev||a.ino!==s.ino||a.size!==s.size||a.mtimeNs!==s.mtimeNs)throw new Error("资产在读取过程中发生变化");parentPort.postMessage({id,sha256:h.digest("hex")});}finally{closeSync(fd);}}catch(e){parentPort.postMessage({id,error:e instanceof Error?e.message:String(e)});}});`;
+let hashWorker: HashWorkerSlot | undefined, hashSeq = 0, workerIdle: NodeJS.Timeout | undefined;
 
-function hashInWorker(path: string, size: number, mtime: number): Promise<string> {
+function hashInWorker(f: DeferredFile): Promise<string> {
   clearTimeout(workerIdle);
+  workerIdle = undefined;
   if (!hashWorker) {
-    hashWorker = new Worker(WORKER_SRC, { eval: true });
-    hashWorker.on("message", (m: { id: number; sha256?: string; error?: string }) => {
-      const p = hashPending.get(m.id); hashPending.delete(m.id);
+    const worker = new Worker(WORKER_SRC, { eval: true });
+    const pending = new Map<number, [((h: string) => void), ((e: Error) => void)]>();
+    const slot: HashWorkerSlot = { worker, pending };
+    const failAll = (err: Error) => {
+      if (hashWorker === slot) { hashWorker = undefined; clearTimeout(workerIdle); workerIdle = undefined; }
+      for (const p of pending.values()) p[1](err);
+      pending.clear();
+    };
+    worker.on("message", (m: { id: number; sha256?: string; error?: string }) => {
+      const p = pending.get(m.id); pending.delete(m.id);
       if (p) m.error ? p[1](new Error(m.error)) : p[0](m.sha256!);
-      if (!hashPending.size) { hashWorker?.unref(); workerIdle = setTimeout(() => { void hashWorker?.terminate(); hashWorker = undefined; }, 60_000).unref(); }
+      if (!pending.size && hashWorker === slot) {
+        worker.unref();
+        workerIdle = setTimeout(() => { if (hashWorker === slot) { hashWorker = undefined; void worker.terminate(); } }, 60_000).unref();
+      }
     });
-    hashWorker.on("error", (e) => { for (const p of hashPending.values()) p[1](e); hashPending.clear(); hashWorker = undefined; });
-    hashWorker.unref();
+    worker.on("error", failAll);
+    worker.on("exit", (code) => failAll(new Error(`哈希工作线程异常退出 (${code})`)));
+    worker.unref();
+    hashWorker = slot;
   }
-  const id = ++hashSeq; hashWorker.ref();
-  return new Promise((res, rej) => { hashPending.set(id, [res, rej]); hashWorker!.postMessage({ id, path, size, mtime }); });
+  const slot = hashWorker, id = ++hashSeq;
+  slot.worker.ref();
+  return new Promise((res, rej) => {
+    slot.pending.set(id, [res, rej]);
+    try { slot.worker.postMessage({ id, path: f.path, dev: f.dev, ino: f.ino, size: f.sizeBig, mtimeNs: f.mtimeNs }); }
+    catch (e) { slot.pending.delete(id); rej(e instanceof Error ? e : new Error(String(e))); }
+  });
 }
 
 const saveHash = (db: DatabaseSync, p: string, sz: number, mt: number, h: string) => {
@@ -67,13 +90,17 @@ const saveHash = (db: DatabaseSync, p: string, sz: number, mt: number, h: string
   db.prepare("INSERT OR REPLACE INTO hash_cache VALUES(?,?,?,?)").run(p, sz, mt, h);
 };
 
-function readOrHashFd(db: DatabaseSync, cwd: string, path: string, roots: readonly string[], defer: boolean): FileRec | { path: string; size: number; mtime: number } {
+function readOrHashFd(db: DatabaseSync, cwd: string, path: string, roots: readonly string[], defer: boolean): FileRec | DeferredFile {
   const fd = openAssetFd(cwd, path, roots);
   try {
     const b = fstatSync(fd); if (!b.isFile()) throw new Error("资产需要普通文件");
     const hit = db.prepare("SELECT sha256 FROM hash_cache WHERE realpath=? AND size=? AND mtime=?").get(path, b.size, b.mtimeMs)?.sha256?.toString();
     if (hit) return { path, hash: hit, size: b.size, mtime: b.mtimeMs };
-    if (defer && b.size > SYNC_HASH_LIMIT) return { path, size: b.size, mtime: b.mtimeMs };
+    if (defer && b.size > SYNC_HASH_LIMIT) {
+      const bs = fstatSync(fd, { bigint: true });
+      if (!bs.isFile() || Number(bs.size) !== b.size) throw new Error("资产在读取过程中发生变化");
+      return { path, size: b.size, mtime: b.mtimeMs, dev: bs.dev, ino: bs.ino, sizeBig: bs.size, mtimeNs: bs.mtimeNs };
+    }
     const dig = createHash("sha256");
     for (let n; (n = readSync(fd, CHUNK)) > 0; ) dig.update(CHUNK.subarray(0, n));
     const a = fstatSync(fd); if (a.size !== b.size || a.mtimeMs !== b.mtimeMs) throw new Error("资产在读取过程中发生变化");
@@ -84,7 +111,7 @@ function readOrHashFd(db: DatabaseSync, cwd: string, path: string, roots: readon
 
 function resolveCandidates(cwd: string, path: string, roots: readonly string[], extra: string[] = []) {
   const main = resolveAssetFile(cwd, path, roots), exp = expectedCompanions(main), dir = exp.size ? cachedDir(dirname(main)) : undefined;
-  const found = [...exp].flatMap((n) => (dir?.has(n) ? [dir.get(n)!] : []));
+  const found = [...exp].flatMap((n) => dir?.get(n) ?? []);
   return { main, sidecars: [...new Set([...found, ...extra].filter((p) => extname(p).toLowerCase() !== ".ovr").map((p) => resolveAssetFile(cwd, p, roots)))].filter((p) => p !== main).sort() };
 }
 const toFileSet = (main: string, sidecars: string[], files: FileRec[]) => ({ files, set: { main, companions: sidecars, compositeHash: createHash("sha256").update(files.map((f) => f.hash).join("")).digest("hex") } as FileSet });
@@ -146,10 +173,18 @@ export const getAsset = (cwd: string, ref: string): GeoAsset | undefined => read
 
 export function isDisplayOnlyRef(cwd: string, val: string, roots: readonly string[] = []): string | undefined {
   return readLedger(cwd, (_, s) => {
-    const chk = (r?: Record<string, unknown>) => (r && (r.data_role === "display_only" || (r.produced_by_json && JSON.parse(String(r.produced_by_json)).tool === "geo_view")) ? String(r.asset_id) : undefined);
-    const exact = chk(s("SELECT asset_id,data_role,produced_by_json FROM assets WHERE asset_id=? OR local_path=? LIMIT 1").get(val, val) as Record<string, unknown> | undefined);
+    const chk = (rows: Record<string, unknown>[]) => {
+      for (const r of rows) {
+        if (r.data_role === "display_only") return String(r.asset_id);
+        if (r.produced_by_json) try { if (JSON.parse(String(r.produced_by_json)).tool === "geo_view") return String(r.asset_id); } catch { /* ignore */ }
+      }
+    };
+    const exact = chk(s("SELECT asset_id,data_role,produced_by_json FROM assets WHERE (asset_id=? OR local_path=?) AND (data_role='display_only' OR produced_by_json LIKE '%geo_view%')").all(val, val) as Record<string, unknown>[]);
     if (exact || !val || val.includes("\0") || val.length >= 4096 || !statSync(resolve(cwd, val), { throwIfNoEntry: false })?.isFile()) return exact;
-    try { const res = resolveAssetFile(cwd, resolve(cwd, val), roots); return chk(s("SELECT asset_id,data_role,produced_by_json FROM assets WHERE local_path IN (?,?) LIMIT 1").get(res, storedPath(cwd, res)) as Record<string, unknown> | undefined); } catch { return; }
+    try {
+      const res = resolveAssetFile(cwd, resolve(cwd, val), roots);
+      return chk(s("SELECT asset_id,data_role,produced_by_json FROM assets WHERE local_path IN (?,?) AND (data_role='display_only' OR produced_by_json LIKE '%geo_view%')").all(res, storedPath(cwd, res)) as Record<string, unknown>[]);
+    } catch { return; }
   });
 }
 
@@ -179,11 +214,21 @@ export async function upsertAssetAsync(cwd: string, data: AssetInput | LocalInpu
   let inspected: { files: FileRec[]; set: FileSet } | undefined;
   if (data.localPath) {
     const { main, sidecars } = resolveCandidates(cwd, data.localPath, roots, data.companions), files: FileRec[] = [];
+    let usedWorker = false;
     for (const p of [main, ...sidecars]) {
       const r = withLedger(path, false, (db) => readOrHashFd(db, cwd, p, roots, true));
       if ("hash" in r) files.push(r);
-      else { const hash = await hashInWorker(r.path, r.size, r.mtime); withLedger(path, false, (db) => saveHash(db, r.path, r.size, r.mtime, hash)); files.push({ ...r, hash }); }
+      else {
+        usedWorker = true;
+        const hash = await hashInWorker(r);
+        const verified = resolveAssetFile(cwd, r.path, roots), vs = statSync(verified, { bigint: true });
+        if (verified !== r.path || !vs.isFile() || vs.dev !== r.dev || vs.ino !== r.ino || vs.size !== r.sizeBig || vs.mtimeNs !== r.mtimeNs)
+          throw new Error("资产在读取过程中发生变化");
+        withLedger(path, false, (db) => saveHash(db, r.path, r.size, r.mtime, hash));
+        files.push({ path: r.path, size: r.size, mtime: r.mtime, hash });
+      }
     }
+    if (usedWorker && resolveAssetFile(cwd, data.localPath, roots) !== main) throw new Error("资产在读取过程中发生变化");
     inspected = toFileSet(main, sidecars, files);
   }
   return commitUpsert(path, cwd, data, inspected);

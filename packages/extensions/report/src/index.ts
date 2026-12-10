@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { findLastCustomEntry, getAsset, listAssetsWithFiles, listProjectAssets, resolveAssetFile, stringEnum, upsertAssetAsync } from "@rspi/core";
+import { findLastCustomEntry, getAsset, getAssetFiles, listAssetsWithFiles, listProjectAssets, resolveAssetFile, stringEnum, upsertAssetAsync } from "@rspi/core";
 import { getTaskDir, writeProjectFile } from "@rspi/core/paths";
 import { currentPlan, ensureTask, readPlan, savePlan } from "@rspi/core/tasks";
 import type { GeoAsset, Plan, SessionEntry } from "@rspi/protocol";
@@ -34,7 +34,15 @@ export function exportManifest(cwd: string, plan: Plan, report?: Report, entries
   const prior = preserveUsage ? saved?.metrics : undefined, parent = mainUsage(entries, plan.taskId);
   const childTok = plan.steps.filter((s) => s.executor !== "main").reduce((n, s) => n + (s.metrics?.tokens ?? 0), 0);
   const refs = [...new Set([...plan.inputs, ...plan.steps.flatMap((s) => [...(s.inputs ?? []), ...(s.result?.assets ?? [])])])];
-  const assets = listAssetsWithFiles(cwd, refs, plan.taskId), metrics = plan.steps.flatMap((s) => (s.metrics ? [s.metrics] : []));
+  const byId = new Map(listAssetsWithFiles(cwd, refs, plan.taskId).map((a) => [a.assetId, a]));
+  for (const ref of refs) {
+    if (byId.has(ref)) continue;
+    const asset = getAsset(cwd, ref);
+    if (!asset || byId.has(asset.assetId)) continue;
+    const files = getAssetFiles(cwd, asset.assetId);
+    byId.set(asset.assetId, { ...asset, sha256: files[0]?.sha256, files });
+  }
+  const assets = [...byId.values()], metrics = plan.steps.flatMap((s) => (s.metrics ? [s.metrics] : []));
   const starts = metrics.flatMap((m) => (m.startedAt ? [m.startedAt] : [])).sort(), ends = metrics.flatMap((m) => (m.endedAt ? [m.endedAt] : [])).sort();
   const totalTok = parent.retiredChildTokens + (parent.models.length ? parent.tokens + childTok : metrics.reduce((n, m) => n + (m.tokens ?? 0), 0));
   writeProjectFile(cwd, path, JSON.stringify({

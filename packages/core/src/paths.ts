@@ -52,7 +52,7 @@ export function resolveAssetFile(cwd: string, path: string, dataRoots: readonly 
 export function openAssetFd(cwd: string, path: string, dataRoots: readonly string[]): number {
   const canonical = resolveAssetFile(cwd, path, dataRoots), fd = openSync(canonical, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   try {
-    const seen = fstatSync(fd), checked = lstatSync(canonical);
+    const seen = fstatSync(fd), checked = statSync(resolveAssetFile(cwd, path, dataRoots));
     if (!seen.isFile() || seen.dev !== checked.dev || seen.ino !== checked.ino) throw new Error("资产在打开期间发生变化");
     return fd;
   } catch (e) { closeSync(fd); throw e; }
