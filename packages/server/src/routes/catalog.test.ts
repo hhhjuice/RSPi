@@ -61,3 +61,21 @@ test("支持冷会话重命名、归档持久化与永久删除，且不破坏 P
   expect(await catalog.sessions(project)).toEqual([]);
   await expect(catalog.session(session.id)).rejects.toMatchObject({ status: 404 });
 });
+
+test("Catalog.sessions() 并发冷读不返回空列表且同 tick 新增文件立即可见", async () => {
+  const project = await catalog.register(root, "并发测试");
+  const s1 = await catalog.createSession(project, "会话1");
+  const s2 = await catalog.createSession(project, "会话2");
+  const fresh = new Catalog(join(dir, "agent"));
+  const [lists, found] = await Promise.all([
+    Promise.all(Array.from({ length: 12 }, () => fresh.sessions(project))),
+    Promise.all([fresh.session(s1.id), fresh.session(s2.id)]),
+  ]);
+  for (const list of lists) expect(list.map((s) => s.id).sort()).toEqual([s1.id, s2.id].sort());
+  expect(found.map((s) => s.id)).toEqual([s1.id, s2.id]);
+
+  // Write a brand-new .jsonl immediately without waiting for directory mtime tick
+  const extra = join(root, ".pi/sessions", "extra.jsonl");
+  await writeFile(extra, JSON.stringify({ type: "session", version: 3, id: "same-tick", cwd: root, timestamp: "2026-01-01T00:00:00Z" }) + "\n");
+  expect((await fresh.sessions(project)).map((s) => s.id)).toContain("same-tick");
+});

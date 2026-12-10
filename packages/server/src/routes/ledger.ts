@@ -9,28 +9,10 @@ import { HTTPException } from "hono/http-exception";
 import { contains, fileError, openAllowedFile, resolveAllowedFile } from "../files/paths.js";
 import { cachedView } from "../views/cache.js";
 
-const dbPool = new Map<string, { db: DatabaseSync; ino: bigint }>();
-const closeDb = (p: string) => { const e = dbPool.get(p); if (e) { dbPool.delete(p); try { e.db.close(); } catch {} } };
+const MAX_DB_POOL = 16;
 const optional = async <T>(op: () => Promise<T>) => {
   try { return await op(); } catch (e) { if (e instanceof HTTPException && e.status === 404) return; throw e; }
 };
-
-async function queryLedger<T>(root: string, read: (db: DatabaseSync) => T): Promise<T | undefined> {
-  const path = await optional(() => resolveAllowedFile(root, getProjectPaths(root).dbPath));
-  if (!path) return;
-  for (const s of ["-shm", "-wal", "-journal"]) {
-    const info = await lstat(path + s).catch((e: NodeJS.ErrnoException) => { if (e.code !== "ENOENT") throw e; });
-    if (info?.isSymbolicLink()) { closeDb(path); throw new HTTPException(403, { message: "无效的账本辅助文件" }); }
-  }
-  const st = await lstat(path, { bigint: true });
-  let entry = dbPool.get(path);
-  if (entry && entry.ino !== st.ino) { closeDb(path); entry = undefined; }
-  entry ??= (() => { const e = { db: openDatabase(path, { readOnly: true }), ino: st.ino }; dbPool.set(path, e); return e; })();
-  try {
-    entry.db.exec("BEGIN");
-    try { return read(entry.db); } finally { entry.db.exec("COMMIT"); }
-  } catch (e) { closeDb(path); throw e; }
-}
 
 const taskDoc = (root: string, dir: string, name: string) => optional(async () => {
   const { handle } = await openAllowedFile(root, join(dir, name));
@@ -56,6 +38,37 @@ function viewOptions(mode: "window" | "overview", q: Record<string, string>): Vi
 }
 
 export function ledgerRoutes(getProject: (id: string) => Promise<Project>, dataRoots: readonly string[], shutdown?: AbortSignal): Hono {
+  const dbPool = new Map<string, { db: DatabaseSync; dev: bigint; ino: bigint }>();
+  const closeDb = (p: string) => { const e = dbPool.get(p); if (e) { dbPool.delete(p); try { e.db.close(); } catch {} } };
+  async function queryLedger<T>(root: string, read: (db: DatabaseSync) => T): Promise<T | undefined> {
+    const rawDbPath = getProjectPaths(root).dbPath;
+    const path = await optional(() => resolveAllowedFile(root, rawDbPath));
+    if (!path) {
+      closeDb(rawDbPath);
+      const canonicalRoot = await realpath(root).catch(() => undefined);
+      if (canonicalRoot) closeDb(getProjectPaths(canonicalRoot).dbPath);
+      return;
+    }
+    for (const s of ["-shm", "-wal", "-journal"]) {
+      const info = await optional(() => lstat(path + s).catch(fileError));
+      if (info?.isSymbolicLink()) { closeDb(path); throw new HTTPException(403, { message: "无效的账本辅助文件" }); }
+    }
+    const st = await optional(() => lstat(path, { bigint: true }).catch(fileError));
+    if (!st) { closeDb(path); return; }
+    if (st.isSymbolicLink() || !st.isFile()) { closeDb(path); throw new HTTPException(403, { message: "无效的账本文件" }); }
+    let entry = dbPool.get(path);
+    if (entry && (entry.dev !== st.dev || entry.ino !== st.ino)) { closeDb(path); entry = undefined; }
+    if (entry) { dbPool.delete(path); dbPool.set(path, entry); }
+    else {
+      if (dbPool.size >= MAX_DB_POOL) { const oldest = dbPool.keys().next().value; if (oldest !== undefined) closeDb(oldest); }
+      entry = { db: openDatabase(path, { readOnly: true }), dev: st.dev, ino: st.ino };
+      dbPool.set(path, entry);
+    }
+    try {
+      entry.db.exec("BEGIN");
+      try { return read(entry.db); } finally { try { entry.db.exec("COMMIT"); } catch {} }
+    } catch (e) { closeDb(path); throw e; }
+  }
   shutdown?.addEventListener("abort", () => { for (const p of [...dbPool.keys()]) closeDb(p); }, { once: true });
   const app = new Hono().basePath("/api/projects/:pid");
   app.get("/tasks", async (c) => {

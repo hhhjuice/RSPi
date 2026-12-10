@@ -9,7 +9,7 @@ export { LiveSession };
 export interface SessionTarget { id: string; projectId?: string; rootPath: string; sessionFile: string; name?: string; permissionMode?: PermissionMode; hasUserMessage?: boolean }
 export interface SessionPoolOptions { cliPath: string; agentDir: string; maxSessions?: number; idleTtlMs?: number; dataRoots?: readonly string[]; bufferSize?: number; generateTitle?: SessionTitleGenerator; standby?: boolean }
 interface Slot { target: SessionTarget; live: LiveSession; started: Promise<LiveSession>; trustedAtStart: boolean | undefined; lastUsedAt: number; closing?: Promise<void> }
-interface Standby { rootPath: string; trustedAtStart: boolean | undefined; rpc: SessionRpc; ready: Promise<boolean>; timer?: NodeJS.Timeout }
+interface Standby { rootPath: string; trustedAtStart: boolean | undefined; rpc: SessionRpc; ready: Promise<boolean>; claimed: boolean; timer?: NodeJS.Timeout }
 
 const underRoot = (root: string, target: string) => { const r = relative(root, target); return r !== ".." && !r.startsWith(".." + sep) && !isAbsolute(r); };
 
@@ -57,11 +57,11 @@ export class SessionPool {
       env: { PI_CODING_AGENT_DIR: this.options.agentDir, RSPI_WEB_DATA_ROOTS: JSON.stringify(this.options.dataRoots) },
     }, () => {}, () => { if (this.standby === entry) { clearTimeout(entry.timer); this.standby = undefined; } });
     const ready = rpc.start().then(() => rpc.command<"get_state">({ type: "get_state" }, 10_000)).then(() => {
-      if (this.standby !== entry || this.stopped) { void rpc.stop(); return false; }
-      entry.timer = setTimeout(() => { if (this.standby === entry) void this.dropStandby(); }, this.options.idleTtlMs).unref();
+      if ((!entry.claimed && this.standby !== entry) || this.stopped) { void rpc.stop(); return false; }
+      if (!entry.claimed) entry.timer = setTimeout(() => { if (this.standby === entry) void this.dropStandby(); }, this.options.idleTtlMs).unref();
       return true;
     }).catch(() => { if (this.standby === entry) { clearTimeout(entry.timer); this.standby = undefined; } void rpc.stop(); return false; });
-    this.standby = entry = { rootPath, trustedAtStart: trusted, rpc, ready };
+    this.standby = entry = { rootPath, trustedAtStart: trusted, rpc, ready, claimed: false };
   }
 
   private async dropStandby(matchRoot?: string) {
@@ -113,12 +113,14 @@ export class SessionPool {
     const trustedAtStart = this.resolveTrust?.(target.rootPath);
     let standbyRpc: SessionRpc | undefined;
     if (this.standby && this.standby.rootPath === target.rootPath && this.standby.trustedAtStart === trustedAtStart) {
-      const cur = this.standby; clearTimeout(cur.timer); this.standby = undefined;
+      const cur = this.standby; cur.claimed = true; clearTimeout(cur.timer); this.standby = undefined;
       if (await cur.ready && cur.rpc.isAlive) standbyRpc = cur.rpc;
     }
-    signal?.throwIfAborted();
+    if (signal?.aborted) { await standbyRpc?.stop(); signal.throwIfAborted(); }
     if (this.stopped) { await standbyRpc?.stop(); throw new HTTPException(503, { message: "服务正在关闭" }); }
-    const recheck = this.slot(target.id, target);
+    if (this.resolveTrust?.(target.rootPath) !== trustedAtStart) { await standbyRpc?.stop(); return this.open(target, signal); }
+    let recheck: Slot | undefined;
+    try { recheck = this.slot(target.id, target); } catch (e) { await standbyRpc?.stop(); throw e; }
     if (recheck || this.slots.size >= this.options.maxSessions) { await standbyRpc?.stop(); return this.open(target, signal); }
 
     const epoch = this.epoch = Math.max(Date.now() * 1024, this.epoch + 1);
@@ -134,7 +136,9 @@ export class SessionPool {
     const slotObj: Slot = { target: { ...target }, live, started: undefined!, trustedAtStart, lastUsedAt: Date.now() };
     slotObj.started = live.start().then(() => live).catch(async (err) => {
       await live.stop(); release();
-      if (standbyRpc && !this.stopped && !signal?.aborted) {
+      const closed = err instanceof HTTPException && err.status === 410;
+      const canReuseSlot = !this.slots.has(target.id) || this.slots.get(target.id) === slotObj;
+      if (standbyRpc && !closed && !slotObj.closing && !this.stopped && !signal?.aborted && canReuseSlot && this.resolveTrust?.(target.rootPath) === trustedAtStart) {
         this.standbyUnsupported = true;
         ({ live, release } = build(undefined)); slotObj.live = live; this.slots.set(target.id, slotObj);
         try { await live.start(); return live; } catch (e2) { await live.stop(); release(); throw rpcError(e2); }

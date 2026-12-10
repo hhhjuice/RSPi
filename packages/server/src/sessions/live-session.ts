@@ -80,7 +80,15 @@ export class LiveSession {
 
   async start() {
     const metaP = this.target.permissionMode !== undefined ? Promise.resolve({ permissionMode: this.target.permissionMode, hasName: Boolean(this.target.name), hasUserMessage: Boolean(this.target.hasUserMessage) }) : readInitialMeta(this.target.sessionFile);
-    if (this.usingStandby) { if ((await this.rpc.command<"switch_session">({ type: "switch_session", sessionPath: this.target.sessionFile }, 10_000)).data?.cancelled) throw new Error("会话切换被取消"); }
+    if (this.usingStandby) {
+      let wake!: () => void;
+      const aborted = new Promise<undefined>((r) => { wake = () => r(undefined); if (this.handshake.signal.aborted) wake(); else this.handshake.signal.addEventListener("abort", wake, { once: true }); });
+      let switched;
+      try { switched = await Promise.race([this.rpc.command<"switch_session">({ type: "switch_session", sessionPath: this.target.sessionFile }, 10_000), aborted]); }
+      finally { this.handshake.signal.removeEventListener("abort", wake); }
+      this.ensureOpen();
+      if (switched?.data?.cancelled) throw new Error("会话切换被取消");
+    }
     else await this.rpc.start();
     this.ensureOpen();
     const meta = await metaP;
@@ -229,16 +237,17 @@ export class LiveSession {
       let recIds: Set<string> | undefined, lastDel = watermark, skipped = watermark, recLeaf: string | null = null;
       const emit = (ev: EventFrame, raw?: string) => { if (ev.payload.type === "entry_appended" && recIds?.has(ev.payload.entry.id)) skipped = Math.max(skipped, ev.seq); else if (active) { send(ev, raw); lastDel = ev.seq; } };
       if (lastSeq !== undefined && (lastSeq < oldest - 1 || lastSeq > watermark)) {
+        const since = lastEntryId ?? (lastSeq <= watermark ? this.cursors.findLast((c) => c.seq <= lastSeq)?.id : undefined);
+        let settledIdx = -1;
+        for (let i = this.ringCount - 1; i >= 0; i--) if (this.ring[(this.ringHead + i) % cap]!.frame.payload.type === "agent_settled") { settledIdx = i; break; }
+        const tail: Slot[] = [];
+        for (let i = settledIdx + 1; i < this.ringCount; i++) tail.push(this.ring[(this.ringHead + i) % cap]!);
         if (!this.handshake.signal.aborted) {
           for (const req of this.pending.values()) if (active) sendStartup(req);
           const wake = signal ? AbortSignal.any([signal, this.handshake.signal]) : this.handshake.signal;
           if (!wake.aborted) await once(wake, "abort");
           if (!active) return detach;
         }
-        const since = lastEntryId ?? (lastSeq <= watermark ? this.cursors.findLast((c) => c.seq <= lastSeq)?.id : undefined);
-        let settledIdx = -1;
-        for (let i = this.ringCount - 1; i >= 0; i--) if (this.ring[(this.ringHead + i) % cap]!.frame.payload.type === "agent_settled") { settledIdx = i; break; }
-        const tail: Slot[] = []; for (let i = settledIdx + 1; i < this.ringCount; i++) tail.push(this.ring[(this.ringHead + i) % cap]!);
         let history; try { history = await this.getEntries(since); } catch (e) { if (!(e instanceof HTTPException && e.status === 404 && since)) throw e; history = await this.getEntries(); }
         recIds = new Set(history.entries.map((e) => e.id)); recLeaf = history.leafId; lastDel = tail.length ? tail[0].seq - 1 : watermark; skipped = lastDel;
         if (active) send({ type: "history", seq: lastDel, ...history });

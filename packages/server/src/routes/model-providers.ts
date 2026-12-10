@@ -74,10 +74,19 @@ function normalizeCustomModels(raw: unknown): CustomModelEntry[] {
 
 export const readModelsFile = (p: string): Promise<RawModelsFile> => readJson<unknown>(p, {}).then((r) => (isObject(r) ? (r as RawModelsFile) : {})).catch(() => ({}));
 let cachedBuiltins: Promise<Map<string, ReturnType<Awaited<ReturnType<typeof import("@earendil-works/pi-coding-agent")["ModelRuntime"]["create"]>>["getProviders"]>[number]>> | undefined;
-export const builtinProviderCatalog = (agentDir: string) => (cachedBuiltins ??= (async () => {
-  const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
-  return new Map((await ModelRuntime.create({ authPath: join(agentDir, ".__empty_auth__.json"), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false })).getProviders().map((p) => [p.id, p]));
-})());
+export const builtinProviderCatalog = (agentDir: string) => {
+  if (!cachedBuiltins) {
+    const pending = (async () => {
+      const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
+      return new Map((await ModelRuntime.create({ authPath: join(agentDir, ".__empty_auth__.json"), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false })).getProviders().map((p) => [p.id, p]));
+    })().catch((err) => {
+      if (cachedBuiltins === pending) cachedBuiltins = undefined;
+      throw err;
+    });
+    cachedBuiltins = pending;
+  }
+  return cachedBuiltins;
+};
 
 const payloadCache = new Map<string, { stamp: string; payload: ModelSettingsPayload }>();
 export const invalidateModelCache = (agentDir: string) => { payloadCache.delete(agentDir); };
@@ -182,7 +191,8 @@ export async function deleteModelProvider(agentDir: string, cwd: string, idIn: u
     if (inAuth) await auth.storage.delete(id);
   });
   invalidateModelCache(agentDir);
-  if ((await readJson<Record<string, unknown>>(settingsPath, {})).defaultProvider === id) {
+  const currentSettings = await readJson<unknown>(settingsPath, {});
+  if (isObject(currentSettings) && currentSettings.defaultProvider === id) {
     const fallback = (await getModelSettingsPayload(agentDir, cwd)).models[0];
     await updateJson<Record<string, unknown>>(settingsPath, {}, (cur) => {
       const next = isObject(cur) ? { ...cur } : {};

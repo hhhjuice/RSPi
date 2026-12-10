@@ -1,6 +1,6 @@
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
@@ -8,6 +8,7 @@ import type { WsServerMessage } from "@rspi/protocol";
 import { afterEach, expect, it, vi } from "vitest";
 import dialogLifecycle, { dialogFinished, dialogOpening } from "./dialog-lifecycle.js";
 import { SessionPool, type SessionPoolOptions } from "./pool.js";
+import { SessionRpc } from "./rpc.js";
 
 const STUB_CLI = fileURLToPath(new URL("./__fixtures__/rpc.mjs", import.meta.url));
 const PI_CLI = fileURLToPath(new URL("cli.js", import.meta.resolve("@earendil-works/pi-coding-agent")));
@@ -64,15 +65,203 @@ it("pre-warms a standby Pi RPC process and adopts it via switch_session with cle
     { type: "session", version: 3, id, timestamp: ts, cwd: rootPath },
     { type: "custom", customType: "rspi-task", id: "aa11bb22", parentId: null, timestamp: ts, data: { taskId: "t1", status: "done" } },
   ].map((r) => JSON.stringify(r)).join("\n") + "\n");
-  pool.warmStandby(rootPath);
-  await delay(120);
-  const t0 = performance.now();
-  const live = await pool.open({ id, rootPath, sessionFile: sf });
-  expect(performance.now() - t0).toBeLessThan(1500);
-  expect((await live.getEntries()).entries).toContainEqual(expect.objectContaining({ id: "aa11bb22" }));
-  await pool.shutdown();
-  expect(live.state.status).toBe("reclaimed");
+  const startSpy = vi.spyOn(SessionRpc.prototype, "start");
+  const cmdSpy = vi.spyOn(SessionRpc.prototype, "command");
+  try {
+    pool.warmStandby(rootPath);
+    await delay(120);
+    const live = await pool.open({ id, rootPath, sessionFile: sf });
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(cmdSpy).toHaveBeenCalledWith(expect.objectContaining({ type: "switch_session", sessionPath: sf }), expect.any(Number));
+    expect((await live.getEntries()).entries).toContainEqual(expect.objectContaining({ id: "aa11bb22" }));
+    await pool.shutdown();
+    expect(live.state.status).toBe("reclaimed");
+  } finally {
+    startSpy.mockRestore();
+    cmdSpy.mockRestore();
+  }
 }, 15_000);
+
+it("handles >256KB SessionRpc writes without deadlock or drain listener leaks and prepends node dir to PATH", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "rspi-rpc-big-")));
+  const cli = join(dir, "big-rpc.mjs");
+  await writeFile(cli, `
+    import { writeFileSync } from "node:fs";
+    import { createInterface } from "node:readline";
+    writeFileSync("path.txt", process.env.PATH ?? "");
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const msg = JSON.parse(line);
+      if (msg.type === "extension_ui_response") {
+        writeFileSync("ui-len.txt", String(msg.value.length));
+      } else {
+        console.log(JSON.stringify({ id: msg.id, type: "response", command: msg.type, success: true, data: { len: msg.message?.length ?? 0 } }));
+      }
+    });
+  `);
+  vi.stubEnv("PATH", dir);
+  const rpc = new SessionRpc({ cliPath: cli, cwd: dir }, () => {}, () => {});
+  cleanups.push(async () => { await rpc.stop(); await rm(dir, { recursive: true, force: true }); });
+  await rpc.start();
+  vi.unstubAllEnvs();
+
+  const stdin = (rpc as unknown as { child?: { stdin: { listenerCount: (e: string) => number } } }).child!.stdin;
+  const payload = "x".repeat(300 * 1024);
+  for (let i = 0; i < 3; i++) {
+    const res = await rpc.command({ type: "prompt", message: payload }, 5_000);
+    expect((res.data as unknown as { len: number }).len).toBe(payload.length);
+  }
+  await rpc.respond({ type: "extension_ui_response", id: "ed1", value: payload });
+  await expect.poll(() => readFile(join(dir, "ui-len.txt"), "utf8").catch(() => "")).toBe(String(payload.length));
+  expect(stdin.listenerCount("drain")).toBe(0);
+  expect(stdin.listenerCount("error")).toBe(1);
+  expect((await readFile(join(dir, "path.txt"), "utf8")).split(delimiter)[0]).toBe(dirname(process.execPath));
+});
+
+it("keeps standby alive when claimed mid-warmup, blocks trust-revocation TOCTOU, and guards fallback on close", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "rspi-standby-race-")));
+  const cli = join(dir, "standby-cli.mjs");
+  await writeFile(cli, `
+    import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+    import { createInterface } from "node:readline";
+    const args = process.argv.slice(2);
+    const isStandby = args.includes("--no-session");
+    appendFileSync("launches.jsonl", JSON.stringify({ pid: process.pid, args }) + "\\n");
+    const waitFile = (name) => new Promise((resolve) => {
+      const t = setInterval(() => { if (existsSync(name)) { clearInterval(t); resolve(); } }, 5);
+    });
+    const reply = (c, data = {}) => console.log(JSON.stringify({ id: c.id, type: "response", command: c.type, success: true, data }));
+    createInterface({ input: process.stdin }).on("line", async (line) => {
+      const c = JSON.parse(line);
+      if (c.type === "get_state") {
+        if (isStandby && existsSync("gate-ready")) {
+          writeFileSync("in-ready", String(process.pid));
+          await waitFile("allow-ready");
+        }
+        reply(c, { isStreaming: false, isCompacting: false });
+      } else if (c.type === "switch_session") {
+        appendFileSync("switches.jsonl", JSON.stringify({ pid: process.pid, sessionPath: c.sessionPath }) + "\\n");
+        if (existsSync("gate-switch")) {
+          writeFileSync("in-switch", String(process.pid));
+          await waitFile("allow-switch");
+        }
+        reply(c, { cancelled: false });
+      } else if (c.type === "get_session_stats") {
+        reply(c, { tokens: { total: 0 }, cost: 0 });
+      } else {
+        reply(c, {});
+      }
+    });
+  `);
+  const readJsonl = async (name: string) => (await readFile(join(dir, name), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
+
+  // 1. Standby claimed while still warming up (before get_state finishes) must not self-kill
+  let trusted = true;
+  const pool = new SessionPool({ cliPath: cli, agentDir: dir, maxSessions: 2, standby: true }, () => trusted);
+  cleanups.push(async () => { await pool.shutdown(); await rm(dir, { recursive: true, force: true }); });
+  await writeFile(join(dir, "gate-ready"), "1");
+  pool.warmStandby(dir);
+  await expect.poll(() => readFile(join(dir, "in-ready"), "utf8").catch(() => "")).not.toBe("");
+  const target1 = { id: "s1", rootPath: dir, sessionFile: join(dir, "s1.jsonl") };
+  const open1 = pool.open(target1);
+  await writeFile(join(dir, "allow-ready"), "1");
+  await open1;
+  expect(await readJsonl("launches.jsonl")).toHaveLength(1);
+  expect(await readJsonl("switches.jsonl")).toEqual([expect.objectContaining({ sessionPath: target1.sessionFile })]);
+  await pool.close("s1");
+
+  // 2. Trust revoked during await cur.ready must discard --approve standby and launch --no-approve
+  await rm(join(dir, "in-ready"), { force: true });
+  await rm(join(dir, "allow-ready"), { force: true });
+  await rm(join(dir, "launches.jsonl"), { force: true });
+  await rm(join(dir, "switches.jsonl"), { force: true });
+  trusted = true;
+  pool.warmStandby(dir);
+  await expect.poll(() => readFile(join(dir, "in-ready"), "utf8").catch(() => "")).not.toBe("");
+  const target2 = { id: "s2", rootPath: dir, sessionFile: join(dir, "s2.jsonl") };
+  const open2 = pool.open(target2);
+  trusted = false;
+  await pool.applyProjectTrust(dir);
+  await writeFile(join(dir, "allow-ready"), "1");
+  await open2;
+  const launches2 = await readJsonl("launches.jsonl") as Array<{ pid: number; args: string[] }>;
+  expect(launches2).toHaveLength(2);
+  expect(launches2[0].args).toContain("--approve");
+  expect(launches2[1].args).toContain("--no-approve");
+  expect(launches2[1].args).not.toContain("--approve");
+  expect(await readJsonl("switches.jsonl")).toEqual([]);
+  await pool.close("s2");
+
+  // 3. Trust revocation/close during switch_session must not fallback to --approve or poison standbyUnsupported
+  await rm(join(dir, "gate-ready"), { force: true });
+  await rm(join(dir, "launches.jsonl"), { force: true });
+  await rm(join(dir, "switches.jsonl"), { force: true });
+  await writeFile(join(dir, "gate-switch"), "1");
+  trusted = true;
+  pool.warmStandby(dir);
+  await expect.poll(async () => (await readJsonl("launches.jsonl")).length).toBe(1);
+  await delay(60);
+  const target3 = { id: "s3", rootPath: dir, sessionFile: join(dir, "s3.jsonl") };
+  const open3 = pool.open(target3), settled3 = Promise.allSettled([open3]);
+  await expect.poll(() => readFile(join(dir, "in-switch"), "utf8").catch(() => "")).not.toBe("");
+  trusted = false;
+  await pool.applyProjectTrust(dir);
+  expect((await settled3)[0].status).toBe("rejected");
+  expect(await readJsonl("launches.jsonl")).toHaveLength(1);
+
+  // standbyUnsupported must still be false: warming an untrusted standby succeeds via switch_session
+  await rm(join(dir, "gate-switch"), { force: true });
+  await rm(join(dir, "launches.jsonl"), { force: true });
+  await rm(join(dir, "switches.jsonl"), { force: true });
+  pool.warmStandby(dir);
+  await expect.poll(async () => (await readJsonl("launches.jsonl")).length).toBe(1);
+  await delay(60);
+  await pool.open(target3);
+  expect(await readJsonl("launches.jsonl")).toHaveLength(1);
+  expect((await readJsonl("launches.jsonl") as Array<{ args: string[] }>)[0].args).toContain("--no-approve");
+  expect(await readJsonl("switches.jsonl")).toHaveLength(1);
+});
+
+it("does not duplicate events arriving while subscribe() awaits startup handshake", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "rspi-handshake-sub-")));
+  const cli = join(dir, "hs-cli.mjs");
+  await writeFile(cli, `
+    import { createInterface } from "node:readline";
+    const emit = (m) => console.log(JSON.stringify(m));
+    let started = false;
+    const waiting = [];
+    emit({ type: "extension_ui_request", id: "boot", method: "confirm", title: "Boot", message: "ok" });
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const c = JSON.parse(line);
+      if (!started && c.type !== "extension_ui_response") { waiting.push(c); return; }
+      if (!started && c.type === "extension_ui_response") {
+        started = true;
+        emit({ type: "agent_start" });
+        emit({ type: "message_update", usage: {}, assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "during-hs" } });
+        for (const w of waiting) {
+          emit({ type: "response", id: w.id, command: w.type, success: true, data: w.type === "get_session_stats" ? { tokens: { total: 0 }, cost: 0 } : { isStreaming: true, isCompacting: false } });
+        }
+        return;
+      }
+      if (c.type === "get_entries") emit({ type: "response", id: c.id, command: c.type, success: true, data: { entries: [], leafId: null } });
+      else if (c.type === "get_state") emit({ type: "response", id: c.id, command: c.type, success: true, data: { isStreaming: true, isCompacting: false } });
+      else if (c.type === "get_session_stats") emit({ type: "response", id: c.id, command: c.type, success: true, data: { tokens: { total: 0 }, cost: 0 } });
+    });
+  `);
+  const pool = new SessionPool({ cliPath: cli, agentDir: dir, maxSessions: 1, standby: false });
+  cleanups.push(async () => { await pool.shutdown(); await rm(dir, { recursive: true, force: true }); });
+  const live = await pool.open({ id: "hs", rootPath: dir, sessionFile: join(dir, "hs.jsonl") });
+  const frames: WsServerMessage[] = [];
+  const sub = live.subscribe(0, (m) => frames.push(m));
+  await expect.poll(() => frames.some((m) => m.type === "ui_request" && m.request.id === "boot")).toBe(true);
+  await live.dispatch({ type: "ui_response", response: { type: "extension_ui_response", id: "boot", confirmed: true } });
+  await sub;
+  const history = frames.find((m) => m.type === "history") as Extract<WsServerMessage, { type: "history" }> | undefined;
+  const events = frames.filter((m): m is Extract<WsServerMessage, { type: "event" }> => m.type === "event");
+  expect(history).toBeDefined();
+  expect(events.map((e) => e.payload.type)).toEqual(["agent_start", "message_update"]);
+  expect(new Set(events.map((e) => e.seq)).size).toBe(events.length);
+  expect(events[0].seq).toBeGreaterThan(history!.seq);
+});
 
 it("kills detached process-group grandchildren without ESRCH and rejects stubborn SIGKILL reads", async () => {
   if (process.platform !== "win32") {

@@ -124,5 +124,12 @@ it("enforces path traversal, dataRoots, symlink protection, cache corruption rec
       expect((await req("tasks")).status, sfx).toBe(403);
       await rm(t, { force: true });
     }
+
+    // Deleting ledger DB closes pooled connection cleanly and subsequent recreate is immediately visible
+    for (const sfx of ["", "-wal", "-shm", "-journal"]) await rm(getProjectPaths(root).dbPath + sfx, { force: true });
+    expect(await (await req("tasks")).json()).toEqual([]);
+    const db2 = openDatabase(getProjectPaths(root).dbPath);
+    try { db2.exec("INSERT INTO tasks VALUES ('t-recreated','fresh','done',NULL)"); } finally { db2.close(); }
+    expect(await (await req("tasks")).json()).toEqual([{ taskId: "t-recreated", goal: "fresh", status: "done" }]);
   } finally { await rm(dataRoot, { recursive: true, force: true }); await rm(outside, { recursive: true, force: true }); }
 });

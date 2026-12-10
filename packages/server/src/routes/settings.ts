@@ -59,16 +59,20 @@ async function buildMcpEntry(name: string, body: Record<string, unknown>, scope:
 }
 
 const canonicalMcpFile = async (p: string) => { const c = await realpath(p).catch(fileError); if (!(await stat(c).catch(fileError)).isFile()) throw new HTTPException(409, { message: "MCP 配置必须为普通文件" }); return c; };
-const mcpProbes = new Map<string, Promise<{ servers: Array<{ name: string; enabled: boolean; state: string; tools: string[] }>; errorCount: number }>>();
+type McpListResult = { servers: Array<{ name: string; enabled: boolean; state: string; tools: string[] }>; errorCount: number };
+interface McpProbe { promise: Promise<McpListResult>; controller: AbortController; refs: number; settled: boolean }
+const mcpProbes = new Map<string, McpProbe>();
 
-function listMcp({ agentDir, cliPath, shutdown }: SettingsOptions, cwd: string, reqSignal: AbortSignal, trusted?: boolean) {
+function listMcp({ agentDir, cliPath, shutdown }: SettingsOptions, cwd: string, reqSignal: AbortSignal, trusted?: boolean): Promise<McpListResult> {
+  if (shutdown?.aborted || reqSignal.aborted) return Promise.reject(new HTTPException(503, { message: "MCP 状态查询已结束" }));
   const key = `${agentDir}\0${cliPath}\0${cwd}\0${trusted ?? ""}`;
-  let pending = mcpProbes.get(key);
-  if (!pending) {
-    const trust = trusted === undefined ? undefined : mcpProbeTrust(cwd, trusted), signal = shutdown ? AbortSignal.any([shutdown, reqSignal]) : reqSignal;
-    pending = new Promise<{ servers: Array<{ name: string; enabled: boolean; state: string; tools: string[] }>; errorCount: number }>((accept, reject) => {
-      execFile(process.execPath, [...(trust?.args ?? []), resolve(cliPath), "mcp", "list", "--json"], { cwd, env: { ...process.env, ...trust?.env, PI_CODING_AGENT_DIR: agentDir }, signal, timeout: 60_000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
-        if (signal.aborted) return reject(new HTTPException(503, { message: "MCP 状态查询已结束" }));
+  let probe = mcpProbes.get(key);
+  if (!probe || probe.controller.signal.aborted) {
+    const controller = new AbortController(), trust = trusted === undefined ? undefined : mcpProbeTrust(cwd, trusted);
+    const created: McpProbe = { controller, refs: 0, settled: false, promise: undefined! };
+    created.promise = new Promise<McpListResult>((accept, reject) => {
+      execFile(process.execPath, [...(trust?.args ?? []), resolve(cliPath), "mcp", "list", "--json"], { cwd, env: { ...process.env, ...trust?.env, PI_CODING_AGENT_DIR: agentDir }, signal: controller.signal, timeout: 60_000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+        if (controller.signal.aborted) return reject(new HTTPException(503, { message: "MCP 状态查询已结束" }));
         if (err && err.code !== 1) return reject(new HTTPException(502, { message: "MCP 状态查询失败" }));
         try {
           const r = JSON.parse(stdout);
@@ -81,10 +85,41 @@ function listMcp({ agentDir, cliPath, shutdown }: SettingsOptions, cwd: string, 
           });
         } catch { reject(new HTTPException(502, { message: "MCP 状态响应无效" })); }
       });
-    }).finally(() => { if (mcpProbes.get(key) === pending) mcpProbes.delete(key); });
-    mcpProbes.set(key, pending);
+    }).finally(() => {
+      created.settled = true;
+      if (mcpProbes.get(key) === created) mcpProbes.delete(key);
+    });
+    created.promise.catch(() => {});
+    mcpProbes.set(key, created);
+    probe = created;
   }
-  return pending;
+  const active = probe;
+  active.refs++;
+  return new Promise<McpListResult>((accept, reject) => {
+    let done = false;
+    const finish = (cb: () => void) => {
+      if (done) return;
+      done = true;
+      reqSignal.removeEventListener("abort", onAbort);
+      shutdown?.removeEventListener("abort", onAbort);
+      cb();
+    };
+    const onAbort = () => finish(() => {
+      active.refs--;
+      if (!active.settled && (shutdown?.aborted || active.refs <= 0)) {
+        if (mcpProbes.get(key) === active) mcpProbes.delete(key);
+        active.controller.abort();
+      }
+      reject(new HTTPException(503, { message: "MCP 状态查询已结束" }));
+    });
+    if (shutdown?.aborted || reqSignal.aborted) return onAbort();
+    reqSignal.addEventListener("abort", onAbort, { once: true });
+    shutdown?.addEventListener("abort", onAbort, { once: true });
+    active.promise.then(
+      (res) => finish(() => { active.refs--; accept(res); }),
+      (err) => finish(() => { active.refs--; reject(err); }),
+    );
+  });
 }
 
 export function settingsRoutes(options: SettingsOptions): Hono {

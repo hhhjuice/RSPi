@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { mkdir, open, realpath, stat } from "node:fs/promises";
+import { lstat, mkdir, open, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, sep, win32 } from "node:path";
 import { HTTPException } from "hono/http-exception";
 
@@ -45,11 +45,14 @@ export async function ensureProjectDirectory(rootPath: string, relativeDir: stri
     const root = await realpath(rootPath);
     let dir = root;
     for (const part of relativeDir.split(SEP_RE).filter((s) => s && s !== ".")) {
-      dir = join(dir, part);
-      await mkdir(dir, { mode: 0o700 }).catch((e: NodeJS.ErrnoException) => { if (e.code !== "EEXIST") throw e; });
-      dir = await realpath(dir);
-      if (!contains(root, dir)) throw new HTTPException(403, { message: "Directory outside project" });
-      if (!(await stat(dir)).isDirectory()) throw new HTTPException(409, { message: "Expected a directory" });
+      const next = join(dir, part);
+      await mkdir(next, { mode: 0o700 }).catch((e: NodeJS.ErrnoException) => { if (e.code !== "EEXIST") throw e; });
+      const info = await lstat(next);
+      if (info.isSymbolicLink()) throw new HTTPException(403, { message: "Directory cannot be a symlink" });
+      if (!info.isDirectory()) throw new HTTPException(409, { message: "Expected a directory" });
+      const resolved = await realpath(next);
+      if (resolved !== next || !contains(root, resolved)) throw new HTTPException(403, { message: "Directory outside project" });
+      dir = resolved;
     }
     return dir;
   } catch (e) { fileError(e); }

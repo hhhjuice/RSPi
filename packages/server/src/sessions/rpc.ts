@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { once } from "node:events";
+import { delimiter, dirname } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import type { JsonAgentSessionEvent, RpcCommand, RpcExtensionUIRequest, RpcExtensionUIResponse, RpcResponse } from "@earendil-works/pi-coding-agent";
 import { HTTPException } from "hono/http-exception";
@@ -33,7 +33,9 @@ export class SessionRpc {
 
   async start() {
     const child = spawn(process.execPath, [this.options.cliPath, "--mode", "rpc", ...(this.options.args ?? [])], {
-      cwd: this.options.cwd, env: { ...process.env, ...this.options.env }, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"],
+      cwd: this.options.cwd,
+      env: { ...process.env, ...this.options.env, PATH: [dirname(process.execPath), this.options.env?.PATH ?? process.env.PATH].filter(Boolean).join(delimiter) },
+      detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"],
     });
     this.child = child;
     child.stderr.on("data", (c: Buffer) => { this.stderrTail = (this.stderrTail + c.toString("utf8")).slice(-4096); });
@@ -55,9 +57,7 @@ export class SessionRpc {
   private async write(message: RpcCommand | RpcExtensionUIResponse) {
     const stdin = this.child?.stdin;
     if (!stdin?.writable || stdin.destroyed || this.exited) throw new Error("RPC 输入已关闭");
-    let ok = true;
-    await new Promise<void>((res, rej) => { ok = stdin.write(JSON.stringify(message) + "\n", (e) => (e ? rej(e) : res())); });
-    if (!ok && stdin.writable && !stdin.destroyed && !this.exited) await once(stdin, "drain").catch(() => {});
+    await new Promise<void>((res, rej) => { stdin.write(JSON.stringify(message) + "\n", (e) => (e ? rej(e) : res())); });
   }
 
   respond(response: RpcExtensionUIResponse) { return this.write(response); }

@@ -111,6 +111,38 @@ it("handles MCP listMcp (exit 1 scrubbing, single-flight dedup, shutdown SIGTERM
     expect(servers.map((s) => [s.name, s.enabled])).toEqual(trusted ? [["global", false], ["local", false]] : [["global", false]]);
     expect(await readFile(join(agentDir, "trust.json"), "utf8").catch(() => null)).toBe(trustBefore);
   }
+
+  // Single-flight cancellation isolation: cancelling the first caller must not fail concurrent healthy callers,
+  // and cancelling all attached callers terminates the shared probe child.
+  const isoCli = join(agentDir, "iso-mcp.mjs");
+  const isoCount = join(agentDir, "iso-count.txt"), isoStart = join(agentDir, "iso-start.txt"), isoStop = join(agentDir, "iso-stop.txt");
+  await writeFile(isoCli, `
+    import { appendFileSync, writeFileSync } from "node:fs";
+    process.on("SIGTERM", () => { writeFileSync(${JSON.stringify(isoStop)}, "yes"); process.exit(0); });
+    appendFileSync(${JSON.stringify(isoCount)}, "1\\n");
+    writeFileSync(${JSON.stringify(isoStart)}, "yes");
+    setTimeout(() => console.log(JSON.stringify({ servers: [{ name: "geo", enabled: true, state: "connected", tools: ["t1"] }], errors: [] })), 160);
+  `);
+  const isoApp = settingsRoutes({ agentDir, cliPath: isoCli, cwd });
+  const c1 = new AbortController(), c2 = new AbortController();
+  const p1 = isoApp.request(new Request("http://localhost/api/settings/mcp", { signal: c1.signal }));
+  const p2 = isoApp.request(new Request("http://localhost/api/settings/mcp", { signal: c2.signal }));
+  await expect.poll(() => readFile(isoStart, "utf8").catch(() => "")).toBe("yes");
+  c1.abort();
+  const [res1, res2] = await Promise.all([p1, p2]);
+  expect(res1.status).toBe(503);
+  expect(res2.status).toBe(200);
+  expect(await res2.json()).toEqual({ servers: [{ name: "geo", enabled: true, state: "connected", tools: ["t1"] }], errorCount: 0 });
+  expect((await readFile(isoCount, "utf8")).trim().split("\n")).toHaveLength(1);
+
+  await rm(isoStart, { force: true });
+  const c3 = new AbortController(), c4 = new AbortController();
+  const p3 = isoApp.request(new Request("http://localhost/api/settings/mcp", { signal: c3.signal }));
+  const p4 = isoApp.request(new Request("http://localhost/api/settings/mcp", { signal: c4.signal }));
+  await expect.poll(() => readFile(isoStart, "utf8").catch(() => "")).toBe("yes");
+  c3.abort(); c4.abort();
+  expect([(await p3).status, (await p4).status]).toEqual([503, 503]);
+  await expect.poll(() => readFile(isoStop, "utf8").catch(() => "")).toBe("yes");
 });
 
 it.each([
@@ -294,6 +326,11 @@ it("manages model providers, preset read-only catalog rules, rollback, discovery
   await writeFile(modelsPath, JSON.stringify(origM)); await writeFile(authPath, "{");
   await expect(saveModelProvider(agentDir, cwd, "update", "deepseek", { baseUrl: "https://e.invalid/v1", apiKey: "new" })).rejects.toThrow(SyntaxError);
   expect(JSON.parse(await readFile(modelsPath, "utf8"))).toEqual(origM);
+
+  // deleteModelProvider tolerates non-object settings.json (e.g. null)
+  await writeFile(authPath, "{}");
+  await writeFile(join(agentDir, "settings.json"), "null");
+  expect((await app.request("/api/settings/models/providers/deepseek", { method: "DELETE" })).status).toBe(200);
 });
 
 it("resolves discovered model capabilities (OpenRouter, Pi catalog, models-store.json, heuristics) and excludes builtin IDs", async () => {

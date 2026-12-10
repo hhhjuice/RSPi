@@ -3,7 +3,16 @@ import type { LoadedMcpConfig, McpServerConfig } from "@earendil-works/pi-coding
 const pi = import.meta.resolve("@earendil-works/pi-coding-agent");
 const mod = <T>(rel: string) => {
   let cached: Promise<T> | undefined;
-  return () => (cached ??= import(new URL(rel, pi).href) as Promise<T>);
+  return () => {
+    if (!cached) {
+      const pending = (import(new URL(rel, pi).href) as Promise<T>).catch((err) => {
+        if (cached === pending) cached = undefined;
+        throw err;
+      });
+      cached = pending;
+    }
+    return cached;
+  };
 };
 
 const mcpConfigMod = mod<{ loadMcpConfig: (o: { agentDir: string; cwd: string; projectTrusted: boolean }) => LoadedMcpConfig }>("./extensions/mcp/config.js");

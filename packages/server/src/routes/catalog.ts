@@ -43,7 +43,7 @@ async function describe(project: Project, sessionFile: string): Promise<StoredSe
 export class Catalog {
   private readonly registry: string; private readonly sessionMeta: string; private readonly trustStore: ProjectTrustStore;
   private readonly opening = new Set<{ projectId: string; sessionId: string; controller: AbortController }>();
-  private readonly dirCaches = new Map<string, { stamp: string; files: Map<string, FileCache> }>();
+  private readonly dirCaches = new Map<string, Map<string, FileCache>>();
   private readonly fileCache = new Map<string, { stamp: string; value: unknown }>();
 
   constructor(private readonly agentDir: string) {
@@ -127,24 +127,25 @@ export class Catalog {
     await verifyRoot(project.rootPath);
     const dir = await resolveAllowedFile(project.rootPath, getProjectPaths(project.rootPath).sessionsDir).catch((e: unknown) => (e instanceof HTTPException && e.status === 404 ? undefined : Promise.reject(e)));
     if (!dir) return [];
-    const [dStat, archived] = await Promise.all([stat(dir).catch(() => undefined), this.archivedIds()]);
-    if (!dStat) return [];
-    const dirStamp = `${dStat.ino}:${dStat.mtimeMs}`;
-    let cache = this.dirCaches.get(dir);
-    const names = cache?.stamp === dirStamp ? [...cache.files.keys()]
-      : (await readdir(dir, { withFileTypes: true })).filter((f) => f.isFile() && f.name.endsWith(".jsonl")).map((f) => f.name);
-    if (!cache) this.dirCaches.set(dir, cache = { stamp: dirStamp, files: new Map() }); else cache.stamp = dirStamp;
+    const [entries, archived] = await Promise.all([
+      readdir(dir, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" || e.code === "ENOTDIR" ? undefined : Promise.reject(e))),
+      this.archivedIds(),
+    ]);
+    if (!entries) { this.dirCaches.delete(dir); return []; }
+    const names = entries.filter((f) => f.isFile() && f.name.endsWith(".jsonl")).map((f) => f.name);
+    let files = this.dirCaches.get(dir);
+    if (!files) this.dirCaches.set(dir, files = new Map());
     const active = new Set(names), out: StoredSession[] = [];
-    for (const old of cache.files.keys()) if (!active.has(old)) cache.files.delete(old);
+    for (const old of files.keys()) if (!active.has(old)) files.delete(old);
     for (const f of names) {
       const full = join(dir, f), st = await stat(full, { bigint: true }).catch(() => undefined);
-      if (!st?.isFile()) { cache.files.delete(f); continue; }
-      const hit = cache.files.get(f);
+      if (!st?.isFile()) { files.delete(f); continue; }
+      const hit = files.get(f);
       let s: StoredSession | undefined;
       if (hit && hit.ino === st.ino && hit.mtime === st.mtimeNs && hit.size === st.size) s = hit.session && (hit.session.projectId === project.id ? hit.session : { ...hit.session, projectId: project.id });
       else {
-        try { s = await describe(project, full); cache.files.set(f, { ino: st.ino, mtime: st.mtimeNs, size: st.size, session: s }); }
-        catch (e) { if (!(e instanceof HTTPException && e.status === 404)) throw e; cache.files.delete(f); continue; }
+        try { s = await describe(project, full); files.set(f, { ino: st.ino, mtime: st.mtimeNs, size: st.size, session: s }); }
+        catch (e) { if (!(e instanceof HTTPException && e.status === 404)) throw e; files.delete(f); continue; }
       }
       if (s && (!wantedId || s.id === wantedId)) out.push(archived.has(s.id) ? { ...s, archived: true } : s);
     }
