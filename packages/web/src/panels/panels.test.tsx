@@ -1,6 +1,7 @@
 import type { Plan, SessionEntry } from "@rspi/protocol";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { WorkspacePanel } from "@/app/workspace-panel";
 import { ToolCardHost } from "@/chat/tool-registry";
@@ -18,6 +19,7 @@ import { FilePanel } from "./file-panel";
 import { layoutPlanDag, PlanPanel } from "./plan-panel";
 import { ReportPanel } from "./report-panel";
 import { SettingsPanel } from "./settings-panel";
+import { useResource } from "./use-resource";
 
 const PLAN: Plan = {
   taskId: "t1", goal: "水体分析", status: "running", inputs: [],
@@ -542,4 +544,141 @@ test("地图设置与安全审批：天地图配置/清除、可视化与 JSON �
   await user.click(screen.getByRole("button", { name: "可视化视图" }));
   await user.click(screen.getByRole("button", { name: "保存" }));
   expect(setPerms).toHaveBeenCalledWith({ rules: [{ tool: "write", action: "deny", paths: ["inputs/**"] }], bashAllowlist: ["ls"] });
+});
+
+test("FilePanel StrictMode 下上传/删除收尾、跨项目删除隔离与大目录展开子目录向下滚动不卸载", async () => {
+  const user = userEvent.setup();
+  const entries = [{ name: "a.tif", path: "inputs/a.tif", type: "file" as const }];
+  vi.spyOn(restApi, "listDirectory").mockImplementation(async (pid, p) => {
+    if (pid === "p-large") {
+      if (p === ".") {
+        return {
+          path: ".",
+          entries: [
+            { name: "inputs", path: "inputs", type: "directory" as const },
+            ...Array.from({ length: 80 }, (_, i) => ({ name: `f${i}.tif`, path: `f${i}.tif`, type: "file" as const })),
+          ],
+        };
+      }
+      return { path: p, entries: [{ name: "nested.tif", path: "inputs/nested.tif", type: "file" as const }] };
+    }
+    return {
+      path: p,
+      entries: p === "." ? [{ name: "inputs", path: "inputs", type: "directory" as const }] : pid === "p1" ? [...entries] : [{ name: "b.tif", path: "inputs/b.tif", type: "file" as const }],
+    };
+  });
+  vi.spyOn(restApi, "uploadFile").mockImplementation(async (_, f) => {
+    entries.push({ name: f.name, path: `inputs/${f.name}`, type: "file" });
+    return { path: `inputs/${f.name}` };
+  });
+  let finishP1Del!: () => void;
+  const del = vi.spyOn(restApi, "deleteProjectFile")
+    .mockImplementationOnce(async (_, p) => { const i = entries.findIndex((e) => e.path === p); if (i >= 0) entries.splice(i, 1); })
+    .mockImplementationOnce(() => new Promise<void>((r) => { finishP1Del = r; }));
+
+  // 1. StrictMode 双挂载下上传计数正确归零、删除确认框正确关闭且恢复非忙态
+  const view = render(<StrictMode><FilePanel projectId="p1" /></StrictMode>);
+  await user.click(await screen.findByRole("button", { name: "inputs" }));
+  fireEvent.drop(screen.getByRole("button", { name: /拖入/ }), { dataTransfer: { files: [new File(["x"], "strict.tif")] } });
+  expect(await screen.findByText("strict.tif")).toBeVisible();
+  expect(screen.getByRole("button", { name: /拖入/ })).toHaveTextContent("上传");
+
+  await user.click(screen.getByRole("button", { name: "删除 a.tif" }));
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "确认删除" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(del).toHaveBeenCalledWith("p1", "inputs/a.tif");
+
+  // 2. 跨项目删除隔离：p1 在途删除完成后不关闭 p2 的确认框或干扰其 deleting 状态
+  await user.click(await screen.findByRole("button", { name: "删除 strict.tif" }));
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "确认删除" }));
+  expect(within(screen.getByRole("dialog")).getByRole("button", { name: "正在删除…" })).toBeDisabled();
+  view.rerender(<StrictMode><FilePanel projectId="p2" /></StrictMode>);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.click(await screen.findByRole("button", { name: "删除 b.tif" }));
+  expect(within(screen.getByRole("dialog")).getByRole("button", { name: "确认删除" })).toBeEnabled();
+  await act(async () => finishP1Del());
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+  expect(within(screen.getByRole("dialog")).getByRole("button", { name: "确认删除" })).toBeEnabled();
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "取消" }));
+
+  // 3. 大目录（>60 项）展开子目录后向下滚动不卸载已展开子目录，折叠后恢复虚拟化
+  view.unmount();
+  const largeView = render(<StrictMode><FilePanel projectId="p-large" /></StrictMode>);
+  const folderBtn = await screen.findByRole("button", { name: "inputs" });
+  expect(screen.getAllByRole("button", { name: "引用" }).length).toBeLessThan(40);
+  await user.click(folderBtn);
+  expect(await screen.findByText("nested.tif")).toBeVisible();
+  const scroller = largeView.container.querySelector(".overflow-y-auto")!;
+  expect(scroller).not.toBeNull();
+  fireEvent.scroll(scroller, { target: { scrollTop: 2000 } });
+  expect(screen.getByText("nested.tif")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "inputs" }));
+  expect(screen.queryByText("nested.tif")).toBeNull();
+  expect(screen.getAllByRole("button", { name: "引用" }).length).toBeLessThan(40);
+});
+
+test("PermissionsSettings 加载失败禁止编辑与保存；useResource.mutate 作废迟到 GET；MapSettings 清除 Key 保留样式草稿", async () => {
+  const user = userEvent.setup();
+  mockSettingsDefaults();
+  vi.spyOn(restApi, "getPermissions").mockRejectedValue(new Error("网络异常"));
+  const setPerms = vi.spyOn(restApi, "setPermissions").mockResolvedValue({ rules: [], bashAllowlist: [] });
+
+  const permView = render(<SettingsPanel projectId="p1" section="permissions" />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("网络异常");
+  expect(screen.getByLabelText("新增命令")).toBeDisabled();
+  expect(screen.getByRole("button", { name: "添加" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "新增规则" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+  expect(setPerms).not.toHaveBeenCalled();
+  permView.unmount();
+
+  // useResource.mutate 后迟到的旧 GET（无论成功或失败）不得回滚最新状态
+  let resolveSlow!: (v: string) => void;
+  let rejectSlow!: (e: Error) => void;
+  let call = 0;
+  const read = () => (++call === 1 ? new Promise<string>((r) => { resolveSlow = r; }) : new Promise<string>((_, rej) => { rejectSlow = rej; }));
+  function Probe() {
+    const { data, error, mutate, reload } = useResource(read);
+    return (
+      <div>
+        <span data-testid="val">{data ?? ""}</span>
+        <span data-testid="err">{error ?? ""}</span>
+        <button type="button" onClick={() => mutate("D2")}>mutate</button>
+        <button type="button" onClick={reload}>reload</button>
+      </div>
+    );
+  }
+  const probe = render(<Probe />);
+  await user.click(screen.getByRole("button", { name: "mutate" }));
+  expect(screen.getByTestId("val")).toHaveTextContent("D2");
+  await act(async () => resolveSlow("D1-stale"));
+  expect(screen.getByTestId("val")).toHaveTextContent("D2");
+  await user.click(screen.getByRole("button", { name: "reload" }));
+  await user.click(screen.getByRole("button", { name: "mutate" }));
+  await act(async () => rejectSlow(new Error("late-fail")));
+  expect(screen.getByTestId("val")).toHaveTextContent("D2");
+  expect(screen.getByTestId("err")).toHaveTextContent("");
+  probe.unmount();
+
+  // MapSettings 清除 Key 仅清 token 草稿，保留尚未保存的默认样式草稿
+  useMapStore.getState().resetSettings();
+  let curMap = { tiandituToken: "tdt-001" as string | null, tiandituTokenSource: "config" as "config" | "env" | "none", tiandituStyle: "img" as "img" | "vec" };
+  vi.spyOn(restApi, "getMapSettings").mockImplementation(async () => ({ ...curMap }));
+  const setMap = vi.spyOn(restApi, "setMapSettings").mockImplementation(async (p) => {
+    if ("tiandituToken" in p) curMap = { ...curMap, tiandituToken: p.tiandituToken ?? null, tiandituTokenSource: p.tiandituToken ? "config" : "none" };
+    if (p.tiandituStyle) curMap = { ...curMap, tiandituStyle: p.tiandituStyle };
+    return { ...curMap };
+  });
+  render(<SettingsPanel projectId="p1" section="map" />);
+  await screen.findByDisplayValue("tdt-001");
+  await user.click(screen.getByRole("radio", { name: /矢量/ }));
+  expect(screen.getByRole("radio", { name: /矢量/ })).toHaveAttribute("aria-checked", "true");
+  await user.click(screen.getByRole("button", { name: "清除" }));
+  expect(setMap).toHaveBeenLastCalledWith({ tiandituToken: null });
+  expect(screen.getByLabelText("天地图 API Key")).toHaveValue("");
+  expect(screen.getByRole("radio", { name: /矢量/ })).toHaveAttribute("aria-checked", "true");
+  const saveBtn = screen.getByRole("button", { name: "保存" });
+  expect(saveBtn).toBeEnabled();
+  await user.click(saveBtn);
+  expect(setMap).toHaveBeenLastCalledWith({ tiandituStyle: "vec" });
 });

@@ -153,7 +153,9 @@ export function createOceanRenderer(canvas: HTMLCanvasElement, opt?: CreateOcean
   if (!opt?.preferCanvas2D) {
     let gl: WebGL2RenderingContext | null = null;
     try { gl = canvas.getContext("webgl2", { alpha: true, antialias: false, depth: false, stencil: false, powerPreference: "low-power", premultipliedAlpha: false }); } catch { gl = null; }
-    if (gl) return createWebGLRenderer(canvas, gl, opt);
+    if (gl) {
+      try { return createWebGLRenderer(canvas, gl, opt); } catch { return null; }
+    }
   }
   return createCanvas2DFallback(canvas);
 }

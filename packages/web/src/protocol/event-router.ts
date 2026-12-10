@@ -7,6 +7,7 @@ import { useWorkspaceStore } from "@/stores/workspace-store";
 
 export interface SessionRouterCallbacks {
   onCursor?: (cursor: { lastSeq?: number; lastEntryId?: string }) => void;
+  onHistory?: (frame: Extract<WsServerMessage, { type: "history" }>) => void;
   onSessionState?: (sessionId: string, state: SessionState) => void;
   onSessionRenamed?: (sessionId: string, name: string | undefined) => void;
   onPermissionMode?: (sessionId: string, mode: PermissionMode) => void;
@@ -78,6 +79,8 @@ export function dispatchServerMessage(
     case "history": {
       const lastEntryId = frame.entries.at(-1)?.id;
       cb.onCursor?.({ lastSeq: frame.seq, ...(lastEntryId ? { lastEntryId } : {}) });
+      if (cb.onHistory) cb.onHistory(frame);
+      else useChatStore.getState().clearStreamingDraft();
       if (frame.entries.length > 0) {
         useChatStore.getState().mergeHistory(frame.entries, frame.leafId);
         replayCustomEntries(frame.entries, "history", cb.onLedgerReplay);

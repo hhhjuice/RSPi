@@ -45,6 +45,12 @@ it("ensureProjection 单飞去重离线 CRS 注册且支持 AbortSignal", async 
   await ensureProjection("EPSG:4547");
   expect(projection("EPSG:4547")?.getUnits()).toBe("m");
   expect(get).toHaveBeenCalledTimes(1);
+
+  // 已中止 signal 在发起 fetch 之前立即拒绝，不产生孤立请求
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await expect(ensureProjection("EPSG:4548", preAborted.signal)).rejects.toThrow();
+  expect(get).toHaveBeenCalledTimes(1);
 });
 
 it("像素空间共用单个 RSPI:PIXEL 投影但保持逻辑 frame 隔离，/views/window 缓存命中且支持 geo_view 与矢量", async () => {

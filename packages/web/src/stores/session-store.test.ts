@@ -541,4 +541,113 @@ describe("useSessionStore & event router", () => {
     expect(await sendAfter).toBe(true);
     expect(archApi.openSession).toHaveBeenCalledWith("s-arch");
   });
+
+  test("WS 断线重连按 lastSeq 增量续传保留流式前半段与 toolcall_delta；溢出 history 与 reclaimed 清理半成品", async () => {
+    const rafCbs: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => { rafCbs.push(cb); return rafCbs.length; });
+    const cancelSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+    try {
+      const api = makeMockApi({ getSessionEntries: vi.fn(async () => ({ entries: [], leafId: null })) });
+      configureMockTransport(api);
+      await useSessionStore.getState().bootstrap();
+      const ws1 = MockWebSocket.instances[0];
+      ws1.emitOpen();
+
+      // seq=1..5：前半段文本与 toolcall_delta（其中 delta 仍在 rAF 队列未提交）
+      ws1.emitMessage({ type: "event", seq: 1, payload: { type: "message_start", message: { role: "assistant", content: [], timestamp: 200 } } as never });
+      ws1.emitMessage({ type: "event", seq: 2, payload: { type: "message_update", assistantMessageEvent: { type: "text_start", contentIndex: 0 } } as never });
+      ws1.emitMessage({ type: "event", seq: 3, payload: { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "前半段" } } as never });
+      ws1.emitMessage({ type: "event", seq: 4, payload: { type: "message_update", assistantMessageEvent: { type: "toolcall_start", contentIndex: 1, id: "tc-1", toolName: "geo_inspect" } } as never });
+      ws1.emitMessage({ type: "event", seq: 5, payload: { type: "message_update", assistantMessageEvent: { type: "toolcall_delta", contentIndex: 1, delta: '{"path":"in' } } as never });
+      expect(useSessionStore.getState().lastSeq).toBe(5);
+
+      // WS 瞬断进入 reconnecting：必须先 flushDeltas 落库，不得清空流式草稿
+      ws1.close(1006);
+      expect(useSessionStore.getState().connectionStatus).toBe("reconnecting");
+      expect(useChatStore.getState().items).toMatchObject([{ kind: "assistant", isStreaming: true, blocks: [{ type: "text", text: "前半段" }, { type: "toolCall", toolCallId: "tc-1" }] }]);
+      expect(useChatStore.getState().toolCalls["tc-1"]?.argsText).toBe('{"path":"in');
+
+      // 携带 lastSeq=5 重连并接收增量 seq=6..7
+      useSessionStore.getState().reconnect();
+      const ws2 = MockWebSocket.instances[1];
+      expect(ws2.url).toContain("lastSeq=5");
+      ws2.emitOpen();
+      ws2.emitMessage({ type: "event", seq: 6, replayed: true, payload: { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "后半段" } } as never });
+      ws2.emitMessage({ type: "event", seq: 7, replayed: true, payload: { type: "message_update", assistantMessageEvent: { type: "toolcall_delta", contentIndex: 1, delta: 'puts/a.tif"}' } } as never });
+      useChatStore.getState().flushDeltas();
+      expect(useChatStore.getState().items).toMatchObject([{ kind: "assistant", isStreaming: true, blocks: [{ type: "text", text: "前半段后半段" }, { type: "toolCall", toolCallId: "tc-1" }] }]);
+      expect(useChatStore.getState().toolCalls["tc-1"]).toMatchObject({ argsText: '{"path":"inputs/a.tif"}', args: { path: "inputs/a.tif" } });
+
+      // 溢出重建：首条 history 清空半成品并允许 tail 干净重放；同连接第二条游标推进 history([]) 不误删新草稿
+      ws2.close(1006);
+      useSessionStore.getState().reconnect();
+      const ws3 = MockWebSocket.instances[2];
+      ws3.emitOpen();
+      ws3.emitMessage({ type: "history", seq: 10, entries: [], leafId: null });
+      expect(useChatStore.getState().items).toEqual([]);
+      expect(useChatStore.getState().toolCalls["tc-1"]).toBeUndefined();
+      ws3.emitMessage({ type: "event", seq: 11, replayed: true, payload: { type: "message_start", message: { role: "assistant", content: [], timestamp: 300 } } as never });
+      ws3.emitMessage({ type: "event", seq: 12, replayed: true, payload: { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "重放文本" } } as never });
+      ws3.emitMessage({ type: "event", seq: 13, replayed: true, payload: { type: "message_update", assistantMessageEvent: { type: "toolcall_start", contentIndex: 1, id: "tc-1", toolName: "geo_inspect" } } as never });
+      ws3.emitMessage({ type: "event", seq: 14, replayed: true, payload: { type: "message_update", assistantMessageEvent: { type: "toolcall_delta", contentIndex: 1, delta: '{"ok":true}' } } as never });
+      ws3.emitMessage({ type: "history", seq: 15, entries: [], leafId: null });
+      useChatStore.getState().flushDeltas();
+      expect(useChatStore.getState().items).toMatchObject([{ kind: "assistant", blocks: [{ type: "text", text: "重放文本" }, { type: "toolCall", toolCallId: "tc-1" }] }]);
+      expect(useChatStore.getState().toolCalls["tc-1"]).toMatchObject({ argsText: '{"ok":true}', args: { ok: true } });
+
+      // 终态 reclaimed 清理未落盘草稿
+      ws3.emitMessage({ type: "session_state", state: { status: "reclaimed", pendingUiCount: 0 } });
+      expect(useChatStore.getState().items).toEqual([]);
+      expect(useSessionStore.getState().connectionStatus).toBe("dormant");
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
+
+  test("草稿模型/思考强度竞态：切会话/新建草稿作废在途 syncModelPref、切模型清旧 draftThinking、首条发送清 draftSessionId", async () => {
+    const slowModel = deferred<void>();
+    const setDefaultModel = vi.fn<RestApi["setDefaultModel"]>(async (p, m, t) => {
+      if (m === "stale-model") await slowModel.promise;
+      return { provider: p, modelId: m, thinkingLevel: t };
+    });
+    const setDefaultThinkingLevel = vi.fn<RestApi["setDefaultThinkingLevel"]>(async (t) => ({ thinkingLevel: t }));
+    const base = makeMockApi({ setDefaultModel, setDefaultThinkingLevel });
+    configureMockTransport(makeMockApi({
+      setDefaultModel, setDefaultThinkingLevel,
+      getSession: vi.fn(async (sid) => (sid === "s-new" ? { id: "s-new", projectId: "p1", updatedAt: "2026-11-26T12:05:00Z", state: { status: "reclaimed" as const, pendingUiCount: 0 } } : base.getSession(sid))),
+      getSessionEntries: vi.fn(async (sid) => (sid === "s-new" ? { entries: [], leafId: null } : base.getSessionEntries(sid))),
+    }));
+    const store = useSessionStore.getState();
+    await store.bootstrap();
+
+    // 1. 草稿态发起慢 selectModel，在完成前切走会话，迟到响应不得污染草稿
+    store.startNewSession();
+    const stalePref = store.selectModel("h100", "stale-model");
+    await store.selectSession("s-cold");
+    slowModel.resolve();
+    expect(await stalePref).toBe(false);
+
+    // 2. 草稿态先设 thinking 再切模型 -> 清空旧 draftThinking；切到已有会话(非 autoResume)清空草稿项
+    store.startNewSession();
+    expect(await store.setThinkingLevel("high")).toBe(true);
+    expect(await store.selectModel("h100", "fast-model")).toBe(true);
+    await store.selectSession("s-cold");
+    store.startNewSession();
+    expect(await store.setThinkingLevel("high")).toBe(true);
+    expect(await store.selectModel("h100", "fast-model")).toBe(true);
+
+    const beforeWs = MockWebSocket.instances.length;
+    const sending = store.sendPrompt({ text: "首条指令" });
+    await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(beforeWs + 1));
+    expect(useSessionStore.getState().draftSessionId).toBe("s-new");
+    const ws = MockWebSocket.instances.at(-1)!;
+    ws.emitOpen();
+    expect(await sending).toBe(true);
+    expect(useSessionStore.getState().draftSessionId).toBeNull();
+    expect(ws.sent.map((m) => JSON.parse(m))).toEqual([
+      { type: "set_model", provider: "h100", modelId: "fast-model" },
+      { type: "prompt", text: "首条指令" },
+    ]);
+  });
 });

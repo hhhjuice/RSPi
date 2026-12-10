@@ -72,6 +72,13 @@ describe("backdrop/renderer", () => {
     expect(failingGl.deleteShader).toHaveBeenCalled();
     expect(getCtx).not.toHaveBeenCalledWith("2d");
 
+    const throwingCanvas = document.createElement("canvas");
+    const throwingGl = createMockWebGL2({ createShader: vi.fn(() => { throw new Error("driver crash"); }) });
+    const getThrowingCtx = vi.spyOn(throwingCanvas, "getContext").mockImplementation(((kind: string) =>
+      kind === "webgl2" ? (throwingGl as unknown as WebGL2RenderingContext) : null) as HTMLCanvasElement["getContext"]);
+    expect(createOceanRenderer(throwingCanvas)).toBeNull();
+    expect(getThrowingCtx).not.toHaveBeenCalledWith("2d");
+
     const canvas2d = document.createElement("canvas");
     const ctx2d = { setTransform: vi.fn(), clearRect: vi.fn(), fillRect: vi.fn(), fillStyle: "" };
     vi.spyOn(canvas2d, "getContext").mockImplementation(((kind: string) =>

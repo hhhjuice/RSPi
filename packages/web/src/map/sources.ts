@@ -33,6 +33,7 @@ export function olProjectionFor(frame: string): string {
 export async function ensureProjection(code: string, signal?: AbortSignal) {
   if (getProj(code)) return;
   if (!/^EPSG:\d{4,6}$/.test(code)) throw Error(`无法识别坐标系 ${code}`);
+  signal?.throwIfAborted();
   let task = inFlightProj.get(code);
   if (!task) {
     task = (async () => {
@@ -46,7 +47,6 @@ export async function ensureProjection(code: string, signal?: AbortSignal) {
     inFlightProj.set(code, task);
   }
   if (!signal) { await task; return; }
-  signal.throwIfAborted();
   await new Promise<void>((resolve, reject) => {
     const onAbort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
     signal.addEventListener("abort", onAbort, { once: true });

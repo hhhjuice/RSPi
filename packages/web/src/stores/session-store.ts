@@ -182,7 +182,7 @@ const setPermission = (sid: string, mode: PermissionMode, clearDraft = false): v
 
 function connectSessionWebSocket(sessionId: string): void {
   disconnectClient();
-  let connGen = 0, hasConnected = false, refreshAfterReplay = false, syncedDialogs = false, expectedPendingUi: number | null = null;
+  let connGen = 0, hasConnected = false, refreshAfterReplay = false, syncedDialogs = false, expectedPendingUi: number | null = null, historyCleared = false;
   const replayedTasks = new Set<string>(), replayedDialogIds = new Set<string>();
   const maybeReconcile = () => {
     if (expectedPendingUi !== null && replayedDialogIds.size >= expectedPendingUi) {
@@ -196,11 +196,12 @@ function connectSessionWebSocket(sessionId: string): void {
     onStatusChange(status) {
       if (activeClient !== client) return;
       connGen += 1;
-      if (status === "reconnecting" || status === "closed") { useUiRequestStore.getState().clearSubmitting(); useChatStore.getState().clearStreamingDraft(); }
+      if (status === "reconnecting" || status === "closed") { useUiRequestStore.getState().clearSubmitting(); useChatStore.getState().flushDeltas(); }
       const eff: WsConnectionStatus = status === "closed" && useSessionStore.getState().sessionState?.status === "reclaimed" ? "dormant" : status;
+      if (eff === "dormant") useChatStore.getState().clearStreamingDraft();
       useSessionStore.setState({ connectionStatus: eff });
       if (eff === "connected") {
-        syncedDialogs = false; expectedPendingUi = null; replayedDialogIds.clear();
+        syncedDialogs = false; expectedPendingUi = null; replayedDialogIds.clear(); historyCleared = false;
         refreshAfterReplay = hasConnected; hasConnected = true; replayedTasks.clear();
         useWorkspaceStore.setState((s) => ({ reconnectVersion: s.reconnectVersion + 1 }));
         flushWaiters(true); void noticeHistory?.sync();
@@ -215,6 +216,7 @@ function connectSessionWebSocket(sessionId: string): void {
       dispatchServerMessage(sessionId, frame, {
         batched: true, onProjectTrustChange: refreshTrustResources,
         onCursor: ({ lastSeq, lastEntryId }) => setCursorRef(lastSeq, lastEntryId),
+        onHistory: () => { if (!historyCleared) { historyCleared = true; useChatStore.getState().clearStreamingDraft(); } },
         onLedgerReplay: (tid) => { refreshAfterReplay = true; if (tid) replayedTasks.add(tid); },
         onSessionState(sid, nextState) {
           const pid = useSessionStore.getState().activeProjectId;
@@ -225,7 +227,7 @@ function connectSessionWebSocket(sessionId: string): void {
             sessions: patchItem(s.sessions, sid, (x) => ({ ...x, state: nextState })),
             ...(nextState.status === "reclaimed" && s.activeSessionId === sid ? { connectionStatus: "dormant" as WsConnectionStatus } : {}),
           }));
-          if (nextState.status === "reclaimed" && isCur) { disconnectClient(); useSessionStore.setState({ connectionStatus: "dormant" }); }
+          if (nextState.status === "reclaimed" && isCur) { useChatStore.getState().clearStreamingDraft(); disconnectClient(); useSessionStore.setState({ connectionStatus: "dormant" }); }
         },
         onSessionRenamed: (sid, name) => useSessionStore.setState((s) => ({ sessions: patchItem(s.sessions, sid, (x) => ({ ...x, name })) })),
         onPermissionMode: (sid, mode) => setPermission(sid, mode),
@@ -251,7 +253,7 @@ function connectSessionWebSocket(sessionId: string): void {
         const latest = await transport.api.getSession(sessionId);
         if (activeClient !== client || gen !== connGen || !client.isDisconnected() || latest.state.status !== "reclaimed") return;
         useSessionStore.setState((s) => ({ sessionState: s.activeSessionId === sessionId ? latest.state : s.sessionState, sessions: patchItem(s.sessions, sessionId, () => latest) }));
-        useUiRequestStore.getState().clearPendingDialogs(); disconnectClient(); useSessionStore.setState({ connectionStatus: "dormant" });
+        useUiRequestStore.getState().clearPendingDialogs(); useChatStore.getState().clearStreamingDraft(); disconnectClient(); useSessionStore.setState({ connectionStatus: "dormant" });
       } catch { /* ignore */ }
     },
   });
@@ -295,9 +297,9 @@ async function syncModelPref(
   const sid = useSessionStore.getState().activeSessionId, selection = sessGen;
   const saved = await runApi(fallback, false, async () => { await saveRest(); useWorkspaceStore.getState().invalidate(["settings/models"], false); return true; });
   if (!saved) return false;
+  if (selection !== sessGen) return false;
   if (!sid) { onDraft(); return true; }
   if (isArchived(sid)) return true;
-  if (selection !== sessGen) return false;
   return withConnectedClient(sid, selection, null, (c) => {
     const sent = sendWs(c);
     if (sent) useSessionStore.setState((s) => ({ sessionState: s.sessionState && { ...s.sessionState, ...patchState } }));
@@ -416,7 +418,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
   async selectSession(sessionId, options) {
     const autoResume = options?.autoResume === true, token = ++sessGen;
-    pendingResume = null; cancelLoad();
+    pendingResume = null; if (!autoResume) { draftModel = null; draftThinking = null; } cancelLoad();
     let finish!: () => void;
     const load = { ready: new Promise<void>((r) => { finish = r; }), finish };
     sessionLoad = load;
@@ -478,7 +480,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
   closeSession: (sid) => runApi("未能关闭对话，请重试", undefined, async () => {
     await transport.api.closeSession(sid);
-    if (get().activeSessionId === sid) { disconnectClient(); useUiRequestStore.getState().resetSessionState(); set({ connectionStatus: "dormant", sessionState: { status: "reclaimed", pendingUiCount: 0 } }); }
+    if (get().activeSessionId === sid) { disconnectClient(); useChatStore.getState().clearStreamingDraft(); useUiRequestStore.getState().resetSessionState(); set({ connectionStatus: "dormant", sessionState: { status: "reclaimed", pendingUiCount: 0 } }); }
     set((s) => ({ sessions: patchItem(s.sessions, sid, (x) => ({ ...x, state: { ...x.state, status: "reclaimed", pendingUiCount: 0 } })) }));
   }),
 
@@ -553,6 +555,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         if (c.sendSetThinkingLevel(t)) set((s) => ({ sessionState: s.sessionState && { ...s.sessionState, thinkingLevel: t } }));
       }
       if (fromDraft && get().draftPermissionMode !== "default" && c.sendSetPermissionMode(get().draftPermissionMode)) setPermission(sid!, get().draftPermissionMode, true);
+      if (fromDraft && get().draftSessionId === sid) set({ draftSessionId: null });
       return c.sendPrompt(input);
     });
   },
@@ -575,7 +578,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
   selectModel: (provider, modelId, thinkingLevel) => syncModelPref(
     () => (thinkingLevel === undefined ? transport.api.setDefaultModel(provider, modelId) : transport.api.setDefaultModel(provider, modelId, thinkingLevel)),
-    "切换模型失败", () => { draftModel = { provider, modelId, thinkingLevel }; },
+    "切换模型失败", () => { draftModel = { provider, modelId, thinkingLevel }; draftThinking = null; },
     (c) => c.sendSetModel(provider, modelId, thinkingLevel),
     { model: { provider, modelId }, ...(thinkingLevel !== undefined ? { thinkingLevel } : {}) },
   ),

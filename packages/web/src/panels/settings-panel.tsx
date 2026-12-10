@@ -75,7 +75,7 @@ function PermissionsSettings({ projectId }: { projectId?: string }) {
   }
 
   async function save() {
-    if (!draft) return;
+    if (!data || !draft) return;
     await runAsync(setBusy, setNotice, async () => {
       const payload = draft.json !== undefined
         ? parsePermissionsJson(draft.json)
@@ -100,29 +100,29 @@ function PermissionsSettings({ projectId }: { projectId?: string }) {
                 {activeForm.bashAllowlist.map((cmd) => (
                   <Badge key={cmd} variant="outline" className="h-8 gap-1 pr-1 font-mono">
                     {cmd}
-                    <button type="button" aria-label={`移除命令 ${cmd}`} onClick={() => updateForm((p) => ({ ...p, bashAllowlist: p.bashAllowlist.filter((i) => i !== cmd) }))} className="flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground cursor-pointer"><X /></button>
+                    <button type="button" disabled={!data || busy} aria-label={`移除命令 ${cmd}`} onClick={() => updateForm((p) => ({ ...p, bashAllowlist: p.bashAllowlist.filter((i) => i !== cmd) }))} className="flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"><X /></button>
                   </Badge>
                 ))}
               </div>
             )}
-            <form className="flex gap-3" onSubmit={(e) => { e.preventDefault(); const cmd = newCmd.trim(); if (!cmd) return; if (!activeForm.bashAllowlist.includes(cmd)) updateForm((p) => ({ ...p, bashAllowlist: [...p.bashAllowlist, cmd] })); setNewCmd(""); }}>
-              <Input aria-label="新增命令" value={newCmd} onChange={(e) => setNewCmd(e.target.value)} placeholder="gdalinfo" className="font-mono" />
-              <Button type="submit" variant="secondary" disabled={!newCmd.trim()}>添加</Button>
+            <form className="flex gap-3" onSubmit={(e) => { e.preventDefault(); if (!data || busy) return; const cmd = newCmd.trim(); if (!cmd) return; if (!activeForm.bashAllowlist.includes(cmd)) updateForm((p) => ({ ...p, bashAllowlist: [...p.bashAllowlist, cmd] })); setNewCmd(""); }}>
+              <Input aria-label="新增命令" value={newCmd} disabled={!data || busy} onChange={(e) => setNewCmd(e.target.value)} placeholder="gdalinfo" className="font-mono" />
+              <Button type="submit" variant="secondary" disabled={!data || busy || !newCmd.trim()}>添加</Button>
             </form>
           </section>
 
           <section className="flex flex-col gap-4">
             <div className="flex items-center justify-between gap-4">
               <h4 className="text-base font-medium text-foreground">工具规则</h4>
-              <Button size="sm" variant="ghost" onClick={() => updateForm((p) => ({ ...p, rules: [...p.rules, { tool: "", action: "ask" }] }))}><Plus />新增规则</Button>
+              <Button size="sm" variant="ghost" disabled={!data || busy} onClick={() => updateForm((p) => ({ ...p, rules: [...p.rules, { tool: "", action: "ask" }] }))}><Plus />新增规则</Button>
             </div>
             {activeForm.rules.length > 0 && (
               <div className="flex flex-col gap-2">
                 {activeForm.rules.map((rule, idx) => (
                   <div key={getRuleKey(rule)} className="group flex items-center gap-4">
                     <ToolPicker ariaLabel={`规则工具 ${idx + 1}`} value={rule.tool} items={toolCatalog} mcpLoading={mcpLoading} disabled={!data || busy} onChange={(tool) => updateForm((p) => ({ ...p, rules: p.rules.map((r, i) => (i === idx ? replaceRule(r, { ...r, tool }) : r)) }))} />
-                    <InlineChoice ariaLabel={`规则动作 ${idx + 1}`} className="shrink-0 gap-4" value={rule.action} options={ACTION_OPTS} onChange={(action) => updateForm((p) => ({ ...p, rules: p.rules.map((r, i) => (i === idx ? replaceRule(r, { ...r, action }) : r)) }))} />
-                    <Button size="icon-sm" variant="ghost" className="reveal shrink-0" aria-label={`删除规则 ${idx + 1}`} onClick={() => updateForm((p) => ({ ...p, rules: p.rules.filter((_, i) => i !== idx) }))}><Trash2 /></Button>
+                    <InlineChoice ariaLabel={`规则动作 ${idx + 1}`} className="shrink-0 gap-4" value={rule.action} options={ACTION_OPTS} disabled={!data || busy} onChange={(action) => updateForm((p) => ({ ...p, rules: p.rules.map((r, i) => (i === idx ? replaceRule(r, { ...r, action }) : r)) }))} />
+                    <Button size="icon-sm" variant="ghost" className="reveal shrink-0" disabled={!data || busy} aria-label={`删除规则 ${idx + 1}`} onClick={() => updateForm((p) => ({ ...p, rules: p.rules.filter((_, i) => i !== idx) }))}><Trash2 /></Button>
                   </div>
                 ))}
               </div>
@@ -130,7 +130,7 @@ function PermissionsSettings({ projectId }: { projectId?: string }) {
           </section>
         </>
       )}
-      <SaveBar notice={notice} disabled={!draft} busy={busy} onSave={() => void save()} />
+      <SaveBar notice={notice} disabled={!data || !draft} busy={busy} onSave={() => void save()} />
     </SettingsPage>
   );
 }

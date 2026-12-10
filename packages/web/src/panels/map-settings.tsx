@@ -34,14 +34,14 @@ export function MapSettings() {
   const styleDirty = styleDraft !== null && styleDraft !== savedStyle;
   const hasEffectiveKey = Boolean(data?.tiandituToken || useMapStore.getState().tiandituToken);
 
-  const patch = (p: MapSettingsUpdatePayload, msg: string, syncStyle: boolean, hide = false) =>
+  const patch = (p: MapSettingsUpdatePayload, msg: string, syncStyle: boolean, clearKey = false) =>
     void runAsync(setBusy, setNotice, async () => {
       const updated = await restApi.setMapSettings(p);
       mutate(updated);
       useMapStore.getState().applyMapSettings(updated, syncStyle ? { syncDefaultStyle: true } : undefined);
       useWorkspaceStore.getState().invalidate(["settings/map"], false);
-      setDraft(null);
-      if (hide) setShowKey(false);
+      setDraft((cur) => (clearKey && cur?.style ? { token: null, style: cur.style } : null));
+      if (clearKey) setShowKey(false);
       setNotice(msg);
     });
 

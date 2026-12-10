@@ -19,22 +19,24 @@ export function useStableRowKeys<T extends object>(prefix = "row") {
 
 export function useResource<T>(read: () => Promise<T>, version = 0) {
   const prevRead = useRef(read);
+  const seqRef = useRef(0);
   const [retry, setRetry] = useState(0);
   const [state, setState] = useState<{ data?: T; error?: string }>({});
 
   useEffect(() => {
     let active = true;
+    const seq = ++seqRef.current;
     if (prevRead.current !== read) setState({});
     prevRead.current = read;
     void read().then(
-      (data) => { if (active) setState({ data }); },
-      (err) => { if (active) setState({ error: errorMessage(err) }); },
+      (data) => { if (active && seq === seqRef.current) setState({ data }); },
+      (err) => { if (active && seq === seqRef.current) setState({ error: errorMessage(err) }); },
     );
     return () => { active = false; };
   }, [read, version, retry]);
 
   const reload = useCallback(() => setRetry((n) => n + 1), []);
-  const mutate = useCallback((data: T) => setState({ data }), []);
+  const mutate = useCallback((data: T) => { seqRef.current += 1; setState({ data }); }, []);
   return { ...state, reload, mutate };
 }
 

@@ -93,7 +93,13 @@ describe("App Apple-style resizable workbench", () => {
     expect(input).toHaveValue('对比 "inputs/场景 1.tif"');
 
     await user.click(screen.getByRole("button", { name: "项目与历史对话" }));
-    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "历史水体提取" }));
+    const drawer = screen.getByRole("dialog");
+    await user.click(within(drawer).getByRole("button", { name: "选择项目" }));
+    expect(within(drawer).getByRole("menu")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(within(drawer).queryByRole("menu")).toBeNull();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    await user.click(within(drawer).getByRole("button", { name: "历史水体提取" }));
     expect(selectSpy).toHaveBeenCalledWith("s1");
     expect(screen.getByRole("tab", { name: /地图/ })).toBeInTheDocument();
     expect(screen.getByPlaceholderText("输入遥感分析指令")).toHaveValue("");

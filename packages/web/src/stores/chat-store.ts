@@ -342,6 +342,18 @@ export const useChatStore = create<ChatStoreState & InternalChatState>((set) => 
       set((s) => reduceEvent(batch ? applyUpdates(s, batch) : s, ev));
     },
     flushDeltas,
-    clearStreamingDraft: () => { cancelFlush(); pendingDeltas = []; set((s) => (s.streamingMessageId && !s.replayingPersistedId ? { items: s.items.filter((i) => i.id !== s.streamingMessageId || Boolean(i.entryId)), streamingMessageId: null, streamingSlotBlocks: {} } : s)); },
+    clearStreamingDraft: () => {
+      cancelFlush(); pendingDeltas = [];
+      set((s) => {
+        if (!s.streamingMessageId) return s;
+        if (s.replayingPersistedId) return { streamingMessageId: null, replayingPersistedId: null, streamingSlotBlocks: {} };
+        const drop = s.items.find((i) => i.id === s.streamingMessageId && !i.entryId);
+        if (!drop) return { streamingMessageId: null, streamingSlotBlocks: {} };
+        const dropTc = new Set(drop.kind === "assistant" ? drop.blocks.flatMap((b) => (b.type === "toolCall" ? [b.toolCallId] : [])) : []);
+        const toolCalls = dropTc.size ? Object.fromEntries(Object.entries(s.toolCalls).filter(([id, tc]) => !(dropTc.has(id) && tc.status === "streaming_args"))) : s.toolCalls;
+        const keyToItemId = Object.fromEntries(Object.entries(s.keyToItemId).filter(([, v]) => v !== drop.id));
+        return { items: s.items.filter((i) => i.id !== drop.id), toolCalls, keyToItemId, streamingMessageId: null, streamingSlotBlocks: {} };
+      });
+    },
   };
 });

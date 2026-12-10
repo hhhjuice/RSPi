@@ -97,4 +97,38 @@ describe("ToolPicker & ToolMultiPicker", () => {
     await user.click(screen.getByLabelText("移除工具 read"));
     expect(onChange).toHaveBeenLastCalledWith([]);
   });
+
+  test("ToolMultiPicker 空输入未导航按 Enter 不静默加首项，blur(null) 与点击 listbox 分组标题不闪退", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const items: ToolCatalogEntry[] = [
+      { id: "geo_*", label: "全部遥感工具", group: "pattern" },
+      { id: "read", label: "读取文件", group: "builtin" },
+    ];
+    render(
+      <div>
+        <ToolMultiPicker ariaLabel="受限工具" value={[]} onChange={onChange} items={items} />
+        <button type="button">外部元素</button>
+      </div>,
+    );
+    const input = screen.getByRole("textbox", { name: "受限工具" });
+    await user.click(input);
+    const listbox = screen.getByRole("listbox", { name: "可选工具列表" });
+
+    // 空输入且未键盘导航按 Enter：绝不静默选中 geo_*
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+
+    // 点击 listbox / 分组标题 mousedown 阻止默认失焦，blur(relatedTarget: null) 不关闭列表
+    const heading = within(listbox).getByText("内置工具");
+    expect(fireEvent.mouseDown(heading)).toBe(false);
+    expect(fireEvent.mouseDown(listbox)).toBe(false);
+    fireEvent.blur(input, { relatedTarget: null });
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+
+    // 切到外部可聚焦元素仍正常关闭
+    fireEvent.blur(input, { relatedTarget: screen.getByRole("button", { name: "外部元素" }) });
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
 });

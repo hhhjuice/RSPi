@@ -29,6 +29,7 @@ export function ProjectDirectory({
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [scrollTop, setScrollTop] = useState(0);
   const [viewH, setViewH] = useState(480);
+  const scrollerRef = useRef<HTMLDivElement>(null);
   const cache = useContext(DirCache);
   const version = useWorkspaceVersion(path);
 
@@ -47,7 +48,8 @@ export function ProjectDirectory({
   if (!data.entries.length) return <p className="px-3 py-2 text-sm text-muted-foreground">暂无文件</p>;
 
   const entries = data.entries;
-  const virt = entries.length > V_MIN;
+  const scrollable = entries.length > V_MIN;
+  const virt = scrollable && !entries.some((e) => e.type === "directory" && Boolean(open[e.path]));
   const start = virt ? Math.max(0, Math.floor(scrollTop / ROW_H) - OVERSCAN) : 0;
   const end = virt ? Math.min(entries.length, start + Math.ceil(viewH / ROW_H) + OVERSCAN * 2) : entries.length;
 
@@ -57,7 +59,7 @@ export function ProjectDirectory({
         <li key={e.path}>
           {e.type === "directory" ? (
             <>
-              <button type="button" aria-expanded={!!open[e.path]} onClick={() => setOpen((p) => ({ ...p, [e.path]: !p[e.path] }))} className="flex h-10 w-full items-center gap-2 rounded-xl px-3 text-left text-sm font-medium text-foreground transition-colors hover:bg-fill focus-visible:outline-none focus-visible:bg-fill cursor-pointer">
+              <button type="button" aria-expanded={!!open[e.path]} onClick={() => { if (scrollerRef.current) setScrollTop(scrollerRef.current.scrollTop); setOpen((p) => ({ ...p, [e.path]: !p[e.path] })); }} className="flex h-10 w-full items-center gap-2 rounded-xl px-3 text-left text-sm font-medium text-foreground transition-colors hover:bg-fill focus-visible:outline-none focus-visible:bg-fill cursor-pointer">
                 {open[e.path] ? <ChevronDown className="text-muted-foreground" /> : <ChevronRight className="text-muted-foreground" />}
                 <Folder className="text-muted-foreground" />
                 <span className="truncate">{e.name}</span>
@@ -86,8 +88,8 @@ export function ProjectDirectory({
     </ul>
   );
 
-  return virt ? (
-    <div className="max-h-[480px] overflow-y-auto" onScroll={(e) => { setScrollTop(e.currentTarget.scrollTop); if (e.currentTarget.clientHeight > 0 && e.currentTarget.clientHeight !== viewH) setViewH(e.currentTarget.clientHeight); }}>
+  return scrollable ? (
+    <div ref={scrollerRef} className="max-h-[480px] overflow-y-auto" onScroll={(e) => { if (!virt) return; setScrollTop(e.currentTarget.scrollTop); if (e.currentTarget.clientHeight > 0 && e.currentTarget.clientHeight !== viewH) setViewH(e.currentTarget.clientHeight); }}>
       {list}
     </div>
   ) : list;
@@ -98,13 +100,14 @@ export function FilePanel({ projectId, onOpenMap }: { projectId: string; onOpenM
   const cache = useRef(new Map<string, DirectoryListing>());
   const activePid = useRef(projectId);
   const mounted = useRef(true);
+  const deleteSeq = useRef(0);
   const [dragging, setDragging] = useState(false);
   const [pending, setPending] = useState(0);
   const [deleteTarget, setDeleteTarget] = useState<{ name: string; path: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  useEffect(() => () => { mounted.current = false; }, []);
-  useEffect(() => { activePid.current = projectId; setDeleteTarget(null); cache.current.clear(); }, [projectId]);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => { activePid.current = projectId; deleteSeq.current += 1; setDeleting(false); setDeleteTarget(null); cache.current.clear(); }, [projectId]);
 
   async function upload(files: File[]) {
     if (!files.length) return;
@@ -129,7 +132,7 @@ export function FilePanel({ projectId, onOpenMap }: { projectId: string; onOpenM
 
   async function confirmDelete() {
     if (!deleteTarget || deleting) return;
-    const pid = projectId, target = deleteTarget;
+    const pid = projectId, target = deleteTarget, seq = ++deleteSeq.current;
     setDeleting(true);
     try {
       await restApi.deleteProjectFile(pid, target.path);
@@ -139,10 +142,10 @@ export function FilePanel({ projectId, onOpenMap }: { projectId: string; onOpenM
         useWorkspaceStore.getState().invalidate([target.path]);
       }
       useUiRequestStore.getState().pushNotification(`已删除 ${target.name}`, "info");
-      if (mounted.current) setDeleteTarget(null);
+      if (mounted.current && deleteSeq.current === seq) setDeleteTarget(null);
     } catch (err) {
       useUiRequestStore.getState().pushNotification(`删除失败：${errorMessage(err)}`, "error");
-    } finally { if (mounted.current) setDeleting(false); }
+    } finally { if (mounted.current && deleteSeq.current === seq) setDeleting(false); }
   }
 
   return (

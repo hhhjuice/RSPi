@@ -86,7 +86,7 @@ function ToolComboboxCore(p: CoreProps) {
       if (open && options.length) { setNav(true); setActive((i) => (i - 1 + options.length) % options.length); }
     } else if (e.key === "Enter" && (open || p.multi)) {
       e.preventDefault();
-      if (p.multi && !nav && trimmed) return p.onPick(trimmed, true);
+      if (p.multi && !nav) { if (trimmed) p.onPick(trimmed, true); return; }
       const hit = options[active] ?? options[0] ?? trimmed;
       if (hit) { p.onPick(hit, Boolean(p.multi && !nav)); if (!p.multi) close(); }
     } else if (e.key === "Escape" && open) {
@@ -96,7 +96,7 @@ function ToolComboboxCore(p: CoreProps) {
 
   let cursor = showCustom ? 1 : 0;
   return (
-    <div ref={boxRef} className={cn("relative", p.className)} onBlur={(e) => { if (open && !boxRef.current?.contains(e.relatedTarget as Node | null)) close(); }}>
+    <div ref={boxRef} className={cn("relative", p.className)} onBlur={(e) => { if (open && e.relatedTarget && !boxRef.current?.contains(e.relatedTarget as Node)) close(); }}>
       <div className="relative flex items-center">
         <Input
           aria-label={p.ariaLabel} aria-expanded={open} aria-haspopup="listbox" disabled={p.disabled}
@@ -114,6 +114,7 @@ function ToolComboboxCore(p: CoreProps) {
       {open && (
         <div
           role="listbox" aria-multiselectable={p.multi || undefined} aria-label={p.listLabel}
+          onMouseDown={(e) => e.preventDefault()}
           className={cn("glass-strong absolute left-0 right-0 z-50 overflow-y-auto rounded-2xl p-2", p.multi ? "max-h-60" : "max-h-72", dropUp ? "bottom-full mb-2" : "top-full mt-2")}
         >
           {showCustom && (
