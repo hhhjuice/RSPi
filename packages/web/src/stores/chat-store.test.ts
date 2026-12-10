@@ -149,4 +149,55 @@ describe("useChatStore", () => {
     rafSpy.mockRestore();
     parseSpy.mockRestore();
   });
+
+  test("历史跨轮次悬空 toolCall 自动收口为 interrupted，settleToolCalls 与 agent_settled 收口未闭合工具与流式态", () => {
+    const s = useChatStore.getState();
+    // 1. 第一轮工具调用缺少 toolResult，但已有第二轮 user/assistant：第一轮悬空工具自动收口，最新一轮保持 running
+    s.hydrateEntries([
+      msgEntry("u1", userMsg("分析上海影像", 100)),
+      msgEntry("a1", asst([
+        { type: "toolCall", id: "tc-done", name: "geo_inspect", arguments: { asset: "a20" } },
+        { type: "toolCall", id: "tc-hung", name: "geo_band_stats", arguments: { asset: "a20" } },
+      ], { stopReason: "toolUse", timestamp: 101 }), "u1"),
+      msgEntry("tr1", { role: "toolResult", toolCallId: "tc-done", toolName: "geo_inspect", content: [{ type: "text", text: "{}" }], isError: false, timestamp: 102 }, "a1"),
+      msgEntry("u2", userMsg("继续", 200), "tr1"),
+      msgEntry("a2", asst([{ type: "toolCall", id: "tc-latest", name: "geo_view", arguments: { asset: "a20" } }], { stopReason: "toolUse", timestamp: 201 }), "u2"),
+    ]);
+    expect(useChatStore.getState().toolCalls["tc-done"].status).toBe("done");
+    expect(useChatStore.getState().toolCalls["tc-hung"].status).toBe("interrupted");
+    expect(useChatStore.getState().toolCalls["tc-latest"].status).toBe("running");
+
+    // 2. settleToolCalls 仅收口 running/streaming_args，不改动 done/error
+    s.settleToolCalls();
+    expect(useChatStore.getState().toolCalls["tc-done"].status).toBe("done");
+    expect(useChatStore.getState().toolCalls["tc-hung"].status).toBe("interrupted");
+    expect(useChatStore.getState().toolCalls["tc-latest"].status).toBe("interrupted");
+
+    // 3. agent_settled 收口残留未闭合工具并将仍处于流式态的助手消息置为 false
+    s.reset();
+    s.applyEvent(ev({ type: "message_start", message: asst([], { stopReason: "pending", timestamp: 300 }) }));
+    s.applyEvent(upd({ type: "toolcall_start", contentIndex: 0, id: "tc-stream", toolName: "geo_band_stats" }));
+    s.applyEvent(ev({ type: "tool_execution_start", toolCallId: "tc-exec", toolName: "geo_view", args: { asset: "a30" } }));
+    s.applyEvent(ev({ type: "agent_settled" }));
+    expect(useChatStore.getState().items[0]).toMatchObject({ kind: "assistant", isStreaming: false });
+    expect(useChatStore.getState().toolCalls["tc-stream"].status).toBe("interrupted");
+    expect(useChatStore.getState().toolCalls["tc-exec"].status).toBe("interrupted");
+  });
+
+  test("回放上一轮 agent_settled 只结算该轮工具，保留历史已加载的下一轮待执行工具", () => {
+    const s = useChatStore.getState();
+    const previous = asst([{ type: "toolCall", id: "tc-prev", name: "geo_band_stats", arguments: {} }], { stopReason: "toolUse", timestamp: 101 });
+    const current = asst([{ type: "toolCall", id: "tc-current", name: "geo_view", arguments: {} }], { stopReason: "toolUse", timestamp: 201 });
+    s.hydrateEntries([msgEntry("a1", previous), msgEntry("a2", current, "a1")]);
+
+    s.enqueueEvent(ev({ type: "tool_execution_update", toolCallId: "tc-prev", toolName: "geo_band_stats", partialResult: "部分统计结果" }));
+    expect(useChatStore.getState().toolCalls["tc-prev"].status).toBe("running");
+    s.enqueueEvent({ type: "agent_settled", aborted: true });
+    expect(useChatStore.getState().toolCalls["tc-prev"]).toMatchObject({ status: "interrupted", partialResult: "部分统计结果" });
+    expect(useChatStore.getState().toolCalls["tc-current"].status).toBe("running");
+
+    s.enqueueEvent(ev({ type: "message_end", message: current }));
+    s.enqueueEvent({ type: "agent_settled", aborted: true });
+    expect(useChatStore.getState().toolCalls["tc-current"].status).toBe("interrupted");
+  });
 });

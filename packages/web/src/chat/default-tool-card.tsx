@@ -1,5 +1,5 @@
 import { memo, useState, type ReactNode } from "react";
-import { AlertCircle, Check, ChevronRight, Loader2 } from "@/components/icons";
+import { AlertCircle, AlertTriangle, Check, ChevronRight, Loader2 } from "@/components/icons";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 import type { ToolCallState } from "@/stores/chat-store";
@@ -7,14 +7,17 @@ import type { ToolCallState } from "@/stores/chat-store";
 export interface ToolCardProps { toolCall: ToolCallState; }
 
 const TOOL_NAMES: Record<string, string> = {
-  geo_inspect: "勘查影像元数据", geo_view: "生成影像视图", geo_stats: "统计影像指标", geo_index: "计算遥感指数",
-  geo_transform: "坐标转换", geo_vector_measure: "矢量几何量算", geo_vector_relation: "空间关系分析",
-  asset_list: "查询项目资产", asset_register: "登记影像资产", plan_create: "制定分析计划", plan_update: "更新计划进度",
-  plan_ready: "检查就绪步骤", dispatch: "并行执行子任务", report_write: "生成分析报告", memory_save: "保存项目记忆",
-  memory_search: "检索历史记录", bash: "执行本地命令", read: "读取文件", write: "写入文件", edit: "编辑文件",
-  ls: "查看目录", find: "查找文件", grep: "检索内容", tool_search: "检索分析算法", read_mcp_resource: "读取服务资源",
+  geo_inspect: "勘查影像元数据", geo_view: "生成影像视图", geo_band_stats: "波段统计", geo_index: "计算遥感指数",
+  geo_coords: "坐标转换", geo_vector_measure: "矢量几何量算", geo_vector_relate: "空间关系分析", geo_vector_io: "矢量读写",
+  asset_list: "查询项目资产", asset_info: "查看资产详情", asset_annotate: "标注资产属性",
+  plan_create: "制定分析计划", plan_update: "更新计划进度", plan_ready: "检查就绪步骤",
+  dispatch: "并行执行子任务", report_write: "生成分析报告",
+  memory_view: "查看项目记忆", memory_write: "保存项目记忆", memory_search: "检索历史记录",
+  bash: "执行本地命令", powershell: "执行 PowerShell", read: "读取文件", write: "写入文件", edit: "编辑文件",
+  ls: "查看目录", find: "查找文件", grep: "检索内容", tool_search: "检索分析算法", codemode: "代码执行模式",
+  list_mcp_resources: "列出服务资源", list_mcp_resource_templates: "列出资源模板", read_mcp_resource: "读取服务资源",
 };
-const STATUS_LABELS: Record<ToolCallState["status"], string> = { streaming_args: "准备中", running: "执行中", error: "失败", done: "完成" };
+const STATUS_LABELS: Record<ToolCallState["status"], string> = { streaming_args: "准备中", running: "执行中", error: "失败", done: "完成", interrupted: "已中断" };
 
 export function toolDisplayName(name: string): string {
   if (Object.hasOwn(TOOL_NAMES, name)) return TOOL_NAMES[name];
@@ -63,6 +66,7 @@ export function CollapsibleStepRow({
 }
 
 const ToolOutput = memo(function ToolOutput({ toolCall }: ToolCardProps) {
+  const interrupted = toolCall.status === "interrupted";
   const partial = extractResultParts(toolCall.partialResult);
   const final = extractResultParts(toolCall.result);
   const argsStr = Object.keys(toolCall.args).length ? JSON.stringify(toolCall.args, null, 2) : (toolCall.argsText || "{}");
@@ -72,9 +76,9 @@ const ToolOutput = memo(function ToolOutput({ toolCall }: ToolCardProps) {
         <div className="text-[13px] font-medium text-muted-foreground">输入参数</div>
         <pre className="max-h-56 overflow-auto rounded-xl border border-border bg-surface-solid px-3 py-2 font-mono text-[13px] leading-[1.55] text-foreground">{argsStr}</pre>
       </div>
-      {(partial.texts.length > 0 || partial.rawJson) && toolCall.status === "running" && (
+      {(partial.texts.length > 0 || partial.rawJson) && (toolCall.status === "running" || interrupted) && (
         <div className="space-y-1">
-          <div className="text-[13px] font-medium text-primary">实时输出</div>
+          <div className={cn("text-[13px] font-medium", interrupted ? "text-muted-foreground" : "text-primary")}>{interrupted ? "中断前的部分输出" : "实时输出"}</div>
           <pre className="max-h-48 overflow-auto rounded-xl border border-border bg-surface-solid px-3 py-2 font-mono text-[13px] leading-[1.55] text-foreground whitespace-pre-wrap">{partial.texts.join("\n") || partial.rawJson}</pre>
         </div>
       )}
@@ -96,6 +100,9 @@ const ToolOutput = memo(function ToolOutput({ toolCall }: ToolCardProps) {
           )}
         </div>
       )}
+      {interrupted && !final.texts.length && !final.images.length && !final.rawJson && (
+        <div className="text-[13px] text-muted-foreground">该步骤未完成，对话已中断</div>
+      )}
     </div>
   );
 });
@@ -107,6 +114,7 @@ export function DefaultToolCard({ toolCall, preview }: ToolCardProps & { preview
   const summary = summarizeArgs(toolCall);
   const icon = toolCall.status === "error" ? <AlertCircle className="scale-90 text-destructive" />
     : toolCall.status === "done" ? <Check className="scale-90 text-success" />
+    : toolCall.status === "interrupted" ? <AlertTriangle className="scale-90 text-muted-foreground" />
     : <Loader2 className="scale-90 animate-spin text-primary" />;
 
   return (
@@ -117,10 +125,12 @@ export function DefaultToolCard({ toolCall, preview }: ToolCardProps & { preview
         {summary && <span className="min-w-0 flex-1 truncate text-muted-foreground">{summary}</span>}
         <span className="sr-only">{STATUS_LABELS[toolCall.status]}</span>
         <span className="ml-auto flex shrink-0 items-center gap-2">
-          {toolCall.durationMs !== undefined && (
+          {toolCall.durationMs !== undefined ? (
             <span className="tabular-nums text-muted-foreground">
               {toolCall.durationMs >= 1000 ? `${(toolCall.durationMs / 1000).toFixed(1)}s` : `${toolCall.durationMs}ms`}
             </span>
+          ) : toolCall.status === "interrupted" && (
+            <span aria-hidden="true" className="text-muted-foreground">已中断</span>
           )}
           <ChevronRight className={cn("scale-90 text-muted-foreground transition-transform duration-150", expanded ? "rotate-90" : "reveal")} />
         </span>

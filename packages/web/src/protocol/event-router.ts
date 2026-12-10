@@ -111,6 +111,9 @@ export function dispatchServerMessage(
     case "session_state":
       if (frame.state.status === "reclaimed" || frame.state.pendingUiCount === 0) useUiRequestStore.getState().clearPendingDialogs();
       cb.onSessionState?.(sessionId, frame.state);
+      if (frame.state.status === "reclaimed" || (frame.state.status === "idle" && !(frame.state.pendingUiCount && frame.state.pendingUiCount > 0))) {
+        useChatStore.getState().settleToolCalls();
+      }
       return;
     case "ui_request":
       useUiRequestStore.getState().receiveRequest(frame.request);

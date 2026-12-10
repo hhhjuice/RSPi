@@ -650,4 +650,54 @@ describe("useSessionStore & event router", () => {
       { type: "prompt", text: "首条指令" },
     ]);
   });
+
+  test("归档和已回收会话立即结算工具，活动会话等待 WebSocket 确认空闲或关闭", async () => {
+    const hungEntry = {
+      type: "message", id: "e-hung", parentId: null, timestamp: "2026-12-10T01:26:58.567Z",
+      message: {
+        role: "assistant", stopReason: "toolUse", timestamp: 1765330018567,
+        content: [
+          { type: "toolCall", id: "tc-v1", name: "geo_view", arguments: { asset: "a20" } },
+          { type: "toolCall", id: "tc-s1", name: "geo_band_stats", arguments: { asset: "a20" } },
+        ],
+      },
+    } as never;
+    const cold: SessionListItem = { id: "s-reclaimed", projectId: "p1", name: "中断会话", updatedAt: "2026-12-10T01:26:58.776Z", state: { status: "reclaimed" } };
+    const arch: SessionListItem = { id: "s-arch", projectId: "p1", name: "归档会话", archived: true, updatedAt: "2026-12-10T01:26:58.776Z", state: { status: "running", pendingUiCount: 0 } };
+    const idleSess: SessionListItem = { id: "s-idle", projectId: "p1", name: "空闲会话", updatedAt: "2026-12-10T01:26:58.776Z", state: { status: "idle", pendingUiCount: 0 } };
+    const liveSess: SessionListItem = { id: "s-live", projectId: "p1", name: "运行中会话", updatedAt: "2026-12-10T01:26:58.776Z", state: { status: "running", pendingUiCount: 0 } };
+    const byId = new Map([cold, arch, idleSess, liveSess].map((s) => [s.id, s]));
+
+    configureMockTransport(makeMockApi({
+      listSessions: async () => [cold, arch, idleSess, liveSess],
+      getSession: async (id) => byId.get(id)!,
+      getSessionEntries: async () => ({ entries: [hungEntry], leafId: "e-hung" }),
+    }));
+    const store = useSessionStore.getState();
+
+    await store.bootstrap();
+    expect(useSessionStore.getState().activeSessionId).toBe("s-reclaimed");
+    expect(useChatStore.getState().toolCalls["tc-v1"].status).toBe("interrupted");
+    expect(useChatStore.getState().toolCalls["tc-s1"].status).toBe("interrupted");
+
+    await store.selectSession("s-arch");
+    expect(useChatStore.getState().toolCalls["tc-v1"].status).toBe("interrupted");
+
+    await store.selectSession("s-idle");
+    expect(useChatStore.getState().toolCalls["tc-v1"].status).toBe("running");
+    const ws = MockWebSocket.instances.at(-1)!;
+    ws.emitOpen();
+    ws.emitMessage({ type: "session_state", state: { status: "running", pendingUiCount: 0 } });
+    expect(useChatStore.getState().toolCalls["tc-v1"].status).toBe("running");
+    ws.emitMessage({ type: "session_state", state: { status: "idle", pendingUiCount: 0 } });
+    expect(useChatStore.getState().toolCalls["tc-v1"].status).toBe("interrupted");
+
+    await store.selectSession("s-live");
+    expect(useChatStore.getState().toolCalls["tc-v1"].status).toBe("running");
+    expect(useChatStore.getState().toolCalls["tc-s1"].status).toBe("running");
+
+    await store.closeSession("s-live");
+    expect(useChatStore.getState().toolCalls["tc-v1"].status).toBe("interrupted");
+    expect(useChatStore.getState().toolCalls["tc-s1"].status).toBe("interrupted");
+  });
 });

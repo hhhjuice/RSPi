@@ -32,6 +32,11 @@ describe("tool card registry & DefaultToolCard", () => {
     expect(screen.getByText("实时输出")).toBeInTheDocument();
     expect(screen.getByText(/scanning\.\.\./)).toBeInTheDocument();
 
+    rerender(<ToolCardHost toolCall={{ ...sample, status: "interrupted", result: undefined, durationMs: undefined }} />);
+    expect(screen.getByText("中断前的部分输出")).toBeInTheDocument();
+    expect(screen.getByText(/scanning\.\.\./)).toBeInTheDocument();
+    expect(screen.queryByText("实时输出")).not.toBeInTheDocument();
+
     const unExact = registerToolCard("geo_view", ({ toolCall }) => <div data-testid="custom-gv">专用:{toolCall.id}</div>);
     const unMcp = registerToolCard(/^mcp__/, ({ toolCall }) => <div data-testid="custom-mcp">MCP:{toolCall.name}</div>);
     rerender(<ToolCardHost toolCall={{ ...sample, id: "gv1", name: "geo_view" }} />);
@@ -41,6 +46,13 @@ describe("tool card registry & DefaultToolCard", () => {
     unExact(); unMcp();
     rerender(<ToolCardHost toolCall={{ ...sample, id: "gv1", name: "geo_view" }} />);
     expect(screen.getByText("生成影像视图")).toBeInTheDocument();
+
+    rerender(<ToolCardHost toolCall={{ id: "tc-int", name: "geo_band_stats", args: { asset: "a20" }, argsText: '{"asset":"a20"}', status: "interrupted" }} />);
+    expect(screen.getByText("波段统计")).toBeInTheDocument();
+    expect(document.querySelector('[data-icon="Loader2"]')).toBeNull();
+    expect(document.querySelector('[data-icon="AlertTriangle"]')).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: /波段统计/i }));
+    expect(screen.getByText("该步骤未完成，对话已中断")).toBeInTheDocument();
   });
 });
 

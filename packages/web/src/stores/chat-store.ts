@@ -4,7 +4,7 @@ import { create } from "zustand";
 export interface ImageAttachment { data: string; mimeType: string; }
 export interface ToolCallState {
   id: string; name: string; args: Record<string, unknown>; argsText: string;
-  status: "streaming_args" | "running" | "done" | "error";
+  status: "streaming_args" | "running" | "done" | "error" | "interrupted";
   partialResult?: unknown; result?: unknown; isError?: boolean; durationMs?: number; parentToolCallId?: string;
 }
 export type AssistantBlock =
@@ -21,6 +21,7 @@ export type ChatItem = UserChatItem | AssistantChatItem | SystemNoticeItem;
 
 interface InternalChatState {
   items: ChatItem[]; toolCalls: Record<string, ToolCallState>; streamingMessageId: string | null;
+  turnToolCallIds: ReadonlySet<string>;
   streamingSlotBlocks: Record<number, AssistantBlock>; replayingPersistedId: string | null;
   queue: { steering: string[]; followUp: string[] }; isCompacting: boolean; retryNotice: string | null;
   knownEntryIds: Record<string, true>; keyToItemId: Record<string, string>; nextLocalId: number;
@@ -32,7 +33,7 @@ export interface ChatStoreState {
   mergeHistory(entries: readonly SessionEntry[], leafId?: string | null): void;
   mergeCustomNotices(entries: readonly SessionEntry[]): void;
   applyEvent(event: JsonAgentSessionEvent): void; enqueueEvent(event: JsonAgentSessionEvent): void;
-  flushDeltas(): void; clearStreamingDraft(): void;
+  flushDeltas(): void; clearStreamingDraft(): void; settleToolCalls(): void;
 }
 
 type RawRecord = Record<string, unknown>;
@@ -92,6 +93,45 @@ function patchTool(map: Record<string, ToolCallState>, id: string, patch: Partia
   };
 }
 
+const isPendingTool = (tc: ToolCallState) => tc.status === "running" || tc.status === "streaming_args";
+const trackTurnToolCall = (ids: ReadonlySet<string>, id: string) => ids.has(id) ? ids : new Set(ids).add(id);
+
+function trackAssistantToolCalls(s: InternalChatState, message: RawRecord): InternalChatState {
+  if (message.role !== "assistant" || !Array.isArray(message.content)) return s;
+  let turnToolCallIds = s.turnToolCallIds;
+  for (const block of message.content) {
+    if (isRecord(block) && block.type === "toolCall" && typeof block.id === "string") {
+      turnToolCallIds = trackTurnToolCall(turnToolCallIds, block.id);
+    }
+  }
+  return turnToolCallIds === s.turnToolCallIds ? s : { ...s, turnToolCallIds };
+}
+
+function settleToolCallsMap(toolCalls: Record<string, ToolCallState>, targetIds?: ReadonlySet<string>): Record<string, ToolCallState> {
+  let next: Record<string, ToolCallState> | null = null;
+  for (const id of targetIds ?? Object.keys(toolCalls)) {
+    const tc = toolCalls[id];
+    if (!tc || !isPendingTool(tc)) continue;
+    next ??= { ...toolCalls };
+    next[id] = { ...tc, status: "interrupted" };
+  }
+  return next ?? toolCalls;
+}
+
+function settleSupersededToolCalls(items: readonly ChatItem[], toolCalls: Record<string, ToolCallState>): Record<string, ToolCallState> {
+  let lastTurn = -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].kind === "user" || items[i].kind === "assistant") { lastTurn = i; break; }
+  }
+  if (lastTurn <= 0) return toolCalls;
+  const superseded = new Set<string>();
+  for (let i = 0; i < lastTurn; i++) {
+    const it = items[i];
+    if (it.kind === "assistant") for (const b of it.blocks) if (b.type === "toolCall") superseded.add(b.toolCallId);
+  }
+  return superseded.size ? settleToolCallsMap(toolCalls, superseded) : toolCalls;
+}
+
 function parseBlocks(content: unknown, toolCalls: Record<string, ToolCallState>, stopReason: unknown) {
   const blocks: AssistantBlock[] = [];
   let tc = toolCalls;
@@ -113,6 +153,7 @@ function parseBlocks(content: unknown, toolCalls: Record<string, ToolCallState>,
 
 const emptyState = (): InternalChatState => ({
   items: [], toolCalls: {}, streamingMessageId: null, streamingSlotBlocks: {}, replayingPersistedId: null,
+  turnToolCallIds: new Set(),
   queue: { steering: [], followUp: [] }, isCompacting: false, retryNotice: null, knownEntryIds: {}, keyToItemId: {}, nextLocalId: 1,
 });
 
@@ -219,12 +260,17 @@ function ingestEntries(base: InternalChatState, entries: readonly SessionEntry[]
       s = appendNotice(s, { entryId: e.id, timestamp: parseTs(e.timestamp), title: "分支摘要", text: e.summary, tone: "info" });
     }
   }
+  if (!noticesOnly) {
+    const toolCalls = settleSupersededToolCalls(s.items, s.toolCalls);
+    if (toolCalls !== s.toolCalls) s = { ...s, toolCalls };
+  }
   return s;
 }
 
 function applyUpdates(state: InternalChatState, batch: readonly RawRecord[]): InternalChatState {
   if (!batch.length || (state.replayingPersistedId && state.streamingMessageId === state.replayingPersistedId)) return state;
   let w = state, targetId = w.streamingMessageId, slots = { ...w.streamingSlotBlocks }, tc = w.toolCalls, keyMap = w.keyToItemId, changed = false;
+  let turnToolCallIds = w.turnToolCallIds;
   const dirtyTc = new Set<string>();
   const ensure = () => {
     if (targetId) return targetId;
@@ -250,6 +296,7 @@ function applyUpdates(state: InternalChatState, batch: readonly RawRecord[]): In
     else if (t === "thinking_end" && typeof ev.content === "string") setTextSlot(idx, "thinking", ev.content, false);
     else if (t === "toolcall_start") {
       const tid = ensure(), id = typeof ev.id === "string" ? ev.id : `tc-${idx}`;
+      turnToolCallIds = trackTurnToolCall(turnToolCallIds, id);
       tc = patchTool(tc, id, { name: typeof ev.toolName === "string" ? ev.toolName : "tool", status: tc[id]?.status ?? "streaming_args" });
       slots[idx] = { type: "toolCall", toolCallId: id }; keyMap = { ...keyMap, [`assistant:tc:${id}`]: tid }; changed = true;
     } else if (t === "toolcall_delta" && typeof ev.delta === "string") {
@@ -261,6 +308,7 @@ function applyUpdates(state: InternalChatState, batch: readonly RawRecord[]): In
       }
     } else if (t === "toolcall_end" && isRecord(ev.toolCall) && typeof ev.toolCall.id === "string") {
       const tid = ensure(), raw = ev.toolCall, id = raw.id as string, prev = tc[id];
+      turnToolCallIds = trackTurnToolCall(turnToolCallIds, id);
       const args = isRecord(raw.arguments) ? raw.arguments : (prev?.args ?? {});
       tc = patchTool(tc, id, { name: typeof raw.name === "string" ? raw.name : (prev?.name ?? "tool"), args, argsText: prev?.argsText || JSON.stringify(args), status: prev && prev.status !== "streaming_args" ? prev.status : "streaming_args" });
       dirtyTc.delete(id); slots[idx] = { type: "toolCall", toolCallId: id }; keyMap = { ...keyMap, [`assistant:tc:${id}`]: tid }; changed = true;
@@ -271,19 +319,23 @@ function applyUpdates(state: InternalChatState, batch: readonly RawRecord[]): In
     if (tc[id]?.argsText.trimEnd().endsWith("}")) { const parsed = tryParseObj(tc[id].argsText); if (parsed) tc = { ...tc, [id]: { ...tc[id], args: parsed } }; }
   }
   const blocks = orderedSlots(slots);
-  return { ...w, items: w.items.map((x) => (x.id === targetId && x.kind === "assistant" ? { ...x, blocks, isStreaming: true } : x)), toolCalls: tc, keyToItemId: keyMap, streamingSlotBlocks: slots };
+  return { ...w, items: w.items.map((x) => (x.id === targetId && x.kind === "assistant" ? { ...x, blocks, isStreaming: true } : x)), toolCalls: tc, turnToolCallIds, keyToItemId: keyMap, streamingSlotBlocks: slots };
 }
 
 function reduceEvent(s: InternalChatState, ev: JsonAgentSessionEvent): InternalChatState {
   switch (ev.type) {
-    case "message_start": { if (!isRecord(ev.message)) return s; const m = ev.message as RawRecord; return upsertMessage(s, m, { isStreaming: m.role === "assistant", phase: "start" }); }
+    case "message_start":
+    case "message_end": {
+      if (!isRecord(ev.message)) return s;
+      const message = ev.message as RawRecord, start = ev.type === "message_start";
+      return upsertMessage(trackAssistantToolCalls(s, message), message, { isStreaming: start && message.role === "assistant", phase: start ? "start" : "end" });
+    }
     case "message_update": return isRecord(ev.assistantMessageEvent) ? applyUpdates(s, [ev.assistantMessageEvent as RawRecord]) : s;
-    case "message_end": return isRecord(ev.message) ? upsertMessage(s, ev.message as RawRecord, { isStreaming: false, phase: "end" }) : s;
     case "tool_execution_start":
     case "tool_execution_update": {
       const args = isRecord(ev.args) ? ev.args : (s.toolCalls[ev.toolCallId]?.args ?? {});
       return {
-        ...s, toolCalls: patchTool(s.toolCalls, ev.toolCallId, {
+        ...s, turnToolCallIds: trackTurnToolCall(s.turnToolCallIds, ev.toolCallId), toolCalls: patchTool(s.toolCalls, ev.toolCallId, {
           name: ev.toolName, args, argsText: s.toolCalls[ev.toolCallId]?.argsText || JSON.stringify(args), status: "running",
           ...(ev.type === "tool_execution_start" ? { isError: undefined } : { partialResult: ev.partialResult }),
           parentToolCallId: ev.parentToolCallId,
@@ -301,7 +353,13 @@ function reduceEvent(s: InternalChatState, ev: JsonAgentSessionEvent): InternalC
     }
     case "auto_retry_start": return { ...s, retryNotice: `正在自动重试 (${ev.attempt}/${ev.maxAttempts})：${ev.errorMessage}` };
     case "auto_retry_end": return { ...s, retryNotice: ev.success ? null : (ev.finalError ? `重试失败：${ev.finalError}` : null) };
-    case "agent_settled": return { ...s, streamingMessageId: null, replayingPersistedId: null, streamingSlotBlocks: {}, retryNotice: null };
+    case "agent_settled": {
+      const items = s.items.some((x) => x.kind === "assistant" && x.isStreaming)
+        ? s.items.map((x) => (x.kind === "assistant" && x.isStreaming ? { ...x, isStreaming: false } : x))
+        : s.items;
+      // 历史快照可能已包含下一轮，只结算事件流中已确认属于本轮的调用。
+      return { ...s, items, toolCalls: settleToolCallsMap(s.toolCalls, s.turnToolCallIds), turnToolCallIds: new Set(), streamingMessageId: null, replayingPersistedId: null, streamingSlotBlocks: {}, retryNotice: null };
+    }
     case "entry_appended": return ingestEntries(s, [ev.entry]);
     default: return s;
   }
@@ -353,6 +411,13 @@ export const useChatStore = create<ChatStoreState & InternalChatState>((set) => 
         const toolCalls = dropTc.size ? Object.fromEntries(Object.entries(s.toolCalls).filter(([id, tc]) => !(dropTc.has(id) && tc.status === "streaming_args"))) : s.toolCalls;
         const keyToItemId = Object.fromEntries(Object.entries(s.keyToItemId).filter(([, v]) => v !== drop.id));
         return { items: s.items.filter((i) => i.id !== drop.id), toolCalls, keyToItemId, streamingMessageId: null, streamingSlotBlocks: {} };
+      });
+    },
+    settleToolCalls: () => {
+      flushDeltas();
+      set((s) => {
+        const toolCalls = settleToolCallsMap(s.toolCalls);
+        return toolCalls === s.toolCalls && !s.turnToolCallIds.size ? s : { toolCalls, turnToolCallIds: new Set() };
       });
     },
   };

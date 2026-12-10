@@ -93,4 +93,20 @@ describe("event-router", () => {
     dispatchServerMessage("s1", { type: "command_error", message: "未知命令" }, cb);
     expect(cb.onCommandError).toHaveBeenCalledWith("未知命令");
   });
+
+  test("session_state 为 idle(无待审批) 或 reclaimed 时收口未闭合工具；running 或存在待审批时保持 running", () => {
+    dispatchServerMessage("s1", { type: "event", seq: 1, payload: { type: "tool_execution_start", toolCallId: "tc-1", toolName: "geo_band_stats", args: { asset: "a20" } } } as never);
+    dispatchServerMessage("s1", { type: "session_state", state: { status: "running", pendingUiCount: 0 } });
+    expect(useChatStore.getState().toolCalls["tc-1"].status).toBe("running");
+
+    dispatchServerMessage("s1", { type: "session_state", state: { status: "idle", pendingUiCount: 1 } });
+    expect(useChatStore.getState().toolCalls["tc-1"].status).toBe("running");
+
+    dispatchServerMessage("s1", { type: "session_state", state: { status: "idle", pendingUiCount: 0 } });
+    expect(useChatStore.getState().toolCalls["tc-1"].status).toBe("interrupted");
+
+    dispatchServerMessage("s1", { type: "event", seq: 2, payload: { type: "tool_execution_start", toolCallId: "tc-2", toolName: "geo_view", args: { asset: "a30" } } } as never);
+    dispatchServerMessage("s1", { type: "session_state", state: { status: "reclaimed", pendingUiCount: 0 } });
+    expect(useChatStore.getState().toolCalls["tc-2"].status).toBe("interrupted");
+  });
 });

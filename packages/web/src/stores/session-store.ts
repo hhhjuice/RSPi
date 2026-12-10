@@ -253,7 +253,7 @@ function connectSessionWebSocket(sessionId: string): void {
         const latest = await transport.api.getSession(sessionId);
         if (activeClient !== client || gen !== connGen || !client.isDisconnected() || latest.state.status !== "reclaimed") return;
         useSessionStore.setState((s) => ({ sessionState: s.activeSessionId === sessionId ? latest.state : s.sessionState, sessions: patchItem(s.sessions, sessionId, () => latest) }));
-        useUiRequestStore.getState().clearPendingDialogs(); useChatStore.getState().clearStreamingDraft(); disconnectClient(); useSessionStore.setState({ connectionStatus: "dormant" });
+        useUiRequestStore.getState().clearPendingDialogs(); useChatStore.getState().clearStreamingDraft(); useChatStore.getState().settleToolCalls(); disconnectClient(); useSessionStore.setState({ connectionStatus: "dormant" });
       } catch { /* ignore */ }
     },
   });
@@ -445,8 +445,12 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       noticeSync.seed(lastEntryId); setCursorRef(lastEntryId ? 0 : null, lastEntryId);
       const base = fresh?.state ?? summary?.state ?? { status: "reclaimed" as const };
       const resolvedState: SessionState = { ...base, permissionMode: base.permissionMode ?? extractPermissionMode(entriesRes.entries) ?? "default" };
+      const archived = Boolean(fresh?.archived ?? summary?.archived);
+      if (archived || resolvedState.status === "reclaimed") {
+        useChatStore.getState().settleToolCalls();
+      }
       set((s) => ({ lastEntryId, lastSeq: lastEntryId ? 0 : null, sessionState: resolvedState, sessions: fresh ? patchItem(s.sessions, sessionId, () => fresh) : s.sessions }));
-      if (Boolean(fresh?.archived ?? summary?.archived)) { set({ connectionStatus: "idle" }); return; }
+      if (archived) { set({ connectionStatus: "idle" }); return; }
       if (resolvedState.status === "reclaimed") { set({ connectionStatus: autoResume ? "connecting" : "dormant" }); return; }
       connectSessionWebSocket(sessionId);
     } catch (e) { if (token === sessGen) handleApiError(e, "加载会话历史失败"); }
@@ -480,7 +484,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
   closeSession: (sid) => runApi("未能关闭对话，请重试", undefined, async () => {
     await transport.api.closeSession(sid);
-    if (get().activeSessionId === sid) { disconnectClient(); useChatStore.getState().clearStreamingDraft(); useUiRequestStore.getState().resetSessionState(); set({ connectionStatus: "dormant", sessionState: { status: "reclaimed", pendingUiCount: 0 } }); }
+    if (get().activeSessionId === sid) { disconnectClient(); useChatStore.getState().clearStreamingDraft(); useChatStore.getState().settleToolCalls(); useUiRequestStore.getState().resetSessionState(); set({ connectionStatus: "dormant", sessionState: { status: "reclaimed", pendingUiCount: 0 } }); }
     set((s) => ({ sessions: patchItem(s.sessions, sid, (x) => ({ ...x, state: { ...x.state, status: "reclaimed", pendingUiCount: 0 } })) }));
   }),
 
