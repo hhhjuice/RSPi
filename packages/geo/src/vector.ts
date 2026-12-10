@@ -17,11 +17,14 @@ export function vectorSpace(asset?: GeoAsset, frame = asset?.spatial?.frame, crs
   return { frame, crs: meta.crs, unit: meta.unit };
 }
 
+const MAX_GEOM_DEPTH = 32;
 const GEOM_SPEC: Record<string, [number, number, boolean]> = { Point: [0, 0, false], MultiPoint: [1, 0, false], LineString: [1, 2, false], MultiLineString: [2, 2, false], Polygon: [2, 4, true], MultiPolygon: [3, 4, true] };
-function validateGeom(g: Geometry | null | undefined, state: { n: number }) {
+function validateGeom(g: Geometry | null | undefined, state: { n: number }, depth = 0) {
   if (!g) return;
-  if (g.type === "GeometryCollection") { if (!Array.isArray(g.geometries)) throw Error("矢量几何无效"); g.geometries.forEach((c) => validateGeom(c, state)); return; }
-  const spec = GEOM_SPEC[g.type]; if (!spec) throw Error("不支持的 GeoJSON 几何类型");
+  if (depth > MAX_GEOM_DEPTH) throw Error("几何嵌套深度超出上限");
+  if (typeof g !== "object" || Array.isArray(g)) throw Error("矢量几何无效");
+  if (g.type === "GeometryCollection") { if (!Array.isArray(g.geometries)) throw Error("矢量几何无效"); g.geometries.forEach((c) => validateGeom(c, state, depth + 1)); return; }
+  const spec = typeof g.type === "string" && Object.hasOwn(GEOM_SPEC, g.type) ? GEOM_SPEC[g.type] : undefined; if (!spec) throw Error("不支持的 GeoJSON 几何类型");
   const check = (node: unknown, depth: number) => {
     if (!Array.isArray(node)) throw Error("矢量坐标无效");
     if (depth === 0) { if (node.length < 2 || !node.every((v) => typeof v === "number" && Number.isFinite(v))) throw Error("矢量坐标无效"); if (++state.n > 200_000) throw Error("几何超出轻量工具的顶点数上限"); return; }
@@ -71,37 +74,72 @@ export function measureVector(data: FeatureCollection, space: Space) {
 }
 
 const R_EARTH = 6371008.8, DEG = Math.PI / 180;
-const haversine = (x1: number, y1: number, x2: number, y2: number) => { const dLat = (y2 - y1) * DEG, dLon = (x2 - x1) * DEG, a = Math.sin(dLat * 0.5) ** 2 + Math.cos(y1 * DEG) * Math.cos(y2 * DEG) * Math.sin(dLon * 0.5) ** 2; return 2 * R_EARTH * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a))); };
+function pushUnit(out: number[], lon: number, lat: number) {
+  const la = lat * DEG, lo = lon * DEG, c = Math.cos(la);
+  out.push(c * Math.cos(lo), c * Math.sin(lo), Math.sin(la));
+}
+function pushSeg(out: number[], lon1: number, lat1: number, lon2: number, lat2: number) {
+  const la1 = lat1 * DEG, lo1 = lon1 * DEG, c1 = Math.cos(la1), ax = c1 * Math.cos(lo1), ay = c1 * Math.sin(lo1), az = Math.sin(la1);
+  const la2 = lat2 * DEG, lo2 = lon2 * DEG, c2 = Math.cos(la2), bx = c2 * Math.cos(lo2), by = c2 * Math.sin(lo2), bz = Math.sin(la2);
+  let mx = ax + bx, my = ay + by, mz = az + bz, r = 2;
+  const mLen = Math.hypot(mx, my, mz);
+  if (mLen > 1e-12) { mx /= mLen; my /= mLen; mz /= mLen; r = Math.hypot(ax - mx, ay - my, az - mz) + 1e-12; } else { mx = 0; my = 0; mz = 0; }
+  const nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx, nLen = Math.hypot(nx, ny, nz), hasN = nLen > 1e-12 ? 1 : 0, inv = hasN ? 1 / nLen : 0;
+  const hnx = nx * inv, hny = ny * inv, hnz = nz * inv;
+  out.push(ax, ay, az, bx, by, bz, mx, my, mz, r, hnx, hny, hnz, hny * az - hnz * ay, hnz * ax - hnx * az, hnx * ay - hny * ax, by * hnz - bz * hny, bz * hnx - bx * hnz, bx * hny - by * hnx, hasN);
+}
 function extractPtsAndSegs(fc: FeatureCollection) {
-  const pts: number[] = [], segs: number[] = [];
+  const pts: number[] = [], iso: number[] = [], segs: number[] = [];
   const walk = (node: unknown, isLine: boolean) => {
     if (!Array.isArray(node) || !node.length) return;
-    if (typeof node[0] === "number") { pts.push(node[0], node[1]); return; }
-    if (Array.isArray(node[0]) && typeof node[0][0] === "number") { for (let i = 0; i < node.length; i++) { pts.push(node[i][0], node[i][1]); if (isLine && i > 0) segs.push(node[i - 1][0], node[i - 1][1], node[i][0], node[i][1]); } return; }
+    if (typeof node[0] === "number") { pushUnit(pts, node[0], node[1]); pushUnit(iso, node[0], node[1]); return; }
+    if (Array.isArray(node[0]) && typeof node[0][0] === "number") {
+      const isolated = !isLine || node.length < 2;
+      for (let i = 0; i < node.length; i++) {
+        pushUnit(pts, node[i][0], node[i][1]);
+        if (isolated) pushUnit(iso, node[i][0], node[i][1]);
+        else if (i > 0) pushSeg(segs, node[i - 1][0], node[i - 1][1], node[i][0], node[i][1]);
+      }
+      return;
+    }
     node.forEach((c) => walk(c, isLine));
   };
   const visit = (g: Geometry | null) => g && (g.type === "GeometryCollection" ? g.geometries.forEach(visit) : walk(g.coordinates, g.type !== "Point" && g.type !== "MultiPoint"));
   for (const f of fc.features) visit(f.geometry);
-  return { pts: new Float64Array(pts), segs: new Float64Array(segs) };
+  return { pts: new Float64Array(pts), iso: new Float64Array(iso), segs: new Float64Array(segs) };
 }
 
 function geodesicDistance(a: FeatureCollection, b: FeatureCollection) {
-  const A = extractPtsAndSegs(a), B = extractPtsAndSegs(b), nA = A.pts.length >> 1, nB = B.pts.length >> 1;
-  if (nA * (nB + (B.segs.length >> 2)) > 2_000_000 || nB * (nA + (A.segs.length >> 2)) > 2_000_000) throw Error("距离计算超出轻量工具的上限");
-  let best = nA && nB ? haversine(A.pts[0], A.pts[1], B.pts[0], B.pts[1]) : Infinity;
-  const scan = (pts: Float64Array, oPts: Float64Array, segs: Float64Array) => {
-    for (let i = 0; i < pts.length; i += 2) {
-      const px = pts[i], py = pts[i + 1], cosP = Math.cos(py * DEG), dLat = best / 111320, dLon = best / (111320 * Math.max(0.01, cosP * 0.98));
-      for (let j = 0; j < segs.length; j += 4) {
-        const x1 = segs[j], y1 = segs[j + 1], x2 = segs[j + 2], y2 = segs[j + 3];
-        if (px < (x1 < x2 ? x1 : x2) - dLon || px > (x1 > x2 ? x1 : x2) + dLon || py < (y1 < y2 ? y1 : y2) - dLat || py > (y1 > y2 ? y1 : y2) + dLat) continue;
-        const dx = (x2 - x1) * cosP, dy = y2 - y1, len2 = dx * dx + dy * dy, t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((px - x1) * cosP * dx + (py - y1) * dy) / len2));
-        const d = haversine(px, py, x1 + t * (x2 - x1), y1 + t * (y2 - y1)); if (d < best) best = d;
+  const A = extractPtsAndSegs(a), B = extractPtsAndSegs(b), nA = A.pts.length / 3, nB = B.pts.length / 3;
+  if (nA * (nB + B.segs.length / 20) > 2_000_000 || nB * (nA + A.segs.length / 20) > 2_000_000) throw Error("距离计算超出轻量工具的上限");
+  if (!nA || !nB) return Infinity;
+  let cBest = Math.hypot(A.pts[0] - B.pts[0], A.pts[1] - B.pts[1], A.pts[2] - B.pts[2]), cBest2 = cBest * cBest;
+  const scan = (pts: Float64Array, iso: Float64Array, segs: Float64Array) => {
+    for (let i = 0; i < pts.length; i += 3) {
+      if (cBest === 0) return;
+      const px = pts[i], py = pts[i + 1], pz = pts[i + 2];
+      for (let j = 0; j < segs.length; j += 20) {
+        const lim = cBest + segs[j + 9], dmx = px - segs[j + 6], dmy = py - segs[j + 7], dmz = pz - segs[j + 8];
+        if (Math.abs(dmx) >= lim || Math.abs(dmy) >= lim || Math.abs(dmz) >= lim || dmx * dmx + dmy * dmy + dmz * dmz >= lim * lim) continue;
+        if (segs[j + 19] && segs[j + 13] * px + segs[j + 14] * py + segs[j + 15] * pz >= 0 && segs[j + 16] * px + segs[j + 17] * py + segs[j + 18] * pz >= 0) {
+          const c = 2 * Math.sin(0.5 * Math.asin(Math.min(1, Math.abs(px * segs[j + 10] + py * segs[j + 11] + pz * segs[j + 12]))));
+          if (c < cBest) { cBest = c; cBest2 = c * c; }
+        } else {
+          const dax = px - segs[j], day = py - segs[j + 1], daz = pz - segs[j + 2], dbx = px - segs[j + 3], dby = py - segs[j + 4], dbz = pz - segs[j + 5];
+          const d2 = Math.min(dax * dax + day * day + daz * daz, dbx * dbx + dby * dby + dbz * dbz);
+          if (d2 < cBest2) { cBest2 = d2; cBest = Math.sqrt(d2); }
+        }
       }
-      if (!segs.length) for (let j = 0; j < oPts.length; j += 2) if (Math.abs(px - oPts[j]) <= dLon && Math.abs(py - oPts[j + 1]) <= dLat) { const d = haversine(px, py, oPts[j], oPts[j + 1]); if (d < best) best = d; }
+      for (let j = 0; j < iso.length; j += 3) {
+        const dx = px - iso[j], dy = py - iso[j + 1], dz = pz - iso[j + 2];
+        if (Math.abs(dx) >= cBest || Math.abs(dy) >= cBest || Math.abs(dz) >= cBest) continue;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < cBest2) { cBest2 = d2; cBest = Math.sqrt(d2); }
+      }
     }
   };
-  scan(A.pts, B.pts, B.segs); scan(B.pts, A.pts, A.segs); return best;
+  scan(A.pts, B.iso, B.segs); scan(B.pts, A.iso, A.segs);
+  return 2 * R_EARTH * Math.asin(Math.min(1, cBest * 0.5));
 }
 
 export type RelateOp = "intersects" | "contains" | "within" | "distance" | "buffer";

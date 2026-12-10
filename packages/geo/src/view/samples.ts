@@ -4,12 +4,19 @@ import type { ViewMetadata } from "./index.js";
 
 export const maxBlockBytes = 16 * 1024 * 1024;
 export type SampleArray = Uint8Array | Uint16Array | Int16Array | Float32Array | Float64Array;
-const HOST_LE = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1, PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-const chunk = (type: string, data: Uint8Array) => { const b = Buffer.allocUnsafe(12 + data.length); b.writeUInt32BE(data.length, 0); b.write(type, 4, 4, "ascii"); b.set(data, 8); b.writeUInt32BE(crc32(b.subarray(4, 8 + data.length)), 8 + data.length); return b; };
+const HOST_LE = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1, PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), MAX_PNG_DIM = 16384;
+const chunk = (type: string, data: Uint8Array) => {
+  if (data.length > 0x7fffffff) throw new Error("PNG 数据块超出长度上限");
+  const b = Buffer.allocUnsafe(12 + data.length); b.writeUInt32BE(data.length, 0); b.write(type, 4, 4, "ascii"); b.set(data, 8); b.writeUInt32BE(crc32(b.subarray(4, 8 + data.length)), 8 + data.length); return b;
+};
 const IEND = chunk("IEND", Buffer.alloc(0));
 
 export function encodePngFast(rgba: Uint8Array, width: number, height: number, level = 1): Buffer {
-  const stride = width * 4, raw = Buffer.allocUnsafe((stride + 1) * height), ihdr = Buffer.alloc(13);
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width > MAX_PNG_DIM || height > MAX_PNG_DIM) throw new Error("PNG 宽高必须为 1 到 16384 之间的整数");
+  if (!Number.isInteger(level) || level < 0 || level > 9) throw new Error("PNG 压缩级别必须为 0 到 9 之间的整数");
+  const stride = width * 4;
+  if (rgba.byteLength < stride * height) throw new Error("RGBA 缓冲区长度小于影像尺寸");
+  const raw = Buffer.allocUnsafe((stride + 1) * height), ihdr = Buffer.alloc(13);
   for (let y = 0; y < height; y++) { const d = y * (stride + 1); raw[d] = 0; raw.set(rgba.subarray(y * stride, (y + 1) * stride), d + 1); }
   ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4); ihdr[8] = 8; ihdr[9] = 6;
   return Buffer.concat([PNG_SIG, chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw, { level })), IEND]);
@@ -25,7 +32,7 @@ export async function readAlphaBand(image: GeoTIFFImage) {
 
 const allocBand = (img: GeoTIFFImage, b: number, len: number, flt: boolean): SampleArray => {
   const bits = img.getBitsPerSample(b), fmt = img.getSampleFormat(b);
-  if (flt) return bits <= 32 ? new Float32Array(len) : new Float64Array(len);
+  if (flt) return bits < 32 || (fmt === 3 && bits === 32) ? new Float32Array(len) : new Float64Array(len);
   return fmt === 1 && bits === 8 ? new Uint8Array(len) : fmt === 1 && bits === 16 ? new Uint16Array(len) : fmt === 2 && bits === 16 ? new Int16Array(len) : fmt === 3 && bits === 32 ? new Float32Array(len) : new Float64Array(len);
 };
 
@@ -107,7 +114,7 @@ const qTargets = (n: number, spread: boolean) => spread ? [Math.floor((n - 1) * 
 export function bandStats(values: ArrayLike<number>, nodata: number | null, alpha?: Uint8Array) {
   if (values instanceof Uint8Array || values instanceof Uint16Array) {
     const cap = values instanceof Uint8Array ? 256 : 65536; histBins.fill(0, 0, cap);
-    if (alpha) { const step = Math.max(1, Math.ceil(values.length / 65536)); for (let i = 0; i < values.length; i += step) if (alpha[i]) histBins[values[i]]++; }
+    if (alpha) { for (let i = 0; i < values.length; i++) if (alpha[i]) histBins[values[i]]++; }
     else { for (let i = 0; i < values.length; i++) histBins[values[i]]++; if (nodata !== null && Number.isInteger(nodata) && nodata >= 0 && nodata < cap) histBins[nodata] = 0; }
     let count = 0, sum = 0, min = -1, max = -1;
     for (let v = 0; v < cap; v++) { const c = histBins[v]; if (!c) continue; if (min < 0) min = v; max = v; count += c; sum += v * c; }
@@ -139,17 +146,24 @@ export function encodePreviewRgba(data: SampleArray[], view: ViewMetadata, nodat
     if (band instanceof Uint8Array || band instanceof Uint16Array) {
       const lut = new Uint8Array(band instanceof Uint8Array ? 256 : 65536);
       if (b > a) { for (let v = a; v <= b; v++) lut[v] = Math.round((255 * (v - a)) / (b - a)); lut.fill(255, b + 1); } else lut.fill(128);
-      return { lut, a, span: 0 };
+      return { lut, a, span: 0, half: false };
     }
-    return { lut: undefined, a, span: b > a ? b - a : 0 };
+    const rawSpan = b > a ? b - a : 0, half = !Number.isFinite(rawSpan);
+    return { lut: undefined, a, span: half ? b * 0.5 - a * 0.5 : rawSpan, half };
   });
   const b0 = data[0], b1 = bCount === 1 ? b0 : data[1], b2 = bCount === 1 ? b0 : data[2];
-  if (!categorical && !nativeRgb && st[0]?.lut) {
-    const l0 = st[0].lut, l1 = bCount === 1 ? l0 : st[1].lut!, l2 = bCount === 1 ? l0 : st[2].lut!, rgba32 = new Uint32Array(rgba.buffer, rgba.byteOffset, n);
+  if (HOST_LE && !categorical && !nativeRgb && rgba.byteOffset % 4 === 0 && st.length > 0 && st.every((s) => s.lut)) {
+    const l0 = st[0].lut!, l1 = bCount === 1 ? l0 : st[1].lut!, l2 = bCount === 1 ? l0 : st[2].lut!, rgba32 = new Uint32Array(rgba.buffer, rgba.byteOffset, n);
     for (let i = 0; i < n; i++) { const a = alpha[i]; if (a) rgba32[i] = ((a << 24) | (l2[b2[i]] << 16) | (l1[b1[i]] << 8) | l0[b0[i]]) >>> 0; }
     return rgba;
   }
-  const map = (c: number, v: number) => st[c].span ? Math.max(0, Math.min(255, Math.round((255 * (v - st[c].a)) / st[c].span))) : 128;
+  const map = (c: number, v: number) => {
+    const s = st[c];
+    if (s.lut) return s.lut[v];
+    if (!s.span) return 128;
+    const num = s.half ? v * 0.5 - s.a * 0.5 : v - s.a;
+    return Math.max(0, Math.min(255, Math.round(255 * (num / s.span))));
+  };
   for (let i = 0; i < n; i++) {
     if (!alpha[i]) continue; const p = i << 2;
     if (categorical) { const c = categoryColor(b0[i]); rgba[p] = c[0]; rgba[p + 1] = c[1]; rgba[p + 2] = c[2]; }

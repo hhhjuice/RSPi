@@ -60,11 +60,23 @@ export function drawVector(img: RgbaCanvas, data: FeatureCollection, view: ViewM
       for (let j = 0, n = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) * (hi - lo))); j <= n; j++) { const t = lo + ((hi - lo) * j) / n; dot(x + t * dx, y + t * dy); }
     }
   };
+  const cleanRing = (r: (number[] | null)[]): number[][] | null => {
+    const pts = r.filter((p): p is number[] => p !== null);
+    if (pts.length < 3) return null;
+    const first = pts[0], last = pts[pts.length - 1];
+    if (first[0] !== last[0] || first[1] !== last[1]) pts.push(first);
+    return pts.length >= 4 ? pts : null;
+  };
   const shape = (g: Geometry) => {
     if (g.type === "GeometryCollection") g.geometries.forEach(shape);
     else if (g.type === "Point" || g.type === "MultiPoint") for (const c of g.type === "Point" ? [g.coordinates] : g.coordinates) { const p = inClip([c]) ? convert(c) : null; if (p) for (let i = -2; i <= 2; i++) { dot(p[0] + i, p[1]); dot(p[0], p[1] + i); } }
     else if (g.type === "LineString" || g.type === "MultiLineString") for (const ls of g.type === "LineString" ? [g.coordinates] : g.coordinates) { if (inClip(ls)) line(ls.map(convert)); }
-    else for (const rings of g.type === "Polygon" ? [g.coordinates] : g.coordinates) { if (!rings.some(inClip)) continue; const tr = rings.map((r) => r.map(convert)); if (style.fill) scanRings(tr.map((r) => r.filter((p): p is number[] => p !== null)), width, height, (row, c0, c1) => { for (let x = c0; x < c1; x++) dot(x, row, 0.4); }); tr.forEach(line); }
+    else for (const rings of g.type === "Polygon" ? [g.coordinates] : g.coordinates) {
+      if (!rings.some(inClip)) continue;
+      const tr = rings.map((r) => r.map(convert));
+      if (style.fill) { const filled = tr.map(cleanRing); if (filled[0]) scanRings(filled.filter((r): r is number[][] => r !== null), width, height, (row, c0, c1) => { for (let x = c0; x < c1; x++) dot(x, row, 0.4); }); }
+      tr.forEach(line);
+    }
   };
   for (const f of data.features) if (f.geometry) shape(f.geometry);
 }
@@ -74,18 +86,36 @@ export function drawMask(image: RgbaCanvas, mask: RgbaCanvas, base: ViewMetadata
   const paint = painter(image, style), { width: W, height: H } = image, { width: MW, height: MH, data: md } = mask;
   const conv = base.crs && overlay.crs && normalizeEpsg(base.crs) !== normalizeEpsg(overlay.crs) ? getConverter(base.crs, overlay.crs) : null;
   const invMx = MW / (overlay.bbox[2] - overlay.bbox[0]), invMy = MH / (overlay.bbox[3] - overlay.bbox[1]), STEP = !conv ? Math.max(W, H) : W >= 32 && H >= 32 ? 16 : 1;
+  const toMask = (px: number, py: number): [number, number] | null => {
+    let x = base.bbox[0] + (px * (base.bbox[2] - base.bbox[0])) / W;
+    let y = base.crs ? base.bbox[3] - (py * (base.bbox[3] - base.bbox[1])) / H : base.bbox[1] + (py * (base.bbox[3] - base.bbox[1])) / H;
+    if (conv) { try { [x, y] = conv.forward([x, y]); } catch { return null; } if (!Number.isFinite(x) || !Number.isFinite(y)) return null; }
+    const mx = (x - overlay.bbox[0]) * invMx, my = (overlay.crs ? overlay.bbox[3] - y : y - overlay.bbox[1]) * invMy;
+    return Number.isFinite(mx) && Number.isFinite(my) ? [mx, my] : null;
+  };
+  const put = (col: number, row: number, mx: number, my: number) => {
+    const ix = Math.floor(mx), iy = Math.floor(my);
+    if (ix >= 0 && iy >= 0 && ix < MW && iy < MH) { const p = (iy * MW + ix) << 2; if (md[p + 3] && md[p]) paint(col, row); }
+  };
   const gw = Math.ceil(W / STEP) + 1, gh = Math.ceil(H / STEP) + 1, gx = new Float64Array(gw * gh), gy = new Float64Array(gw * gh);
   for (let j = 0; j < gh; j++) for (let i = 0; i < gw; i++) {
-    let x = base.bbox[0] + (Math.min(W, i * STEP) * (base.bbox[2] - base.bbox[0])) / W;
-    let y = base.crs ? base.bbox[3] - (Math.min(H, j * STEP) * (base.bbox[3] - base.bbox[1])) / H : base.bbox[1] + (Math.min(H, j * STEP) * (base.bbox[3] - base.bbox[1])) / H;
-    if (conv) [x, y] = conv.forward([x, y]);
-    gx[j * gw + i] = (x - overlay.bbox[0]) * invMx; gy[j * gw + i] = (overlay.crs ? overlay.bbox[3] - y : y - overlay.bbox[1]) * invMy;
+    const m = toMask(Math.min(W, i * STEP), Math.min(H, j * STEP));
+    gx[j * gw + i] = m ? m[0] : NaN; gy[j * gw + i] = m ? m[1] : NaN;
   }
   for (let bj = 0; bj < gh - 1; bj++) for (let bi = 0; bi < gw - 1; bi++) {
     const r0 = bj * STEP, c0 = bi * STEP, rh = Math.min(STEP, H - r0), cw = Math.min(STEP, W - c0), k = bj * gw + bi;
-    for (let dy = 0; dy < rh; dy++) {
-      const ty = (dy + 0.5) / rh, lx = gx[k] + (gx[k + gw] - gx[k]) * ty, rx = gx[k + 1] + (gx[k + gw + 1] - gx[k + 1]) * ty, ly = gy[k] + (gy[k + gw] - gy[k]) * ty, ry = gy[k + 1] + (gy[k + gw + 1] - gy[k + 1]) * ty;
-      for (let dx = 0; dx < cw; dx++) { const tx = (dx + 0.5) / cw, mx = Math.floor(lx + (rx - lx) * tx), my = Math.floor(ly + (ry - ly) * tx); if (mx >= 0 && my >= 0 && mx < MW && my < MH) { const p = (my * MW + mx) << 2; if (md[p + 3] && md[p]) paint(c0 + dx, r0 + dy); } }
+    const x00 = gx[k], x10 = gx[k + 1], x01 = gx[k + gw], x11 = gx[k + gw + 1];
+    const y00 = gy[k], y10 = gy[k + 1], y01 = gy[k + gw], y11 = gy[k + gw + 1];
+    if (Number.isFinite(x00) && Number.isFinite(x10) && Number.isFinite(x01) && Number.isFinite(x11) && Number.isFinite(y00) && Number.isFinite(y10) && Number.isFinite(y01) && Number.isFinite(y11)) {
+      for (let dy = 0; dy < rh; dy++) {
+        const ty = (dy + 0.5) / rh, lx = x00 + (x01 - x00) * ty, rx = x10 + (x11 - x10) * ty, ly = y00 + (y01 - y00) * ty, ry = y10 + (y11 - y10) * ty;
+        for (let dx = 0; dx < cw; dx++) { const tx = (dx + 0.5) / cw; put(c0 + dx, r0 + dy, lx + (rx - lx) * tx, ly + (ry - ly) * tx); }
+      }
+    } else {
+      for (let dy = 0; dy < rh; dy++) for (let dx = 0; dx < cw; dx++) {
+        const m = toMask(c0 + dx + 0.5, r0 + dy + 0.5);
+        if (m) put(c0 + dx, r0 + dy, m[0], m[1]);
+      }
     }
   }
 }

@@ -75,15 +75,31 @@ export function calculateIndex(name: IndexName, data: SampleArray[], nodata: num
   return out;
 }
 
+const HOST_LE = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
 export function writeIndex(data: Float32Array, view: ViewMetadata): Buffer {
-  const { width, height, crs, bbox, frame } = view, byteLen = data.byteLength, hdr = 304, out = Buffer.allocUnsafe(hdr + byteLen);
+  const { width, height, crs, bbox, frame } = view;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || data.length !== width * height) {
+    throw Error("指数输出尺寸与数据长度不匹配");
+  }
+  const byteLen = data.byteLength, hdr = 296;
+  if (hdr + byteLen > 0xffffffff) throw Error("指数输出超过 TIFF 大小上限");
+  const out = Buffer.allocUnsafe(hdr + byteLen);
   out.fill(0, 0, hdr); out.write("II", 0, "ascii"); out.writeUInt16LE(42, 2); out.writeUInt32LE(8, 4);
   const isProj = frame === "projected", code = crs ? Number(crs.slice(5)) : 32767;
   [1, 1, 0, 3, 1024, 0, 1, isProj ? 1 : crs ? 2 : 32767, 1025, 0, 1, 1, isProj ? 3072 : 2048, 0, 1, code].forEach((v, i) => out.writeUInt16LE(v, 264 + i * 2));
   out.writeDoubleLE((bbox[2] - bbox[0]) / width, 192); out.writeDoubleLE((bbox[3] - bbox[1]) / height, 200);
-  out.writeDoubleLE(bbox[0], 240); out.writeDoubleLE(crs ? bbox[3] : bbox[1], 248); out.write("nan\0", 296, "ascii");
-  const tags: [number, number, number, number][] = [[256, 4, 1, width], [257, 4, 1, height], [258, 3, 1, 32], [259, 3, 1, 1], [262, 3, 1, 1], [273, 4, 1, hdr], [277, 3, 1, 1], [278, 4, 1, height], [279, 4, 1, byteLen], [339, 3, 1, 3], [33550, 12, 3, 192], [33922, 12, 6, 216], [34735, 3, 16, 264], [42113, 2, 4, 296]];
+  out.writeDoubleLE(bbox[0], 240); out.writeDoubleLE(crs ? bbox[3] : bbox[1], 248);
+  const tags: [number, number, number, number][] = [[256, 4, 1, width], [257, 4, 1, height], [258, 3, 1, 32], [259, 3, 1, 1], [262, 3, 1, 1], [273, 4, 1, hdr], [277, 3, 1, 1], [278, 4, 1, height], [279, 4, 1, byteLen], [339, 3, 1, 3], [33550, 12, 3, 192], [33922, 12, 6, 216], [34735, 3, 16, 264], [42113, 2, 4, 0]];
   out.writeUInt16LE(tags.length, 8);
-  tags.forEach(([tag, type, count, val], i) => { const p = 10 + i * 12; out.writeUInt16LE(tag, p); out.writeUInt16LE(type, p + 2); out.writeUInt32LE(count, p + 4); if (type === 3 && count === 1) out.writeUInt16LE(val, p + 8); else out.writeUInt32LE(val, p + 8); });
-  return out.set(new Uint8Array(data.buffer, data.byteOffset, byteLen), hdr), out;
+  tags.forEach(([tag, type, count, val], i) => {
+    const p = 10 + i * 12;
+    out.writeUInt16LE(tag, p); out.writeUInt16LE(type, p + 2); out.writeUInt32LE(count, p + 4);
+    if (tag === 42113) out.write("nan\0", p + 8, 4, "ascii");
+    else if (type === 3 && count === 1) out.writeUInt16LE(val, p + 8);
+    else out.writeUInt32LE(val, p + 8);
+  });
+  if (HOST_LE) out.set(new Uint8Array(data.buffer, data.byteOffset, byteLen), hdr);
+  else { const dv = new DataView(out.buffer, out.byteOffset + hdr, byteLen); for (let i = 0; i < data.length; i++) dv.setFloat32(i * 4, data[i], true); }
+  return out;
 }

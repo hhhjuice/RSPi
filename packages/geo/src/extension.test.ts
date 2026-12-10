@@ -4,9 +4,10 @@ import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { getAsset, upsertAsset } from "@rspi/core";
-import { writeArrayBuffer } from "geotiff";
+import { fromArrayBuffer, writeArrayBuffer } from "geotiff";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import geo from "./extension.js";
+import { writeIndex } from "./raster.js";
 
 let cwd: string, ctx: ExtensionToolContext;
 const registry = new Map<string, ToolDefinition>(), entries: unknown[] = [];
@@ -68,8 +69,16 @@ it("computes all 6 spectral indices, guards EVI singularities/Float64 overflow/l
   await tif();
   const out = await call("geo_index", { asset: "scene.tif", index: "NDVI", bands: [2, 1], window: [0, 0, 2, 1], threshold: 0.3 });
   expect(out.details).toMatchObject({ statistics: { count: 1, mean: 0.5 }, countAbove: 1, areaAbove: 100, areaUnit: "m²", asset: { spatial: { width: 2, height: 1, bbox: [500000, 99990, 500020, 100000] }, spectral: { dtype: "float32" } } });
-  const asset = (out.details as { asset: { assetId: string } }).asset;
+  const asset = (out.details as { asset: { assetId: string; localPath: string } }).asset;
   expect((await call("geo_band_stats", { asset: asset.assetId })).details).toMatchObject({ bands: [{ count: 1, min: 0.5, max: 0.5 }] });
+  // Verify TIFF 6.0 inline GDAL_NODATA tag ("nan\0") via raw geotiff reader + writeIndex dimension guard
+  const idxBuf = await readFile(join(cwd, asset.localPath));
+  const idxTiff = await fromArrayBuffer(idxBuf.buffer.slice(idxBuf.byteOffset, idxBuf.byteOffset + idxBuf.byteLength));
+  const idxImg = await idxTiff.getImage();
+  expect(idxImg.getFileDirectory().getValue("GDAL_NODATA")).toBe("nan\0");
+  expect(Number.isNaN(idxImg.getGDALNoData())).toBe(true);
+  expect(() => writeIndex(new Float32Array(2), { width: 0, height: 1, pixelWindow: [0, 0, 0, 1], bbox: [0, 0, 1, 1], crs: null, frame: "pixel" })).toThrow();
+  expect(() => writeIndex(new Float32Array(3), { width: 2, height: 2, pixelWindow: [0, 0, 2, 2], bbox: [0, 0, 2, 2], crs: null, frame: "pixel" })).toThrow();
 
   // Remaining 5 indices + EVI near-zero denominator singularity guard
   await writeFile(join(cwd, "tri.tif"), new Uint8Array(writeArrayBuffer(new Uint16Array([100, 50, 20, 200, 100, 40, 300, 150, 60, 400, 200, 80]), { width: 2, height: 2, ModelPixelScale: [10, 10, 0], ModelTiepoint: [0, 0, 0, 500000, 100000, 0], ProjectedCSTypeGeoKey: 32632, GTModelTypeGeoKey: 1 })));
@@ -147,4 +156,33 @@ it("enforces vector CRS/display_only/strict-GeoJSON guards, AOI clipping, vector
   const parentR = upsertAsset(cwd, { kind: "raster", localPath: "scene.tif", spatial: { frame: "projected", crs: "EPSG:32632" } });
   const sing = upsertAsset(cwd, { kind: "image", localPath: "scene.tif", dataRole: "display_only", spatial: { frame: "projected", crs: "EPSG:32632", parentTransform: { parentId: parentR.assetId, affine: [0, 0, 0, 0, 0, 0] } } });
   await expect(call("geo_coords", { viewId: sing.assetId, point: [0, 0], from: "view", to: "EPSG:32632" })).rejects.toThrow("不可逆");
+
+  // Geodesic distance: mixed geometries (Point + far LineString), antimeridian ±180°, polar/high-lat, long great-circle arc
+  await writeFile(join(cwd, "mix-a.geojson"), JSON.stringify({ type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [0, 0] } }, { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: [[10, 10], [10, 11]] } }] }));
+  await writeFile(join(cwd, "mix-b.geojson"), JSON.stringify({ type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [0, 0.001] } }, { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: [[20, 20], [20, 21]] } }] }));
+  const mixDist = (await call("geo_vector_relate", { asset: "mix-a.geojson", other: "mix-b.geojson", op: "distance", frame: "geographic", otherFrame: "geographic" })).details as { value: number };
+  expect(mixDist.value).toBeCloseTo(111.195, 0);
+
+  await writeFile(join(cwd, "am-pt.geojson"), JSON.stringify({ type: "Point", coordinates: [179.9, 0] }));
+  await writeFile(join(cwd, "am-ln.geojson"), JSON.stringify({ type: "LineString", coordinates: [[-179.9, -1], [-179.9, 1]] }));
+  const amDist = (await call("geo_vector_relate", { asset: "am-pt.geojson", other: "am-ln.geojson", op: "distance", frame: "geographic", otherFrame: "geographic" })).details as { value: number };
+  expect(amDist.value).toBeCloseTo(22239.016, 0);
+
+  await writeFile(join(cwd, "pol-pt.geojson"), JSON.stringify({ type: "Point", coordinates: [0, 89] }));
+  await writeFile(join(cwd, "pol-ln.geojson"), JSON.stringify({ type: "LineString", coordinates: [[-90, 88], [90, 88]] }));
+  const polDist = (await call("geo_vector_relate", { asset: "pol-pt.geojson", other: "pol-ln.geojson", op: "distance", frame: "geographic", otherFrame: "geographic" })).details as { value: number };
+  expect(polDist.value).toBeCloseTo(111195.08, 0);
+
+  await writeFile(join(cwd, "arc-pt.geojson"), JSON.stringify({ type: "Point", coordinates: [45, 54.7356103] }));
+  await writeFile(join(cwd, "arc-ln.geojson"), JSON.stringify({ type: "LineString", coordinates: [[0, 45], [90, 45]] }));
+  const arcDist = (await call("geo_vector_relate", { asset: "arc-pt.geojson", other: "arc-ln.geojson", op: "distance", frame: "geographic", otherFrame: "geographic" })).details as { value: number };
+  expect(arcDist.value).toBeLessThan(1);
+
+  // validateGeom prototype key rejection & GeometryCollection max nesting depth
+  await writeFile(join(cwd, "proto.geojson"), JSON.stringify({ type: "Feature", properties: {}, geometry: { type: "toString", coordinates: [0, 0] } }));
+  await expect(call("geo_vector_io", { asset: "proto.geojson" })).rejects.toThrow(/不支持的 GeoJSON 几何类型/);
+  let deep: Record<string, unknown> = { type: "Point", coordinates: [0, 0] };
+  for (let i = 0; i < 40; i++) deep = { type: "GeometryCollection", geometries: [deep] };
+  await writeFile(join(cwd, "deep.geojson"), JSON.stringify(deep));
+  await expect(call("geo_vector_io", { asset: "deep.geojson" })).rejects.toThrow(/嵌套深度/);
 });

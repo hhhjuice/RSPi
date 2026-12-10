@@ -1,12 +1,14 @@
-import { mkdtemp, open, rm, truncate, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readdir, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, inflateSync } from "node:zlib";
 import { writeArrayBuffer, type GeotiffWriterMetadata } from "geotiff";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { bboxTransform, lookupEpsg, resolveCrs } from "../crs/index.js";
 import { inspectRaster } from "../raster.js";
-import { renderRasterView, type ViewMetadata, type ViewOptions } from "./index.js";
+import { renderRasterView, reprojectBox, withTiff, type ViewMetadata, type ViewOptions } from "./index.js";
 import { drawGrid, drawMask, drawVector } from "./overlay.js";
+import { bandStats, encodePngFast, encodePreviewRgba } from "./samples.js";
 
 let dir: string;
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), "rspi-raster-")); });
@@ -193,4 +195,138 @@ it("draws clipped vectors (incl. pole-safe cross-CRS), masks (exact & 16x16 bili
   expect(base64.data[(32 * 64 + 32) * 4 + 1]).toBe(255);
   expect(() => drawMask(base4, mk(2, 2, 255), geoBase, pxMeta, {})).toThrow("掩膜与原图坐标框架不兼容");
   const grid = mk(20, 20); drawGrid(grid, pxMeta); expect(grid.data[5 * 4 + 3]).toBeGreaterThan(0);
+});
+
+it("reprojects projected-to-3857 and cross-origin geographic boxes accurately, and rejects multi-GCP tiepoints as affine", async () => {
+  // Beijing UTM (EPSG:32650) -> EPSG:3857 must NOT clamp meter Y to ±85.051129
+  const bjBox = [440000, 4400000, 460000, 4420000] as const;
+  const bj3857 = reprojectBox(bjBox, "EPSG:32650", "EPSG:3857");
+  const tr = bboxTransform("EPSG:32650", "EPSG:3857");
+  const corners = [[bjBox[0], bjBox[1]], [bjBox[0], bjBox[3]], [bjBox[2], bjBox[1]], [bjBox[2], bjBox[3]]].map((p) => tr(p));
+  expect(bj3857[0]).toBeCloseTo(Math.min(...corners.map((c) => c[0])), 0);
+  expect(bj3857[1]).toBeCloseTo(Math.min(...corners.map((c) => c[1])), 0);
+  expect(bj3857[2]).toBeCloseTo(Math.max(...corners.map((c) => c[0])), 0);
+  expect(bj3857[3]).toBeCloseTo(Math.max(...corners.map((c) => c[1])), 0);
+  expect(bj3857[1]).toBeGreaterThan(4_800_000);
+
+  // Geographic box straddling (0, 0) -> EPSG:3857 must clamp only lat (not overwrite meter X with [-180, 180])
+  const cross3857 = reprojectBox([-10, -10, 10, 10], "EPSG:4326", "EPSG:3857");
+  expect(cross3857[0]).toBeCloseTo(-1_113_194.9, 0);
+  expect(cross3857[2]).toBeCloseTo(1_113_194.9, 0);
+  const pole3857 = reprojectBox([-10, -90, 10, 90], "EPSG:4326", "EPSG:3857");
+  expect(pole3857[0]).toBeCloseTo(-1_113_194.9, 0);
+  expect(pole3857[2]).toBeCloseTo(1_113_194.9, 0);
+  expect(pole3857[3]).toBeCloseTo(20_037_508.6, 0);
+
+  // Geographic box straddling (0, 0) -> EPSG:32631 must keep UTM meter X intact
+  const crossUtm = reprojectBox([-1, -1, 1, 1], "EPSG:4326", "EPSG:32631");
+  expect(crossUtm[0]).toBeGreaterThan(50_000);
+  expect(crossUtm[2]).toBeGreaterThan(250_000);
+
+  // Multi-GCP ModelTiepoint (12 values != 6) must not be misread as north-up affine
+  const gcp = await tiff({ ModelTiepoint: [0, 0, 0, 110, 45, 0, 4, 2, 0, 112, 44, 0] }, "gcp.tif");
+  expect((await renderRasterView(gcp, { mode: "overview" })).metadata).toMatchObject({ crs: null, frame: "pixel", bbox: [0, 0, 4, 2] });
+});
+
+it("validates encodePngFast inputs, preserves uint32 nodata under float allocation, avoids alpha column aliasing, and stretches wide Float64", async () => {
+  const valid = new Uint8Array(2 * 2 * 4).fill(200);
+  expect(decodePng(encodePngFast(valid, 2, 2))).toMatchObject({ width: 2, height: 2 });
+  for (const [buf, w, h, lvl] of [
+    [valid, 0, 2, 1], [valid, 2, 0, 1], [valid, -1, 2, 1], [valid, 1.5, 2, 1], [valid, 16385, 1, 1],
+    [new Uint8Array(15), 2, 2, 1], [valid, 2, 2, -1], [valid, 2, 2, 10], [valid, 2, 2, 1.5],
+  ] as const) {
+    expect(() => encodePngFast(buf, w, h, lvl)).toThrow();
+  }
+
+  // uint32 NoData = 4294967295 under needFloat (mask: true) must remain exact vs 4294967294
+  const u32Path = join(dir, "u32.tif");
+  await writeFile(u32Path, new Uint8Array(writeArrayBuffer(new Uint32Array([4294967295, 4294967294, 100, 200]), {
+    width: 2, height: 2, SampleFormat: [1], BitsPerSample: [32], GDAL_NODATA: "4294967295",
+  })));
+  const u32Mask = decodePng((await renderRasterView(u32Path, { mode: "overview", mask: true })).png).data;
+  expect([u32Mask[3], u32Mask[7], u32Mask[11], u32Mask[15]]).toEqual([0, 255, 255, 255]);
+
+  // bandStats with alpha on 1024-wide image must scan all columns (no step-2 column aliasing)
+  const w = 1024, h = 128, u16 = new Uint16Array(w * h), alpha = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) { u16[y * w + 1] = 100 + y; alpha[y * w + 1] = 255; }
+  expect(bandStats(u16, null, alpha)).toMatchObject({ count: h, min: 100, max: 100 + h - 1 });
+
+  // encodePreviewRgba handles Float64 span === Infinity via half-scaling + heterogeneous band dtypes
+  const meta4: ViewMetadata = { width: 4, height: 1, pixelWindow: [0, 0, 4, 1], bbox: [0, 0, 4, 1], crs: null, frame: "pixel" };
+  const wide = encodePreviewRgba([new Float64Array([-1e308, 0, 1e308, 1e308])], meta4, null, false);
+  expect([wide[0], wide[4], wide[8], wide[3]]).toEqual([0, 128, 255, 255]);
+  const mixed = encodePreviewRgba([new Uint8Array([0, 100, 200, 255]), new Float32Array([0, 0.5, 1, 1]), new Uint16Array([0, 500, 1000, 1000])], meta4, null, false);
+  expect([mixed[4], mixed[5], mixed[6], mixed[7]]).toEqual([100, 128, 128, 255]);
+});
+
+it("deduplicates concurrent cold withTiff opens, survives in-place updates, and evicts without FD leaks", async () => {
+  const f0 = await tiff({}, "cold.tif");
+  const bases = await Promise.all(Array.from({ length: 16 }, () => withTiff(f0, async (_t, base) => base)));
+  expect(new Set(bases).size).toBe(1);
+
+  // Hold 12 distinct TIFFs concurrently (> 8 cache slots), then open 20 more sequentially and verify no unbounded FD growth
+  const files = await Promise.all(Array.from({ length: 32 }, (_, i) => tiff({}, `pool-${i}.tif`)));
+  const countFds = async () => { try { return (await readdir("/dev/fd")).length; } catch { return null; } };
+  let releaseBusy!: () => void;
+  const gate = new Promise<void>((r) => { releaseBusy = r; });
+  let entered = 0, markEntered!: () => void;
+  const allEntered = new Promise<void>((r) => { markEntered = r; });
+  const busyAll = Promise.all(files.slice(0, 12).map((p) => withTiff(p, async (_t, base) => {
+    if (++entered === 12) markEntered();
+    await gate;
+    return base.getWidth();
+  })));
+  await allEntered;
+  releaseBusy();
+  await busyAll;
+  // Warm 8 slots with first batch, then cycle 20 more distinct files + file replacement while active
+  for (const p of files.slice(0, 12)) await withTiff(p, async (_t, b) => b.getWidth());
+  const fdMid = await countFds();
+  for (const p of files.slice(12)) await withTiff(p, async (_t, b) => b.getWidth());
+  const modPath = files[31];
+  let holdDone!: () => void;
+  const holdGate = new Promise<void>((r) => { holdDone = r; });
+  let holdStarted!: () => void;
+  const started = new Promise<void>((r) => { holdStarted = r; });
+  const holder = withTiff(modPath, async (_t, b) => { holdStarted(); await holdGate; return b.getWidth(); });
+  await started;
+  await writeFile(modPath, new Uint8Array(writeArrayBuffer(new Uint8Array([1, 2, 3, 4]), {
+    width: 2, height: 2, ModelTiepoint: [0, 0, 0, 110, 45, 0], ModelPixelScale: [0.5, 0.5, 0], GeographicTypeGeoKey: 4326,
+  })));
+  expect(await withTiff(modPath, async (_t, b) => b.getWidth())).toBe(2);
+  holdDone();
+  expect(await holder).toBe(4);
+  const fdAfter = await countFds();
+  if (fdMid !== null && fdAfter !== null) expect(fdAfter - fdMid).toBeLessThanOrEqual(2);
+});
+
+it("rejects CRS prototype/function keys, normalizes tfCache keys, bounds caches, and protects polar drawMask / null-filtered drawVector", () => {
+  for (const bad of ["toString", "constructor", "__proto__", "valueOf", "name", "length", "prototype"]) {
+    expect(() => resolveCrs(bad)).toThrow();
+  }
+  expect(bboxTransform("epsg:4326", "EPSG:3857")).toBe(bboxTransform("EPSG:4326", "epsg:3857"));
+  for (let code = 900001; code < 900600; code++) expect(lookupEpsg(String(code))).toEqual({ issue: "unknown" });
+
+  // drawMask with global EPSG:4326 reaching ±90° onto EPSG:3857 must not wipe top 16px band with NaN
+  const mk = (w: number, h: number, fill = 0) => ({ width: w, height: h, data: new Uint8Array(w * h * 4).fill(fill) });
+  const globalBase: ViewMetadata = { width: 64, height: 64, pixelWindow: [0, 0, 64, 64], bbox: [-180, -90, 180, 90], crs: "EPSG:4326", frame: "geographic" };
+  const mercMask: ViewMetadata = { width: 32, height: 32, pixelWindow: [0, 0, 32, 32], bbox: [-20037508, -20037508, 20037508, 20037508], crs: "EPSG:3857", frame: "projected" };
+  const globalCanvas = mk(64, 64);
+  expect(() => drawMask(globalCanvas, mk(32, 32, 255), globalBase, mercMask, { color: "#00ff00", opacity: 1 })).not.toThrow();
+  // Row 4 is lat ≈ 77.3°, inside top 16px block AND inside Web Mercator ±85.05°
+  expect(globalCanvas.data[(4 * 64 + 32) * 4 + 1]).toBe(255);
+
+  // drawVector closes polygon ring after dropping null pole vertex, and skips fill when <3 valid vertices remain
+  const mercView: ViewMetadata = { width: 20, height: 20, pixelWindow: [0, 0, 20, 20], bbox: [0, 0, 2_000_000, 2_000_000], crs: "EPSG:3857", frame: "projected" };
+  const vecCanvas = mk(20, 20);
+  drawVector(vecCanvas, {
+    type: "FeatureCollection",
+    features: [
+      { type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [[[0, 90], [2, 2], [14, 2], [8, 14], [0, 90]]] } },
+      { type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [[[0, 90], [1, 1], [2, 1], [0, 90]]] } },
+    ],
+  }, mercView, "EPSG:4326", { color: "#ff0000", opacity: 1, fill: true });
+  // Interior of triangle (lon ~8°, lat ~6° -> x ~890km -> px ~9, y ~670km -> py ~13) must be filled; outside right edge (px 19, py 13) must stay empty
+  expect(vecCanvas.data[(13 * 20 + 9) * 4]).toBe(255);
+  expect(vecCanvas.data[(13 * 20 + 19) * 4 + 3]).toBe(0);
 });

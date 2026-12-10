@@ -1,6 +1,6 @@
 import { open, stat, type FileHandle } from "node:fs/promises";
 import { GeoTIFF, type GeoTIFFImage } from "geotiff";
-import { bboxTransform, normalizeEpsg } from "../crs/index.js";
+import { bboxTransform, normalizeEpsg, resolveCrs } from "../crs/index.js";
 import { encodePngFast, encodePreviewRgba, maxBlockBytes, readAlphaBand, readSamples } from "./samples.js";
 
 export type Box = readonly [number, number, number, number];
@@ -15,7 +15,7 @@ function readTransform(image: GeoTIFFImage) {
   const tags = image.getFileDirectory(), m = tags.getValue("ModelTransformation"), s = tags.getValue("ModelPixelScale"), t = tags.getValue("ModelTiepoint");
   let x: number, y: number, dx: number, dy: number;
   if (m) { if (m[1] || m[4] || m[12] || m[13] || m[15] !== 1) throw new Error("旋转或倾斜影像需要先校正为北向上栅格"); [dx, dy, x, y] = [m[0], m[5], m[3], m[7]]; }
-  else if (s && t && t.length >= 6) { [dx, dy] = [s[0], -s[1]]; [x, y] = [t[3] - t[0] * dx, t[4] - t[1] * dy]; } else return;
+  else if (s && t && t.length === 6) { [dx, dy] = [s[0], -s[1]]; [x, y] = [t[3] - t[0] * dx, t[4] - t[1] * dy]; } else return;
   if (![x, y, dx, dy].every(Number.isFinite) || dx <= 0 || dy >= 0) throw new Error("需要有效的北向上像元变换");
   if (keys?.GTRasterTypeGeoKey === 2) { x -= dx / 2; y -= dy / 2; }
   return { x, y, dx, dy, crs: `EPSG:${code}`, frame: projected ? ("projected" as const) : ("geographic" as const) };
@@ -24,14 +24,18 @@ function readTransform(image: GeoTIFFImage) {
 export function reprojectBox(box: Box, source: string, target: string): Box {
   const s = normalizeEpsg(source), t = normalizeEpsg(target); if (s === t) return box;
   const tr = bboxTransform(source, target);
+  const srcMeta = resolveCrs(s), dstMeta = resolveCrs(t), clampLat = srcMeta.geographic && t === "EPSG:3857";
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   const push = (px: number, py: number) => {
-    const [tx, ty] = tr([px, t === "EPSG:3857" ? Math.max(-85.051129, Math.min(85.051129, py)) : py]);
+    const [tx, ty] = tr([px, clampLat ? Math.max(-85.051129, Math.min(85.051129, py)) : py]);
     if (tx < minX) minX = tx; if (tx > maxX) maxX = tx; if (ty < minY) minY = ty; if (ty > maxY) maxY = ty;
   };
   for (let i = 0; i <= 16; i++) { const x = box[0] + ((box[2] - box[0]) * i) / 16, y = box[1] + ((box[3] - box[1]) * i) / 16; push(x, box[1]); push(x, box[3]); push(box[0], y); push(box[2], y); }
   for (let j = 1; j <= 3; j++) for (let i = 1; i <= 3; i++) push(box[0] + ((box[2] - box[0]) * i) / 4, box[1] + ((box[3] - box[1]) * j) / 4);
-  if (box[0] <= 0 && box[2] >= 0 && box[1] <= 0 && box[3] >= 0) { push(0, 0); if (maxY >= 89.9999 || minY <= -89.9999) { minX = -180; maxX = 180; } }
+  if (box[0] <= 0 && box[2] >= 0 && box[1] <= 0 && box[3] >= 0) {
+    push(0, 0);
+    if (!srcMeta.geographic && dstMeta.geographic && (maxY >= 89.9999 || minY <= -89.9999)) { minX = -180; maxX = 180; }
+  }
   return [minX, minY, maxX, maxY];
 }
 
@@ -52,8 +56,21 @@ export function viewExtent(image: GeoTIFFImage, options: ViewOptions): ViewMetad
   return { width: Math.max(1, Math.round(w * sc)), height: Math.max(1, Math.round(h * sc)), pixelWindow: [l, t, w, h], bbox: geo ? [geo.x + l * geo.dx, geo.y + bt * geo.dy, geo.x + r * geo.dx, geo.y + t * geo.dy] : [l, t, r, bt], crs: geo?.crs ?? null, frame: geo?.frame ?? "pixel" };
 }
 
-interface CacheEntry { stamp: string; size: number; file: FileHandle; tiff: GeoTIFF; base: GeoTIFFImage; refs: number; timer?: NodeJS.Timeout; dead?: boolean }
-const tiffCache = new Map<string, CacheEntry>();
+const TIFF_CACHE_MAX = 8;
+interface CacheEntry { stamp: string; size: number; file: FileHandle; tiff: GeoTIFF; base: GeoTIFFImage; refs: number; timer?: NodeJS.Timeout; dead?: boolean; closed?: boolean }
+interface InFlight { promise: Promise<CacheEntry>; waiters: number }
+const tiffCache = new Map<string, CacheEntry>(), inFlightOpen = new Map<string, InFlight>();
+const stampOf = (st: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }) => `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+const closeEntry = (e: CacheEntry): Promise<void> => { if (e.closed) return Promise.resolve(); e.closed = true; clearTimeout(e.timer); return e.file.close().catch(() => {}); };
+const retireEntry = (path: string, e: CacheEntry) => { if (tiffCache.get(path) === e) tiffCache.delete(path); clearTimeout(e.timer); e.dead = true; if (e.refs === 0) void closeEntry(e); };
+const evictIdle = (limit: number) => {
+  const closing: Promise<void>[] = [];
+  for (const [k, v] of tiffCache) {
+    if (tiffCache.size <= limit) break;
+    if (v.refs === 0) { tiffCache.delete(k); v.dead = true; closing.push(closeEntry(v)); }
+  }
+  return closing;
+};
 
 function openSource(file: FileHandle, size: number) {
   return GeoTIFF.fromSource({
@@ -69,23 +86,58 @@ function openSource(file: FileHandle, size: number) {
   });
 }
 
+async function openCached(path: string): Promise<CacheEntry> {
+  const existing = inFlightOpen.get(path);
+  if (existing) { existing.waiters++; return existing.promise; }
+  const flight: InFlight = { waiters: 1, promise: undefined as unknown as Promise<CacheEntry> };
+  flight.promise = (async () => {
+    let file: FileHandle | undefined;
+    try {
+      file = await open(path, "r");
+      const st = await file.stat({ bigint: true }), size = Number(st.size), tiff = await openSource(file, size), base = await tiff.getImage();
+      const e: CacheEntry = { stamp: stampOf(st), size, file, tiff, base, refs: flight.waiters };
+      if (inFlightOpen.get(path) === flight) inFlightOpen.delete(path);
+      const prev = tiffCache.get(path); if (prev) retireEntry(path, prev);
+      evictIdle(TIFF_CACHE_MAX - 1);
+      tiffCache.set(path, e);
+      return e;
+    } catch (err) {
+      if (inFlightOpen.get(path) === flight) inFlightOpen.delete(path);
+      if (file) await file.close().catch(() => {});
+      throw err;
+    }
+  })();
+  inFlightOpen.set(path, flight);
+  return flight.promise;
+}
+
 export async function withTiff<T>(path: string | FileHandle, fn: (tiff: GeoTIFF, base: GeoTIFFImage, size: number) => Promise<T>): Promise<T> {
   if (typeof path !== "string") { const size = (await path.stat()).size, tiff = await openSource(path, size); return fn(tiff, await tiff.getImage(), size); }
-  const st = await stat(path, { bigint: true }), stamp = `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
-  let e = tiffCache.get(path);
-  if (e && e.stamp !== stamp) { tiffCache.delete(path); clearTimeout(e.timer); if (!e.refs) await e.file.close().catch(() => {}); else e.dead = true; e = undefined; }
-  if (!e) {
-    const file = await open(path, "r");
-    try {
-      const size = Number(st.size), tiff = await openSource(file, size);
-      e = { stamp, size, file, tiff, base: await tiff.getImage(), refs: 0 };
-      if (tiffCache.size >= 8) { const [k, v] = tiffCache.entries().next().value!; if (!v.refs) { tiffCache.delete(k); clearTimeout(v.timer); void v.file.close().catch(() => {}); } }
-      tiffCache.set(path, e);
-    } catch (err) { await file.close().catch(() => {}); throw err; }
+  let e: CacheEntry | undefined;
+  const cached = tiffCache.get(path);
+  if (cached) {
+    let st;
+    try { st = await stat(path, { bigint: true }); }
+    catch (err) { retireEntry(path, cached); throw err; }
+    const cur = tiffCache.get(path);
+    if (cur && !cur.dead && cur.stamp === stampOf(st)) { clearTimeout(cur.timer); tiffCache.delete(path); tiffCache.set(path, cur); cur.refs++; e = cur; }
+    else if (cur === cached) retireEntry(path, cur);
   }
-  e.refs++;
+  e ??= await openCached(path);
   try { return await fn(e.tiff, e.base, e.size); }
-  finally { if (--e.refs === 0) { if (e.dead) await e.file.close().catch(() => {}); else if (tiffCache.get(path) === e) { clearTimeout(e.timer); e.timer = setTimeout(() => { if (!e.refs && tiffCache.get(path) === e) { tiffCache.delete(path); void e.file.close().catch(() => {}); } }, 2000).unref(); } } }
+  finally {
+    if (--e.refs === 0) {
+      if (e.dead || tiffCache.get(path) !== e) await closeEntry(e);
+      else {
+        const closing = tiffCache.size > TIFF_CACHE_MAX ? evictIdle(TIFF_CACHE_MAX) : [];
+        if (closing.length) await Promise.all(closing);
+        if (!e.refs && !e.dead && tiffCache.get(path) === e) {
+          clearTimeout(e.timer);
+          e.timer = setTimeout(() => { if (!e.refs && tiffCache.get(path) === e) { tiffCache.delete(path); e.dead = true; void closeEntry(e); } }, 2000).unref();
+        }
+      }
+    }
+  }
 }
 
 export async function overviewLevel(tiff: GeoTIFF, base: GeoTIFFImage, width: number, height: number) {

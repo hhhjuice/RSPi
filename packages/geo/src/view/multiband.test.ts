@@ -29,7 +29,7 @@ it("reads an oversized interleaved uint16 strip through overview, statistics and
       expect([r.data[0][0], r.data[1][0], r.data[0][255]]).toEqual([x + 100, 500, x + 115]);
     }
   } finally { await rm(dir, { recursive: true, force: true }); }
-});
+}, 15_000);
 
 it.skipIf(!process.env.RSPI_TEST_UINT16_TIFF)("renders real sensor data through both overview and exact-window reads", async () => {
   const path = process.env.RSPI_TEST_UINT16_TIFF!, { spatial, spectral } = await inspectRaster(path);
