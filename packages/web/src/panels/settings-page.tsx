@@ -5,6 +5,7 @@ import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, Dia
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { SlidingIndicator } from "@/components/ui/sliding-indicator";
 import { cn } from "@/lib/utils";
 import type { ModelListEntry } from "@/protocol/rest";
 import { useStableRowKeys } from "./use-resource";
@@ -27,11 +28,11 @@ export interface SettingsPageProps { title: string; actions?: ReactNode; childre
 export function SettingsPage({ title, actions, children }: SettingsPageProps) {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="flex min-h-10 shrink-0 items-center justify-between gap-4 pb-4 pl-10 pr-24 pt-6">
+      <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-4 p-4 sm:pl-10 sm:pr-24 sm:pt-6">
         <h3 className="text-lg font-semibold text-foreground">{title}</h3>
         {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
       </div>
-      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-10 pb-10 pt-8">
+      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 pb-10 pt-4 sm:px-10">
         <div className="flex min-w-0 flex-col gap-12">{children}</div>
       </div>
     </div>
@@ -80,7 +81,8 @@ export function InlineChoice<T extends string>({
 }) {
   const isRadio = role === "radiogroup";
   return (
-    <div role={role} aria-label={ariaLabel} className={cn("flex flex-wrap items-center gap-6", className)}>
+    <div role={role} aria-label={ariaLabel} className={cn("segments flex flex-wrap items-center", className)}>
+      <SlidingIndicator selector='[aria-pressed="true"],[aria-checked="true"]' />
       {options.map((opt) => (
         <button
           key={opt.value}
@@ -91,7 +93,7 @@ export function InlineChoice<T extends string>({
           disabled={disabled || opt.disabled}
           onClick={() => onChange(opt.value)}
           className={cn(
-            "h-10 text-sm transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40",
+            "h-8 rounded-full px-3 text-sm transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40",
             opt.value === value ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
           )}
         >
@@ -103,7 +105,7 @@ export function InlineChoice<T extends string>({
 }
 
 export const ChoiceRow = <T extends string>({ label, ...rest }: { label: string } & Parameters<typeof InlineChoice<T>>[0]) => (
-  <div className="flex items-center justify-between gap-4">
+  <div className="flex flex-wrap items-center justify-between gap-4">
     <span className="text-sm font-medium text-foreground">{label}</span>
     <InlineChoice {...rest} />
   </div>

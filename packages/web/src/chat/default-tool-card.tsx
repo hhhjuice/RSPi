@@ -60,7 +60,7 @@ export function CollapsibleStepRow({
           {trigger}
         </button>
       </CollapsibleTrigger>
-      <CollapsibleContent className={contentClassName}>{children}</CollapsibleContent>
+      <CollapsibleContent inert={!open} className={cn("fold", contentClassName)}>{children}</CollapsibleContent>
     </Collapsible>
   );
 }
@@ -136,19 +136,15 @@ export function DefaultToolCard({ toolCall, preview }: ToolCardProps & { preview
         </span>
       </>}
     >
-      {expanded && (
-        <>
-          {preview}
-          {preview && toolCall.status !== "error" ? (
-            <div className="space-y-2">
-              <button type="button" onClick={() => setShowTech((v) => !v)} className="text-[13px] text-muted-foreground transition-colors hover:text-foreground cursor-pointer">
-                {showTech ? "收起详情" : "查看详情"}
-              </button>
-              {showTech && <ToolOutput toolCall={toolCall} />}
-            </div>
-          ) : <ToolOutput toolCall={toolCall} />}
-        </>
-      )}
+      {preview}
+      {preview && toolCall.status !== "error" ? (
+        <div className="space-y-2">
+          <button type="button" onClick={() => setShowTech((v) => !v)} className="text-[13px] text-muted-foreground transition-colors hover:text-foreground cursor-pointer">
+            {showTech ? "收起详情" : "查看详情"}
+          </button>
+          {showTech && <ToolOutput toolCall={toolCall} />}
+        </div>
+      ) : <ToolOutput toolCall={toolCall} />}
     </CollapsibleStepRow>
   );
 }

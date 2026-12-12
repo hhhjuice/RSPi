@@ -4,11 +4,11 @@ import type { ButtonHTMLAttributes } from "react";
 import { cn } from "@/lib/utils";
 
 export const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap text-sm font-medium transition-[background-color,color,box-shadow,opacity,border-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:pointer-events-none disabled:opacity-40 cursor-pointer select-none",
+  "pressable inline-flex items-center justify-center gap-2 whitespace-nowrap text-sm font-medium transition-[background-color,color,box-shadow,opacity,border-color] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:pointer-events-none disabled:opacity-40 cursor-pointer select-none",
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary-hover",
+        default: "bg-foreground text-surface-solid hover:bg-primary-hover",
         secondary: "bg-fill text-foreground hover:bg-fill-strong",
         outline: "border border-border-strong bg-surface text-foreground hover:bg-fill",
         ghost: "text-muted-foreground hover:bg-fill hover:text-foreground",
@@ -16,11 +16,11 @@ export const buttonVariants = cva(
         destructive: "bg-destructive text-destructive-foreground hover:opacity-90",
       },
       size: {
-        default: "h-10 rounded-xl px-4",
-        sm: "h-9 rounded-xl px-4",
-        xs: "h-8 rounded-lg px-3",
-        icon: "size-10 rounded-xl",
-        "icon-sm": "size-8 rounded-lg",
+        default: "h-10 rounded-full px-4",
+        sm: "h-9 rounded-full px-4",
+        xs: "h-8 rounded-full px-3",
+        icon: "size-10 rounded-full",
+        "icon-sm": "size-8 rounded-full",
       },
     },
     defaultVariants: { variant: "default", size: "default" },

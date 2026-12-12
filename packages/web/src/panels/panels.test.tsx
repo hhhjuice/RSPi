@@ -224,9 +224,15 @@ test("SettingsPanel 导航布局、按需加载、外观切换与项目记忆跨
 
   // 外观主题与动效写入 appearanceStore
   await user.click(screen.getByRole("button", { name: "外观" }));
+  const accents = within(screen.getByRole("radiogroup", { name: "主色调" }));
+  expect(accents.getAllByRole("radio")).toHaveLength(6);
+  expect(accents.getByRole("radio", { name: "海蓝" })).toBeChecked();
+  await user.click(accents.getByRole("radio", { name: "松青" }));
+  await user.keyboard("{ArrowRight}");
+  expect(accents.getByRole("radio", { name: "苔绿" })).toBeChecked();
   await user.click(within(screen.getByRole("radiogroup", { name: "主题" })).getByRole("radio", { name: "深色" }));
   await user.click(within(screen.getByRole("radiogroup", { name: "动态背景" })).getByRole("radio", { name: "静态" }));
-  expect(useAppearanceStore.getState()).toMatchObject({ theme: "dark", resolvedTheme: "dark", motion: "static" });
+  expect(useAppearanceStore.getState()).toMatchObject({ theme: "dark", resolvedTheme: "dark", motion: "static", accent: "moss" });
 
   // 记忆编辑：无路径小字、跨子页签保留未保存草稿、外部更新不覆盖草稿
   await user.click(screen.getByRole("button", { name: "项目记忆" }));

@@ -21,8 +21,9 @@ const rules: Rule[] = [
   { id: "hardcoded-color", description: "禁止在类名中硬编码颜色，请使用设计 token", pattern: /\b(?:bg|text|border|ring|fill|stroke)-\[#[0-9a-fA-F]{3,8}\]/g, css: true },
   { id: "theme-literal", description: "禁止字面黑白类名（bg-white/bg-black/text-white/text-black），请使用主题 token", pattern: /\b(?:bg|text|border)-(?:white|black)(?:\/\d+)?\b/g, css: true },
   { id: "gradient", description: "组件中禁止装饰性渐变（仅允许在 styles/ 与 backdrop/ 中用于材质或背景渲染）", pattern: /gradient|\bbg-(?:linear|radial|conic)(?:-[^\s"'`}]*)?/g, css: true, accept: (_m, r) => !norm(r).startsWith("styles/") && !norm(r).startsWith("backdrop/") },
-  { id: "complex-shadow", description: "仅允许使用设计令牌阴影（shadow-glass / shadow-overlay）", pattern: /\bshadow-(?:xs|2xs|sm|md|lg|xl|2xl|card|float|popover|inner|glow|\[)/g, css: true },
+  { id: "complex-shadow", description: "阴影集中定义在材质和动效样式或使用 shadow-glass / shadow-overlay", pattern: /\bshadow-(?:xs|2xs|sm|md|lg|xl|2xl|card|float|popover|inner|glow|\[)/g, css: true },
   { id: "raw-backdrop-blur", description: "组件中禁止直接使用 backdrop-blur-* 或裸 backdrop-filter，请使用 .glass / .glass-strong 或 GlassPanel", pattern: /\bbackdrop-blur(?:-[\w[\]]+)?\b|backdrop-filter\s*:/g, css: true, accept: (_m, r) => !norm(r).startsWith("styles/") },
+  { id: "motion-literal", description: "组件内关键帧与循环动效集中到 styles/，统一处理减少动态效果", pattern: /@keyframes\b|animation\s*:[^;]*\binfinite\b/g, css: true, accept: (_m, r) => !norm(r).startsWith("styles/") },
   { id: "transition-all", description: "禁止使用 transition-all 或 transition: all，必须显式声明过渡属性", pattern: /\btransition-all\b|transition\s*:\s*all\b/g, css: true },
   {
     id: "font-size",
@@ -84,11 +85,19 @@ describe("DESIGN.md 规范守护", () => {
     expect(violations.length, `\n${violations.map((v) => `${v.file}:${v.line} [${v.rule}] ${v.snippet}`).join("\n")}\n`).toBe(0);
   });
 
+  it("动效样式保留系统降级与关键交互", () => {
+    const css = readFileSync(join(srcDir, "styles/motion.css"), "utf8");
+    expect(css).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(css).toMatch(/animation-iteration-count:\s*1 !important/);
+    expect(css).toMatch(/transition-duration:\s*1ms !important/);
+  });
+
   it("规则描述完整", () => {
     for (const r of rules) expect(r.description.length).toBeGreaterThan(0);
   });
 
   it.each([
+    [".bad { animation: pulse 2s infinite; }", "chat/demo.css", ["motion-literal"]],
     ['import X from "reicon-react/icons/X";', "components/demo.tsx", ["icon-library"]],
     ['import X from "reicon-react/icons/X";', "components/icons.tsx", []],
     ['<div className="bg-linear-to-r text-blue-500 backdrop-blur-md" />', "chat/card.tsx", ["saturated-color", "gradient", "raw-backdrop-blur"]],

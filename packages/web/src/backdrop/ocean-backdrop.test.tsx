@@ -38,6 +38,27 @@ describe("OceanBackdrop", () => {
     expect(screen.queryByTestId("ocean-backdrop")).not.toBeInTheDocument();
   });
 
+  test("静态画布和流式暂停期间换色会重绘，不重建粒子场", () => {
+    const r = makeRenderer(true);
+    vi.spyOn(rendererModule, "createOceanRenderer").mockReturnValue(r);
+    const read = vi.spyOn(rendererModule, "readPaletteFromDocument");
+    useAppearanceStore.getState().setMotion("static");
+    render(<OceanBackdrop stage="workspace" />);
+    const palette = rendererModule.readPaletteFromDocument(false);
+    palette.glow = [0, 1, 0];
+    read.mockReturnValue(palette);
+    r.render.mockClear();
+    act(() => useAppearanceStore.getState().setAccent("teal"));
+    expect(r.render).toHaveBeenCalledWith(expect.objectContaining({ palette }));
+
+    act(() => { useAppearanceStore.getState().setMotion("full"); useChatStore.setState({ streamingMessageId: "m1" }); });
+    r.render.mockClear();
+    r.setField.mockClear();
+    act(() => useAppearanceStore.getState().setAccent("graphite"));
+    expect(r.render).toHaveBeenCalledTimes(1);
+    expect(r.setField).not.toHaveBeenCalled();
+  });
+
   test("WebGL 初始化失败或上下文丢失恢复失败时卸载旧画布并挂载新 canvas 降级 2D", () => {
     vi.useFakeTimers();
     const r2d = makeRenderer(false);

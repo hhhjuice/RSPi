@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { PARTICLE_STRIDE, type ParticleField } from "./particle-field.js";
 import { fitCover, latDegToMillerY } from "./projection.js";
-import { createOceanRenderer, parseCssColor, readPaletteFromDocument, type RenderFrameState } from "./renderer.js";
+import { blendPalette, createOceanRenderer, parseCssColor, readPaletteFromDocument, type RenderFrameState } from "./renderer.js";
 import { lonLatToUnitSphere } from "./solar.js";
 
 function makeField(count = 2): ParticleField {
@@ -18,7 +18,7 @@ function makeField(count = 2): ParticleField {
 
 const makeFrame = (): RenderFrameState => ({
   driftDeg: 2, subsolar: { lonDeg: 100, latDeg: 15 }, fit: fitCover(800, 600), dpr: 2,
-  palette: { land: [0.2, 0.3, 0.4], ocean: [0.1, 0.2, 0.3], isDark: false },
+  palette: { land: [0.2, 0.3, 0.4], ocean: [0.1, 0.2, 0.3], glow: [0.4, 0.8, 0.6], isDark: false },
 });
 
 function createMockWebGL2(overrides: Record<string, unknown> = {}) {
@@ -56,10 +56,20 @@ describe("backdrop/renderer", () => {
 
     document.documentElement.style.setProperty("--particle-land", "#ff0000");
     document.documentElement.style.setProperty("--particle-ocean", "rgb(0, 255, 0)");
-    expect(readPaletteFromDocument(false)).toEqual({ land: [1, 0, 0], ocean: [0, 1, 0], isDark: false });
+    document.documentElement.style.setProperty("--particle-glow", "#ff00ff");
+    expect(readPaletteFromDocument(false)).toEqual({ land: [1, 0, 0], ocean: [0, 1, 0], glow: [1, 0, 1], isDark: false });
     document.documentElement.style.cssText = "";
-    expect(readPaletteFromDocument(false)).toEqual({ land: [0.25, 0.26, 0.29], ocean: [0.62, 0.64, 0.67], isDark: false });
-    expect(readPaletteFromDocument(true)).toEqual({ land: [0.8, 0.9, 0.94], ocean: [0.14, 0.28, 0.37], isDark: true });
+    expect(readPaletteFromDocument(false)).toEqual({ land: [0.25, 0.26, 0.29], ocean: [0.62, 0.64, 0.67], glow: [0.22, 0.74, 0.97], isDark: false });
+    expect(readPaletteFromDocument(true)).toEqual({ land: [0.8, 0.9, 0.94], ocean: [0.14, 0.28, 0.37], glow: [0.22, 0.74, 0.97], isDark: true });
+  });
+
+  test("陆地、海洋和指针高光同步渐变", () => {
+    const from = makeFrame().palette, to = makeFrame().palette;
+    from.land = from.ocean = from.glow = [1, 0, 0];
+    to.land = to.ocean = to.glow = [0, 1, 0];
+    const mid = [0.5, 0.5, 0];
+    expect(blendPalette(from, to, 0.5)).toEqual({ land: mid, ocean: mid, glow: mid, isDark: false });
+    expect(blendPalette(from, to, 1)).toEqual(to);
   });
 
   test("WHATWG 上下文隔离：WebGL2 着色器编译失败时返回 null 且绝不在已锁 canvas 上请求 2d；preferCanvas2D 正常渲染 2D", () => {
@@ -118,6 +128,7 @@ describe("backdrop/renderer", () => {
     renderer.setField(field);
     expect(gl.bufferData).toHaveBeenCalledWith(gl.ARRAY_BUFFER, field.buffer, gl.STATIC_DRAW);
     renderer.render(makeFrame());
+    expect(gl.uniform3fv).toHaveBeenCalledWith({ name: "uGlowColor" }, makeFrame().palette.glow);
     expect(gl.drawArrays).toHaveBeenCalledWith(gl.POINTS, 0, 2);
 
     gl._setLost(true);
@@ -135,6 +146,7 @@ describe("backdrop/renderer", () => {
     expect(gl.bufferData).toHaveBeenCalledWith(gl.ARRAY_BUFFER, field.buffer, gl.STATIC_DRAW);
     expect(gl.viewport).toHaveBeenCalledWith(0, 0, 1600, 1200);
     renderer.render(makeFrame());
+    expect(gl.uniform3fv).toHaveBeenCalledWith({ name: "uGlowColor" }, makeFrame().palette.glow);
     expect(gl.drawArrays).toHaveBeenCalledWith(gl.POINTS, 0, 2);
 
     const removeSpy = vi.spyOn(canvas, "removeEventListener");

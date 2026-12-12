@@ -7,12 +7,13 @@
       (() => {
         try {
           const raw = localStorage.getItem("rspi.web.appearance.v1");
-          const pref = raw ? JSON.parse(raw).theme : "system";
+          const { theme: pref, accent } = raw ? JSON.parse(raw) : {};
           const dark =
             pref === "dark" ||
             (pref !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
           const theme = dark ? "dark" : "light";
           document.documentElement.dataset.theme = theme;
+          if (typeof accent === "string") document.documentElement.dataset.accent = accent;
           document.documentElement.style.colorScheme = theme;
         } catch {}
       })();

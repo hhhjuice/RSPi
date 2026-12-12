@@ -9,6 +9,7 @@ import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, Dia
 import { GlassPanel } from "@/components/ui/glass-panel";
 import { Input } from "@/components/ui/input";
 import { PopoverMenu, type PopoverMenuItem } from "@/components/ui/popover-menu";
+import { SlidingIndicator } from "@/components/ui/sliding-indicator";
 import { cn } from "@/lib/utils";
 import { useLayoutStore } from "@/stores/layout-store";
 import { useSessionStore } from "@/stores/session-store";
@@ -81,7 +82,7 @@ export function SessionSidebar({ width, variant = "rail", onClose, onSessionPick
     const isAct = s.id === activeSessionId, isArch = Boolean(s.archived), isEdit = renamingId === s.id, mOpen = menuSid === s.id;
     const pending = isAct ? Math.max(s.state.pendingUiCount ?? 0, activePending) : (s.state.pendingUiCount ?? 0), title = displayTitle(s);
     return (
-      <div key={s.id} data-active={mOpen ? "true" : undefined} className={cn("group relative rounded-xl transition-colors duration-150", isAct ? "active-session-row" : "hover:bg-fill")}>
+      <div key={s.id} aria-current={isAct ? "true" : undefined} data-active={mOpen ? "true" : undefined} className={cn("group relative rounded-xl transition-colors duration-150", isAct ? "active-session-row" : "hover:bg-fill")}>
         {isEdit ? (
           <div className="flex h-10 items-center px-1">
             <Input autoFocus aria-label="重命名对话" value={renameDraft} onChange={(e) => setRenameDraft(e.target.value)}
@@ -120,7 +121,7 @@ export function SessionSidebar({ width, variant = "rail", onClose, onSessionPick
         <div className="flex min-w-0 items-center gap-2 text-foreground"><Earth className="text-primary" /><span className="text-lg font-semibold">RSPi</span></div>
         <div className="flex shrink-0 items-center">
           {sessions.length > 3 && !searchOpen && <Button variant="ghost" size="icon-sm" className={variant === "drawer" ? undefined : "reveal"} onClick={() => setSearchOpen(true)} aria-label="搜索对话"><Search /></Button>}
-          <Button variant="ghost" size="icon-sm" className={variant === "drawer" ? undefined : "reveal"} onClick={() => (variant === "drawer" ? onClose?.() : useLayoutStore.getState().toggleSidebar())} aria-label="收起侧边栏"><PanelLeftClose /></Button>
+          <Button variant="ghost" size="icon-sm" className={variant === "drawer" ? undefined : "reveal"} onClick={onClose ?? useLayoutStore.getState().toggleSidebar} aria-label="收起侧边栏"><PanelLeftClose /></Button>
         </div>
       </div>
 
@@ -138,7 +139,7 @@ export function SessionSidebar({ width, variant = "rail", onClose, onSessionPick
           <PopoverMenu open={projMenu} onClose={() => setProjMenu(false)} align="left" className="max-h-[60dvh] max-w-full overflow-y-auto overscroll-contain" items={projItems} />
         </div>
         <button type="button" disabled={!activeProjectId} onClick={() => { actions.startNewSession(); if (variant === "drawer") onClose?.(); }}
-          className={cn("flex h-10 w-full items-center gap-2 rounded-xl px-2 text-sm font-medium text-foreground transition-colors hover:bg-fill disabled:pointer-events-none disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 cursor-pointer", activeProjectId && !activeSessionId && "bg-fill")}>
+          className={cn("pressable flex h-10 w-full items-center gap-2 rounded-full bg-surface-solid px-3 text-sm font-medium text-foreground transition-colors hover:bg-fill-strong disabled:pointer-events-none disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 cursor-pointer", activeProjectId && !activeSessionId && "bg-fill")}>
           <Plus className="text-primary" />新建对话
         </button>
         {searchOpen && (
@@ -154,7 +155,8 @@ export function SessionSidebar({ width, variant = "rail", onClose, onSessionPick
         {query.trim() && !activeList.length && !archivedList.length ? (
           <div className="flex h-10 items-center px-2 text-sm text-muted-foreground">没有匹配的对话</div>
         ) : (
-          <div className="flex flex-col">
+          <div className="session-rows relative isolate flex flex-col">
+            <SlidingIndicator selector='[aria-current="true"]' />
             {activeList.map(renderRow)}
             {archivedList.length > 0 && (
               <div className="mt-4 flex flex-col">
@@ -170,7 +172,7 @@ export function SessionSidebar({ width, variant = "rail", onClose, onSessionPick
       </nav>
 
       <div className="shrink-0 p-2">
-        <button type="button" onClick={() => { if (variant === "drawer") onClose?.(); useLayoutStore.getState().openSettings("model"); }}
+        <button type="button" onClick={() => { if (variant === "drawer") onClose?.(); useLayoutStore.getState().openSettings(); }}
           className="flex h-10 w-full items-center gap-2 rounded-xl px-2 text-sm text-foreground transition-colors hover:bg-fill cursor-pointer">
           <Settings className="text-muted-foreground" /><span className="flex-1 text-left">偏好设置</span>
           {mcpSummary && mcpSummary.total > 0 && mcpSummary.online === 0 && <span title={`MCP 在线 0/${mcpSummary.total}`} className="mr-2 size-2 rounded-full bg-muted-foreground" />}
@@ -201,5 +203,5 @@ export function SessionSidebar({ width, variant = "rail", onClose, onSessionPick
   );
 
   if (variant === "drawer") return <aside className="flex h-full w-full flex-col select-none">{content}</aside>;
-  return <GlassPanel as="aside" style={width !== undefined ? { width } : undefined} className="animate-panel-rise flex h-full shrink-0 flex-col overflow-hidden rounded-3xl select-none">{content}</GlassPanel>;
+  return <GlassPanel as="aside" style={width !== undefined ? { width } : undefined} className="session-pane animate-panel-rise flex h-full shrink-0 flex-col overflow-hidden rounded-3xl select-none">{content}</GlassPanel>;
 }

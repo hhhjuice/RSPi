@@ -1,6 +1,7 @@
 import type { PermissionMode } from "@rspi/protocol";
 import { useEffect, useRef, useState } from "react";
 import { Check, Shield, ShieldOff } from "@/components/icons";
+import { usePopoverPresence } from "@/hooks/use-popover-presence";
 import { cn } from "@/lib/utils";
 
 export interface PermissionModeButtonProps { mode: PermissionMode; disabled?: boolean; onChange: (mode: PermissionMode) => Promise<boolean> | boolean; }
@@ -30,16 +31,17 @@ export function PermissionModeButton({ mode, disabled, onChange }: PermissionMod
     try { await onChange(next); } finally { setBusy(false); }
   };
 
+  const menu = usePopoverPresence(open);
   return (
-    <div ref={ref} className="relative">
+    <div ref={ref} className="permission-choice relative">
       <button type="button" disabled={disabled || busy} aria-haspopup="menu" aria-expanded={open} aria-label="权限模式"
         onClick={() => setOpen((o) => !o)}
         className={cn("inline-flex h-8 items-center gap-1 rounded-lg px-2 text-sm transition-colors hover:bg-fill focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-strong cursor-pointer disabled:cursor-not-allowed disabled:opacity-40",
           isYolo ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground", open && "bg-fill")}>
         <ActiveIcon /><span>{isYolo ? "YOLO 权限" : "默认权限"}</span>
       </button>
-      {open && (
-        <div role="menu" aria-label="权限模式选择" className="glass-strong animate-popover-in absolute bottom-full right-0 z-40 mb-2 w-48 rounded-2xl p-2">
+      {menu.present && (
+        <div {...menu.props} role="menu" aria-label="权限模式选择" className="glass-strong animate-popover-in absolute bottom-full right-0 z-40 mb-2 w-48 rounded-2xl p-2">
           {OPTIONS.map(({ mode: m, label, icon: Icon }) => (
             <button key={m} type="button" role="menuitemradio" aria-checked={m === mode} onClick={() => void pick(m)}
               className="flex h-10 w-full items-center gap-2 rounded-xl px-2 text-left text-sm text-foreground transition-colors hover:bg-fill focus-visible:bg-fill focus-visible:outline-none cursor-pointer">

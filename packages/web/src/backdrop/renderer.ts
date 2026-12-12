@@ -3,8 +3,12 @@ import { DEG2RAD, wrapLonDeg, type ViewportFit } from "./projection";
 import { FRAGMENT_SHADER, VERTEX_SHADER } from "./shaders";
 import { lonLatToUnitSphere, type SubsolarPoint } from "./solar";
 
-export interface BackdropPalette { land: [number, number, number]; ocean: [number, number, number]; isDark: boolean; }
-export interface RenderFrameState { driftDeg: number; subsolar: SubsolarPoint; fit: ViewportFit; dpr: number; palette: BackdropPalette; }
+type RGB = [number, number, number];
+export interface BackdropPalette { land: RGB; ocean: RGB; glow: RGB; isDark: boolean; }
+export interface RenderFrameState {
+  pointer?: { x: number; y: number; strength: number; time: number };
+  driftDeg: number; subsolar: SubsolarPoint; fit: ViewportFit; dpr: number; palette: BackdropPalette;
+}
 export interface OceanRenderer {
   readonly isWebGL: boolean;
   setField(field: ParticleField): void;
@@ -15,7 +19,7 @@ export interface OceanRenderer {
 }
 export interface CreateOceanRendererOptions { preferCanvas2D?: boolean; onContextLost?: () => void; onContextRestored?: (restored: boolean) => void; }
 
-export function parseCssColor(input: string, fallback: [number, number, number]): [number, number, number] {
+export function parseCssColor(input: string, fallback: RGB): RGB {
   const s = input.trim();
   if (s.startsWith("#")) {
     const h = s.slice(1);
@@ -27,11 +31,20 @@ export function parseCssColor(input: string, fallback: [number, number, number])
 }
 
 export function readPaletteFromDocument(isDark: boolean): BackdropPalette {
-  const fbLand: [number, number, number] = isDark ? [0.8, 0.9, 0.94] : [0.25, 0.26, 0.29];
-  const fbOcean: [number, number, number] = isDark ? [0.14, 0.28, 0.37] : [0.62, 0.64, 0.67];
-  if (typeof window === "undefined" || typeof document === "undefined") return { land: fbLand, ocean: fbOcean, isDark };
-  const st = window.getComputedStyle(document.documentElement);
-  return { land: parseCssColor(st.getPropertyValue("--particle-land"), fbLand), ocean: parseCssColor(st.getPropertyValue("--particle-ocean"), fbOcean), isDark };
+  const style = typeof document === "undefined" ? null : window.getComputedStyle(document.documentElement);
+  const read = (key: string, fallback: RGB) => parseCssColor(style?.getPropertyValue("--particle-" + key) ?? "", fallback);
+  return {
+    land: read("land", isDark ? [0.8, 0.9, 0.94] : [0.25, 0.26, 0.29]),
+    ocean: read("ocean", isDark ? [0.14, 0.28, 0.37] : [0.62, 0.64, 0.67]),
+    glow: read("glow", [0.22, 0.74, 0.97]),
+    isDark,
+  };
+}
+
+export function blendPalette(from: BackdropPalette, to: BackdropPalette, progress: number): BackdropPalette {
+  const t = progress * progress * (3 - 2 * progress);
+  const mix = (a: RGB, b: RGB) => a.map((c, i) => c + (b[i] - c) * t) as RGB;
+  return { land: mix(from.land, to.land), ocean: mix(from.ocean, to.ocean), glow: mix(from.glow, to.glow), isDark: to.isDark };
 }
 
 function createProgram(gl: WebGL2RenderingContext): WebGLProgram | null {
@@ -67,7 +80,7 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, gl: WebGL2RenderingConte
     }
     gl.bindVertexArray(null);
     program = p; vao = a; vbo = b;
-    u = Object.fromEntries(["uViewport", "uDpr", "uScale", "uYCenter", "uDriftDeg", "uSubsolarVec", "uLandColor", "uOceanColor", "uIsDark"].map((k) => [k, gl.getUniformLocation(p, k)]));
+    u = Object.fromEntries(["uViewport", "uPointer", "uWave", "uDpr", "uScale", "uYCenter", "uDriftDeg", "uSubsolarVec", "uLandColor", "uOceanColor", "uGlowColor", "uIsDark"].map((k) => [k, gl.getUniformLocation(p, k)]));
     if (lastField) { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, lastField.buffer, gl.STATIC_DRAW); gl.bindBuffer(gl.ARRAY_BUFFER, null); }
     if (lastSize) gl.viewport(0, 0, Math.max(1, Math.round(lastSize.w * lastSize.dpr)), Math.max(1, Math.round(lastSize.h * lastSize.dpr)));
     return true;
@@ -97,10 +110,13 @@ function createWebGLRenderer(canvas: HTMLCanvasElement, gl: WebGL2RenderingConte
       gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
       gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.useProgram(program); gl.bindVertexArray(vao);
+      gl.uniform2f(u.uPointer, f.pointer?.x ?? 0, f.pointer?.y ?? 0);
+      gl.uniform2f(u.uWave, f.pointer?.strength ?? 0, f.pointer?.time ?? 0);
       gl.uniform2f(u.uViewport, f.fit.width, f.fit.height); gl.uniform1f(u.uDpr, f.dpr);
       gl.uniform1f(u.uScale, f.fit.scale); gl.uniform1f(u.uYCenter, f.fit.yCenter); gl.uniform1f(u.uDriftDeg, f.driftDeg);
       gl.uniform3fv(u.uSubsolarVec, lonLatToUnitSphere(f.subsolar.lonDeg, f.subsolar.latDeg));
-      gl.uniform3fv(u.uLandColor, f.palette.land); gl.uniform3fv(u.uOceanColor, f.palette.ocean); gl.uniform1f(u.uIsDark, f.palette.isDark ? 1 : 0);
+      gl.uniform3fv(u.uLandColor, f.palette.land); gl.uniform3fv(u.uOceanColor, f.palette.ocean);
+      gl.uniform3fv(u.uGlowColor, f.palette.glow); gl.uniform1f(u.uIsDark, f.palette.isDark ? 1 : 0);
       gl.drawArrays(gl.POINTS, 0, count); gl.bindVertexArray(null);
     },
     restore,

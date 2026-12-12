@@ -9,7 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToolCatalog } from "@/hooks/use-tool-catalog";
 import { cn } from "@/lib/utils";
 import { restApi, type MemoryFile } from "@/protocol/rest";
-import type { SettingsSectionId } from "@/stores/layout-store";
+import { DEFAULT_SETTINGS_SECTION, type SettingsSectionId } from "@/stores/layout-store";
 import { useWorkspaceStore, useWorkspaceVersion } from "@/stores/workspace-store";
 import { AppearanceSettings } from "./appearance-settings";
 import { InlineChoice, SaveBar, SettingsAlert, SettingsDraftsContext, SettingsPage, usePersistedDraft } from "./settings-page";
@@ -121,7 +121,7 @@ function PermissionsSettings({ projectId }: { projectId?: string }) {
                 {activeForm.rules.map((rule, idx) => (
                   <div key={getRuleKey(rule)} className="group flex items-center gap-4">
                     <ToolPicker ariaLabel={`规则工具 ${idx + 1}`} value={rule.tool} items={toolCatalog} mcpLoading={mcpLoading} disabled={!data || busy} onChange={(tool) => updateForm((p) => ({ ...p, rules: p.rules.map((r, i) => (i === idx ? replaceRule(r, { ...r, tool }) : r)) }))} />
-                    <InlineChoice ariaLabel={`规则动作 ${idx + 1}`} className="shrink-0 gap-4" value={rule.action} options={ACTION_OPTS} disabled={!data || busy} onChange={(action) => updateForm((p) => ({ ...p, rules: p.rules.map((r, i) => (i === idx ? replaceRule(r, { ...r, action }) : r)) }))} />
+                    <InlineChoice ariaLabel={`规则动作 ${idx + 1}`} className="shrink-0" value={rule.action} options={ACTION_OPTS} disabled={!data || busy} onChange={(action) => updateForm((p) => ({ ...p, rules: p.rules.map((r, i) => (i === idx ? replaceRule(r, { ...r, action }) : r)) }))} />
                     <Button size="icon-sm" variant="ghost" className="reveal shrink-0" disabled={!data || busy} aria-label={`删除规则 ${idx + 1}`} onClick={() => updateForm((p) => ({ ...p, rules: p.rules.filter((_, i) => i !== idx) }))}><Trash2 /></Button>
                   </div>
                 ))}
@@ -175,23 +175,23 @@ export function SettingsPanel({ projectId, section, onSectionChange }: SettingsP
   const prevScope = useRef(scopeKey);
   if (prevScope.current !== scopeKey) { draftsRef.current.clear(); prevScope.current = scopeKey; }
 
-  const [internal, setInternal] = useState<SettingsSectionId>("model");
+  const [internal, setInternal] = useState<SettingsSectionId>(DEFAULT_SETTINGS_SECTION);
   const active = section ?? internal;
   const pid = projectId ?? undefined;
 
   return (
     <SettingsDraftsContext.Provider value={draftsRef.current}>
       <div className="flex h-full min-h-0 w-full min-w-0 flex-col sm:flex-row">
-        <nav aria-label="设置类别" className="flex shrink-0 gap-1 p-6 sm:w-56 sm:flex-col">
+        <nav aria-label="设置类别" className="settings-nav flex shrink-0 gap-1 overflow-auto bg-fill p-4 sm:w-52 sm:flex-col">
           {NAV_ITEMS.map(({ id, label }) => (
-            <button key={id} type="button" aria-current={active === id ? "page" : undefined} onClick={() => { setInternal(id); onSectionChange?.(id); }} className={cn("flex h-10 items-center gap-2 rounded-xl px-3 text-left text-sm transition-colors cursor-pointer", active === id ? "bg-fill font-medium text-foreground" : "text-muted-foreground hover:bg-fill hover:text-foreground")}>
+            <button key={id} type="button" aria-current={active === id ? "page" : undefined} onClick={() => { setInternal(id); onSectionChange?.(id); }} className={cn("flex h-10 shrink-0 items-center gap-2 rounded-xl px-3 text-left text-sm transition-colors cursor-pointer", active === id ? "bg-surface-solid font-medium text-foreground" : "text-muted-foreground hover:bg-fill hover:text-foreground")}>
               <span className="truncate">{label}</span>
             </button>
           ))}
         </nav>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <Suspense fallback={<div className="flex flex-1 items-center justify-center p-6 text-muted-foreground"><Loader2 className="animate-spin" aria-label="加载中" /></div>}>
-            {active === "appearance" && <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-10 pb-10"><AppearanceSettings /></div>}
+            {active === "appearance" && <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 pb-10 sm:px-10"><AppearanceSettings /></div>}
             {active === "model" && <ModelSettings key={scopeKey} projectId={pid} />}
             {active === "mcp" && <McpSettings key={scopeKey} projectId={pid} />}
             {active === "map" && <MapSettings />}

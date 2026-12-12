@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown } from "@/components/icons";
 import { CascadeMenu, type CascadeItem } from "@/components/ui/menu-sub";
 import { THINKING_LEVEL_META } from "@/lib/thinking-levels";
+import { usePopoverPresence } from "@/hooks/use-popover-presence";
 import { cn } from "@/lib/utils";
 import { restApi, type ModelListEntry, type ModelSettingsResponse } from "@/protocol/rest";
 import { useWorkspaceVersion } from "@/stores/workspace-store";
@@ -89,17 +90,18 @@ export function ModelPickerPopover({
     { id: "manage", label: "管理模型", onSelect: () => { close(); onManageModels(); } },
   ];
 
+  const menu = usePopoverPresence(open);
   return (
-    <div ref={containerRef}>
+    <div ref={containerRef} className="model-choice min-w-0">
       <button ref={triggerRef} type="button" disabled={disabled} aria-haspopup="dialog" aria-expanded={open} aria-label="选择模型与思考强度"
         onClick={() => { const next = !open; setOpen(next); if (next) setNonce((n) => n + 1); }}
-        className={cn("inline-flex h-8 max-w-[240px] items-center gap-1 rounded-lg pl-2 pr-1 text-sm text-foreground transition-colors hover:bg-fill focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-strong cursor-pointer disabled:cursor-not-allowed disabled:opacity-40", open && "bg-fill")}>
+        className={cn("inline-flex h-8 w-full max-w-[240px] items-center gap-1 rounded-lg pl-2 pr-1 text-sm text-foreground transition-colors hover:bg-fill focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-strong cursor-pointer disabled:cursor-not-allowed disabled:opacity-40", open && "bg-fill")}>
         <span className="truncate">{displayName}</span>
         {supportsThinking && effectiveThinking !== "off" && <span className="shrink-0 text-muted-foreground">{THINKING_LEVEL_META[effectiveThinking].shortLabel}</span>}
         <ChevronDown className="text-muted-foreground" />
       </button>
-      {open && (
-        <div role="dialog" aria-label="模型与思考强度" className="animate-popover-in absolute bottom-full left-0 z-40 mb-2 w-72 max-w-full">
+      {menu.present && (
+        <div {...menu.props} role="dialog" aria-label="模型与思考强度" className="animate-popover-in absolute bottom-full left-0 z-40 mb-2 w-72 max-w-full">
           <CascadeMenu aria-label="模型与思考强度菜单" items={items} submenuAlign="end" onClose={() => close(true)} />
         </div>
       )}

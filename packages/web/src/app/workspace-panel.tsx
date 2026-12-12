@@ -1,11 +1,10 @@
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense } from "react";
 import { Loader2, PanelRightClose } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { GlassPanel } from "@/components/ui/glass-panel";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DEFAULT_WORKSPACE_WIDTH } from "@/stores/layout-store";
 import { useSessionStore } from "@/stores/session-store";
-import { useWorkspaceStore } from "@/stores/workspace-store";
 
 const MapPanel = lazy(() => import("@/map/map-panel").then((m) => ({ default: m.MapPanel })));
 const PlanPanel = lazy(() => import("@/panels/plan-panel").then((m) => ({ default: m.PlanPanel })));
@@ -16,34 +15,28 @@ const tabs = [["map", "地图"], ["plan", "计划"], ["files", "文件"], ["repo
 export type WorkspaceTabId = (typeof tabs)[number][0];
 
 export interface WorkspacePanelProps {
-  width?: number; collapsed?: boolean; onCollapsedChange?: (collapsed: boolean) => void;
+  width?: number | "100%"; onClose?: () => void;
   activeTab: WorkspaceTabId; onTabChange: (tab: WorkspaceTabId) => void;
 }
 
-export function WorkspacePanel({ width = DEFAULT_WORKSPACE_WIDTH, collapsed = false, onCollapsedChange, activeTab, onTabChange }: WorkspacePanelProps) {
+export function WorkspacePanel({ width = DEFAULT_WORKSPACE_WIDTH, onClose, activeTab, onTabChange }: WorkspacePanelProps) {
   const projectId = useSessionStore((s) => s.activeProjectId);
 
-  useEffect(() => useWorkspaceStore.subscribe((next, prev) => {
-    if (next.mapRequest !== prev.mapRequest) { onCollapsedChange?.(false); onTabChange("map"); }
-  }), [onTabChange, onCollapsedChange]);
-
-  if (collapsed) return null;
-
   return (
-    <GlassPanel as="aside" style={{ width }} className="animate-panel-rise isolate flex h-full shrink-0 flex-col overflow-hidden rounded-3xl">
+    <GlassPanel as="aside" style={{ width }} className="workspace-pane animate-panel-rise isolate flex h-full shrink-0 flex-col overflow-hidden rounded-3xl">
       <Tabs value={activeTab} onValueChange={(v) => onTabChange(v as WorkspaceTabId)} className="flex min-h-0 flex-1 flex-col">
         <div className="group flex h-16 shrink-0 items-center justify-between gap-2 px-4">
-          <TabsList className="min-w-0 flex-1 overflow-x-auto">
+          <TabsList className="min-w-0 overflow-x-auto">
             {tabs.map(([id, label]) => <TabsTrigger key={id} value={id} className="whitespace-nowrap px-2">{label}</TabsTrigger>)}
           </TabsList>
-          {onCollapsedChange && (
-            <Button variant="ghost" size="icon-sm" className="reveal shrink-0" aria-label="收起工作面板" title="收起工作面板" onClick={() => onCollapsedChange(true)}>
+          {onClose && (
+            <Button variant="ghost" size="icon-sm" className={width === "100%" ? "shrink-0" : "reveal shrink-0"} aria-label="收起工作面板" title="收起工作面板" onClick={onClose}>
               <PanelRightClose />
             </Button>
           )}
         </div>
         <TabsContent key={projectId ?? "none"} value={activeTab}
-          className={activeTab === "map" ? "relative overflow-hidden bg-surface-solid" : activeTab === "report" ? "bg-surface-solid" : undefined}>
+          className={activeTab === "map" ? "relative mx-2 mb-2 overflow-hidden rounded-[20px] bg-surface-solid" : activeTab === "report" ? "bg-surface-solid" : undefined}>
           {!projectId ? (
             <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">选择一个项目</div>
           ) : (

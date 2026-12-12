@@ -51,7 +51,6 @@ const ThinkingBlock = memo(function ThinkingBlock({ thinking, isStreaming = fals
       trigger={<>
         {isStreaming ? <Loader2 className="scale-90 animate-spin text-primary" /> : <ChevronRight className={cn("scale-90 text-muted-foreground transition-transform duration-150", open && "rotate-90")} />}
         <span className="shrink-0 font-medium text-muted-foreground group-hover:text-foreground">思考过程</span>
-        {isStreaming && <span className="shrink-0 text-primary">思考中</span>}
         {!open && !isStreaming && summary && <span aria-hidden="true" className="min-w-0 flex-1 truncate text-placeholder">{summary}</span>}
       </>}>
       <div ref={previewRef} className={cn("ml-3 border-l border-border-strong py-1 pl-3 text-[13px] leading-[1.55] text-muted-foreground whitespace-pre-wrap break-words", isStreaming && "max-h-32 overflow-y-auto")}>
@@ -63,7 +62,7 @@ const ThinkingBlock = memo(function ThinkingBlock({ thinking, isStreaming = fals
 
 const ToolCallSlot = memo(function ToolCallSlot({ toolCallId, className }: { toolCallId: string; className?: string }) {
   const call = useChatStore((s) => s.toolCalls[toolCallId]);
-  return call ? <div className={className}><ToolCardHost toolCall={call} /></div> : null;
+  return call ? <div className={cn("tool-step", className)}><ToolCardHost toolCall={call} /></div> : null;
 });
 
 const isStep = (b: AssistantChatItem["blocks"][number]) => b.type === "thinking" || b.type === "toolCall";
@@ -88,7 +87,6 @@ const AssistantMessageView = memo(function AssistantMessageView({ item, classNam
             </div>
           );
         })}
-        {!item.blocks.length && item.isStreaming && <div className="inline-flex items-center gap-2 text-[13px] text-muted-foreground"><Loader2 className="scale-90 animate-spin text-primary" /><span>正在思考</span></div>}
         {item.stopReason === "aborted" && <div className={cn("text-[13px] text-muted-foreground", item.blocks.length > 0 && "mt-2")}>已停止</div>}
         {item.stopReason === "error" && !item.errorMessage && <div className={cn("flex items-center gap-2 text-[13px] text-muted-foreground", item.blocks.length > 0 && "mt-2")}><AlertCircle className="scale-90 text-destructive" /><span>执行中断</span></div>}
         {item.errorMessage && <div className={cn("flex items-start gap-2 text-[13px] text-foreground", item.blocks.length > 0 && "mt-2")}><AlertCircle className="scale-90 text-destructive" /><span className="break-words leading-[1.55]">{item.errorMessage}</span></div>}
@@ -146,7 +144,7 @@ export function MessageList({ children, readOnly = false }: MessageListProps) {
 
   return (
     <div className="relative min-h-0 flex-1">
-      <div ref={scrollerRef} onScroll={() => { const el = scrollerRef.current; if (el) setIsNearBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 80); }} className="h-full overflow-y-auto px-8 py-6">
+      <div ref={scrollerRef} onScroll={() => { const el = scrollerRef.current; if (el) setIsNearBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 80); }} className="message-stream h-full overflow-y-auto px-8 py-6">
         <div className="mx-auto flex min-h-full max-w-[720px] flex-col">
           {!items.length && !children && (
             readOnly

@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { restApi } from "@/protocol/rest";
@@ -8,6 +8,7 @@ import { useMapStore } from "@/stores/map-store";
 import { usePlanStore } from "@/stores/plan-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useUiRequestStore } from "@/stores/ui-request-store";
+import { useWorkspaceStore } from "@/stores/workspace-store";
 import { App } from "./app.js";
 
 const nowIso = () => new Date().toISOString();
@@ -62,6 +63,49 @@ describe("App Apple-style resizable workbench", () => {
 
     await user.click(screen.getByRole("button", { name: /偏好设置/ }));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "外观" })).toHaveAttribute("aria-current", "page");
+  });
+
+  test("窗口变窄时按需显示抽屉，引用文件返回对话，恢复后保留桌面布局", async () => {
+    const user = userEvent.setup();
+    const resize = (width: number) => act(() => {
+      Object.defineProperty(window, "innerWidth", { value: width, configurable: true });
+      window.dispatchEvent(new Event("resize"));
+    });
+    resize(1440);
+    useLayoutStore.getState().setWorkspaceWidth(520);
+    useSessionStore.setState({
+      projects: [{ id: "p1", name: "湿地", rootPath: "/data" }], activeProjectId: "p1",
+      activeSessionId: "s1", connectionStatus: "connected", sessionState: { status: "idle" },
+    });
+    render(<App autoBootstrap={false} />);
+    resize(900);
+    expect(screen.queryByRole("navigation", { name: "会话列表" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "地图" })).toBeVisible();
+    const sidebarTrigger = screen.getByRole("button", { name: "展开侧边栏" });
+    sidebarTrigger.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("dialog", { name: "项目与历史对话" })).toBeVisible();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(sidebarTrigger).toHaveFocus());
+
+    resize(320);
+    expect(screen.queryByRole("tab", { name: "地图" })).toBeNull();
+    const workspaceTrigger = screen.getByRole("button", { name: "展开工作面板" });
+    workspaceTrigger.focus();
+    await user.keyboard("{Enter}{Escape}");
+    await waitFor(() => expect(workspaceTrigger).toHaveFocus());
+    act(() => useWorkspaceStore.getState().showMap());
+    expect(screen.getByRole("dialog", { name: "工作面板" })).toBeVisible();
+    expect(screen.getByRole("tab", { name: "地图" })).toHaveAttribute("aria-selected", "true");
+    act(() => useWorkspaceStore.getState().insertFile("inputs/test.tif"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const input = screen.getByPlaceholderText("输入遥感分析指令");
+    expect(input).toHaveValue('"inputs/test.tif"');
+    expect(input).toHaveFocus();
+    resize(1440);
+    expect(screen.getAllByRole("separator")).toHaveLength(2);
+    expect(useLayoutStore.getState()).toMatchObject({ sidebarCollapsed: false, workspaceCollapsed: false, workspaceWidth: 520 });
   });
 
   test("欢迎舞台抽屉切换、引用项目文件与首条发送失败后保留草稿与附件重试", async () => {
@@ -224,6 +268,12 @@ describe("App Apple-style resizable workbench", () => {
     const v2 = render(<App autoBootstrap={false} />);
     const chat = within(screen.getByRole("main"));
     expect(chat.queryByRole("button", { name: "查看待审批" })).not.toBeInTheDocument();
+    expect(chat.getByRole("status")).toHaveTextContent("思考中");
+    act(() => useChatStore.setState({
+      items: [{ kind: "assistant", id: "a", timestamp: 1, isStreaming: false, blocks: [{ type: "toolCall", toolCallId: "t" }] }],
+      toolCalls: { t: { id: "t", name: "geo_view", status: "running", args: {}, argsText: "" } },
+    }));
+    expect(chat.getByRole("status")).toHaveTextContent("执行中");
     act(() => useUiRequestStore.getState().receiveRequest({ type: "extension_ui_request", id: "appr-9", method: "confirm", title: "允许执行 bash？", message: "ls" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByText("允许执行 bash？")).toBeInTheDocument();
@@ -235,6 +285,9 @@ describe("App Apple-style resizable workbench", () => {
     expect(screen.getByRole("dialog", { name: "允许执行 bash？" })).toBeVisible();
     act(() => useUiRequestStore.getState().resolveRequest("appr-9"));
     expect(chat.queryByRole("button", { name: "查看待审批" })).not.toBeInTheDocument();
+    expect(chat.getByRole("status")).toHaveTextContent("执行中");
+    act(() => useSessionStore.setState({ sessionState: { status: "idle" } }));
+    expect(chat.queryByRole("status")).toBeNull();
     v2.unmount();
 
     useSessionStore.setState({ authRequired: true, lastError: "需要有效 token" });

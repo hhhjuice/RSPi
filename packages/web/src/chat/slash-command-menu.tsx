@@ -4,14 +4,14 @@ import { cn } from "@/lib/utils";
 import type { ResolvedSlashCommand } from "./slash-commands";
 
 export interface SlashCommandMenuProps {
-  commands: readonly ResolvedSlashCommand[]; activeIndex: number;
+  closing?: boolean; commands: readonly ResolvedSlashCommand[]; activeIndex: number;
   onHighlight: (index: number) => void; onSelect: (command: ResolvedSlashCommand) => void;
   showUploadAction?: boolean; uploadDisabled?: boolean;
   onUploadClick?: () => void; onReferenceClick?: () => void; onClose?: () => void;
 }
 
 export function SlashCommandMenu({
-  commands, activeIndex, onHighlight, onSelect, showUploadAction = false, uploadDisabled = false, onUploadClick, onReferenceClick, onClose,
+  closing, commands, activeIndex, onHighlight, onSelect, showUploadAction = false, uploadDisabled = false, onUploadClick, onReferenceClick, onClose,
 }: SlashCommandMenuProps) {
   const containerRef = useRef<HTMLDivElement>(null), listRef = useRef<HTMLDivElement>(null);
 
@@ -33,7 +33,7 @@ export function SlashCommandMenu({
   );
 
   return (
-    <div ref={containerRef} role="listbox" aria-label="快捷命令列表" className="glass-strong animate-popover-in absolute inset-x-0 bottom-full z-30 mb-2 rounded-2xl p-2">
+    <div ref={containerRef} inert={closing} aria-hidden={closing} data-state={closing ? "closed" : "open"} role="listbox" aria-label="快捷命令列表" className="glass-strong animate-popover-in absolute inset-x-0 bottom-full z-30 mb-2 rounded-2xl p-2">
       {!onReferenceClick && uploadBtn}
       <div ref={listRef} className="max-h-[360px] overflow-y-auto">
         {commands.length === 0 ? (

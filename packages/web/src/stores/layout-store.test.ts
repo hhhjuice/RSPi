@@ -34,6 +34,8 @@ describe("layout-store", () => {
     s.openSettings("mcp"); expect(useLayoutStore.getState()).toMatchObject({ settingsOpen: true, settingsSection: "mcp" });
     s.setSettingsSection("map"); s.closeSettings();
     expect(useLayoutStore.getState()).toMatchObject({ settingsOpen: false, settingsSection: "map" });
+    s.openSettings();
+    expect(useLayoutStore.getState().settingsSection).toBe("appearance");
     expect(JSON.parse(window.localStorage.getItem("rspi.web.layout.v1") ?? "{}")).toMatchObject({ workspaceWidth: DEFAULT_WORKSPACE_WIDTH, sidebarWidth: DEFAULT_SIDEBAR_WIDTH });
   });
 

@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef } from "react";
+import { usePopoverPresence } from "@/hooks/use-popover-presence";
 import { cn } from "@/lib/utils";
 
 export interface PopoverMenuItem {
@@ -32,9 +33,11 @@ export function PopoverMenu({ open, onClose, items, align = "right", className }
     };
   }, [open, onClose]);
 
-  if (!open) return null;
+  const menu = usePopoverPresence(open);
+  if (!menu.present) return null;
   return (
     <div
+      {...menu.props}
       ref={ref}
       role="menu"
       className={cn(

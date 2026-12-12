@@ -1,0 +1,74 @@
+/* Main ink, optical highlight and the two particle layers share a hue, not a saturation. */
+:root, [data-accent="ocean"] {
+  --ink-light: #2563eb; --glow-light: #38bdf8; --land-light: #44566b; --water-light: #9db4cc;
+  --ink-dark: #7dd3fc; --glow-dark: #73c9ff; --land-dark: #add6ff; --water-dark: #447ba2;
+}
+[data-accent="teal"] {
+  --ink-light: #08766f; --glow-light: #28afa4; --land-light: #37635f; --water-light: #8ebdb8;
+  --ink-dark: #64d6c6; --glow-dark: #5ee6d6; --land-dark: #9bdbd0; --water-dark: #377f7b;
+}
+[data-accent="moss"] {
+  --ink-light: #487234; --glow-light: #80af58; --land-light: #506348; --water-light: #a9bda0;
+  --ink-dark: #a3d58c; --glow-dark: #b3e682; --land-dark: #bfd9af; --water-dark: #577e50;
+}
+[data-accent="amber"] {
+  --ink-light: #94600c; --glow-light: #d59a38; --land-light: #715b3a; --water-light: #c6b38e;
+  --ink-dark: #efc17a; --glow-dark: #ffce73; --land-dark: #e8cca1; --water-dark: #94703b;
+}
+[data-accent="clay"] {
+  --ink-light: #a34f39; --glow-light: #d77a58; --land-light: #765249; --water-light: #cbaaa1;
+  --ink-dark: #f0a48b; --glow-dark: #ffae91; --land-dark: #efc3b5; --water-dark: #9a6154;
+}
+[data-accent="graphite"] {
+  --ink-light: #526072; --glow-light: #8392a6; --land-light: #565b64; --water-light: #afb4bd;
+  --ink-dark: #bbc6d4; --glow-dark: #d0d8e3; --land-dark: #cbd1d9; --water-dark: #6a7481;
+}
+
+@property --primary { syntax: "<color>"; inherits: true; initial-value: #2563eb; }
+@property --rim { syntax: "<color>"; inherits: true; initial-value: #38bdf8; }
+:root {
+  --primary: var(--ink-light); --primary-hover: color-mix(in srgb, var(--primary) 85%, black);
+  --particle-land: var(--land-light); --particle-ocean: var(--water-light); --particle-glow: var(--glow-light);
+  --rim: var(--particle-glow);
+  --accent: color-mix(in srgb, var(--primary) 11%, transparent);
+  --selection-bg: color-mix(in srgb, var(--primary) 18%, transparent);
+  --sea: #f8f9fb;
+  --sea-radial: radial-gradient(ellipse at 50% 42%, #fff 4%, color-mix(in srgb, var(--rim) 3%, #fbfbfc) 60%, color-mix(in srgb, var(--primary) 6%, #f8f9fa));
+  transition: --primary 300ms ease, --rim 300ms ease;
+}
+:root[data-theme="dark"] {
+  --primary: var(--ink-dark); --primary-hover: color-mix(in srgb, var(--primary) 78%, white);
+  --particle-land: var(--land-dark); --particle-ocean: var(--water-dark); --particle-glow: var(--glow-dark);
+  --accent: color-mix(in srgb, var(--primary) 15%, transparent);
+  --selection-bg: color-mix(in srgb, var(--primary) 24%, transparent);
+  --sea: #050608;
+  --sea-radial: radial-gradient(ellipse at 50% 43%, color-mix(in srgb, var(--rim) 9%, #080a0f), color-mix(in srgb, var(--primary) 2%, #07080b) 57%, #040507);
+}
+
+.accent-options { display: grid; grid-template-columns: repeat(6, minmax(40px, 48px)); gap: 12px; max-width: 348px; }
+.accent-option {
+  --swatch: var(--ink-light);
+  position: relative; display: grid; justify-items: center; gap: 8px; cursor: pointer;
+}
+[data-theme="dark"] .accent-option { --swatch: var(--ink-dark); }
+.accent-dot {
+  display: grid; place-items: center; width: 36px; height: 36px; margin-top: 4px; border-radius: 50%;
+  color: var(--primary-foreground); background-color: var(--swatch);
+  background-image: radial-gradient(ellipse 75% 54% at 50% 0%, rgb(255 255 255 / 42%), transparent);
+  box-shadow: inset 0 1px 2px rgb(255 255 255 / 44%), inset 0 -2px 4px rgb(0 0 0 / 12%), 0 3px 9px color-mix(in srgb, var(--swatch) 20%, transparent);
+  outline: 2px solid transparent; outline-offset: 3px;
+  transition: scale 300ms var(--spring), outline-color 200ms ease;
+}
+.accent-dot > span { opacity: 0; scale: .6; transition: opacity 200ms ease, scale 300ms var(--spring); }
+.accent-name { font-size: 13px; color: var(--muted-foreground); opacity: 0; translate: 0 -4px; transition: opacity 200ms ease, translate 200ms var(--ease-out-panel); }
+.accent-option input:checked + .accent-dot { outline-color: var(--swatch); }
+.accent-option input:checked + .accent-dot > span { opacity: 1; scale: 1; }
+.accent-option input:checked ~ .accent-name { color: var(--swatch); font-weight: 500; }
+.accent-option input:focus-visible + .accent-dot { outline-color: var(--foreground); }
+.accent-option:is(:hover, :focus-within) .accent-dot { scale: 1.07; }
+.accent-option:is(:hover, :focus-within) .accent-name, .accent-option input:checked ~ .accent-name { opacity: 1; translate: none; }
+@media (hover: none) { .accent-name { opacity: 1; translate: none; } }
+@media (max-width: 399px) {
+  .accent-options { grid-template-columns: repeat(3, 48px); }
+  .accent-name { opacity: 1; translate: none; }
+}

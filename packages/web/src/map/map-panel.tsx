@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from "react";
 import { AlertCircle, ChevronDown, ChevronUp, Eye, EyeOff, Layers, Loader2, Plus, Trash2 } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
+import { SlidingIndicator } from "@/components/ui/sliding-indicator";
 import { cn } from "@/lib/utils";
 import { restApi } from "@/protocol/rest";
 import { useLayoutStore } from "@/stores/layout-store";
@@ -119,14 +120,15 @@ function mountMap(target: HTMLElement, project: string, onFrame: (f: string) => 
   return () => { if (moveTimer !== null) clearTimeout(moveTimer); ro.disconnect(); unsub(); for (const s of slots.values()) remove(s); map.setTarget(undefined); map.dispose(); };
 }
 
-function PillGroup<T extends string>({ label, options, value, disabled, pressedAttr, titleOf, onSelect }: {
-  label: string; options: ReadonlyArray<{ id: T; label: string }>; value: T; disabled?: boolean; pressedAttr?: boolean; titleOf?: (id: T) => string | undefined; onSelect: (id: T) => void;
+function PillGroup<T extends string>({ label, options, value, disabled, titleOf, onSelect }: {
+  label: string; options: ReadonlyArray<{ id: T; label: string }>; value: T; disabled?: boolean; titleOf?: (id: T) => string | undefined; onSelect: (id: T) => void;
 }) {
   return (
-    <div role="group" aria-label={label} className="glass-strong pointer-events-auto inline-flex items-center gap-1 rounded-xl p-1">
+    <div role="group" aria-label={label} className="glass-strong segments pointer-events-auto inline-flex items-center">
+      <SlidingIndicator selector='[aria-pressed="true"]' />
       {options.map((o) => (
-        <button key={o.id} type="button" disabled={disabled} aria-pressed={pressedAttr ? value === o.id : undefined} title={titleOf?.(o.id)} onClick={() => onSelect(o.id)}
-          className={cn("h-8 rounded-lg px-3 text-sm font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40", value === o.id ? "bg-fill text-foreground" : "text-muted-foreground hover:text-foreground")}>
+        <button key={o.id} type="button" disabled={disabled} aria-pressed={value === o.id} title={titleOf?.(o.id)} onClick={() => onSelect(o.id)}
+          className={cn("h-8 rounded-full px-3 text-sm font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40", value === o.id ? "text-foreground" : "text-muted-foreground hover:text-foreground")}>
           {o.label}
         </button>
       ))}
@@ -203,7 +205,7 @@ export function MapPanel({ projectId }: { projectId: string }) {
           onSelect={(id) => (id === "tianditu" && !tiandituToken ? useLayoutStore.getState().openSettings("map") : useMapStore.getState().setBasemap(id))} />
         {showStyle && (
           <PillGroup label={basemap === "osm" ? "在线地图样式" : "天地图样式"} options={STYLE_OPTS}
-            value={basemap === "osm" ? onlineStyle : tiandituStyle} disabled={frame !== world} pressedAttr
+            value={basemap === "osm" ? onlineStyle : tiandituStyle} disabled={frame !== world}
             onSelect={(id) => (basemap === "osm" ? useMapStore.getState().setOnlineStyle(id) : useMapStore.getState().setTiandituStyle(id))} />
         )}
         <div className="pointer-events-auto ml-auto flex items-center gap-2">

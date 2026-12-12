@@ -1,9 +1,10 @@
 import type { ContextUsage, PermissionMode, SlashCommandItem, ThinkingLevel } from "@rspi/protocol";
-import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState, ViewTransition } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState } from "react";
 import { ArrowUp, File as FileIcon, FileImage, ListPlus, Loader2, Plus, Square, X, Zap } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { GlassPanel } from "@/components/ui/glass-panel";
+import { usePopoverPresence } from "@/hooks/use-popover-presence";
 import { cn } from "@/lib/utils";
 import { restApi } from "@/protocol/rest";
 import { useChatStore } from "@/stores/chat-store";
@@ -54,6 +55,34 @@ export interface ComposerProps {
   onAbort: () => void;
 }
 
+function useComposerPosition(variant: ComposerProps["variant"]) {
+  const panel = useRef<HTMLElement>(null);
+  const origin = useRef<DOMRect | null>(null);
+  useLayoutEffect(() => {
+    const el = panel.current!;
+    if (!el || !window.ResizeObserver) return;
+    if (variant === "floating") {
+      const measure = () => { origin.current = el.getBoundingClientRect(); };
+      const observer = new ResizeObserver(measure);
+      observer.observe(el);
+      window.addEventListener("resize", measure);
+      return () => { observer.disconnect(); window.removeEventListener("resize", measure); };
+    }
+    const from = origin.current;
+    origin.current = null;
+    if (!from || !el.offsetWidth || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const to = el.getBoundingClientRect();
+    const dx = from.left - to.left + (from.width - to.width) / 2;
+    const dy = from.top - to.top + (from.height - to.height) / 2;
+    const flight = el.animate?.([
+      { transform: `translate(${dx}px, ${dy}px) scaleX(${from.width / to.width})` },
+      { transform: "none" },
+    ], { duration: 500, easing: "cubic-bezier(0.22, 1, 0.36, 1)" });
+    return () => flight?.cancel();
+  }, [variant]);
+  return panel;
+}
+
 export function Composer({
   variant = "docked", isRunning, disabled, projectId, sessionId, draftSessionId, focusTrigger,
   currentModel, thinkingLevel, availableThinkingLevels, permissionMode = "default", contextUsage,
@@ -64,6 +93,7 @@ export function Composer({
   const [plusOpen, setPlusOpen] = useState(false), [refOpen, setRefOpen] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0), [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(0), [files, setFiles] = useState<UploadedFile[]>([]), [visionOk, setVisionOk] = useState(false);
+  const panel = useComposerPosition(variant);
   const textareaRef = useRef<HTMLTextAreaElement>(null), fileInputRef = useRef<HTMLInputElement>(null);
   const prevTargetRef = useRef({ projectId, sessionId }), targetRev = useRef(0);
 
@@ -91,6 +121,7 @@ export function Composer({
 
   const allCommands = useMemo(() => mergeSlashCommands(slashCommands), [slashCommands]);
   const slashQuery = extractSlashQuery(text), slashOpen = !disabled && slashQuery !== null && !dismissed, menuOpen = !disabled && (plusOpen || slashOpen);
+  const menu = usePopoverPresence(menuOpen);
   const filtered = useMemo(() => (slashOpen && slashQuery !== null ? filterSlashCommands(allCommands, slashQuery) : allCommands), [allCommands, slashOpen, slashQuery]);
   useEffect(() => setActiveIdx(0), [slashQuery, plusOpen]);
   const handleCaps = useCallback((v: boolean) => setVisionOk(v), []);
@@ -157,7 +188,7 @@ export function Composer({
   const ctxPct = contextUsage?.percent ?? null, aboveWidgets = Object.entries(widgets).filter(([, w]) => w.placement !== "belowEditor");
 
   return (
-    <div className={cn("shrink-0", variant === "docked" ? "px-8 pb-6 pt-2" : "pointer-events-auto w-full")}>
+    <div className={cn("shrink-0", variant === "docked" ? "composer-docked px-6 pb-6 pt-2" : "composer-welcome pointer-events-auto w-full")}>
       <div className={cn("relative mx-auto flex flex-col gap-2", variant === "docked" && "max-w-[720px]")}>
         {aboveWidgets.length > 0 && <div className="flex flex-col gap-1 px-5">{aboveWidgets.map(([k, w]) => <p key={k} className="truncate text-sm text-muted-foreground">{w.lines.join(" · ")}</p>)}</div>}
         {(queue.steering.length > 0 || queue.followUp.length > 0) && (
@@ -169,67 +200,66 @@ export function Composer({
         {projectId && allowReferenceFiles && <ProjectReferenceDialog key={projectId} projectId={projectId} open={refOpen} onOpenChange={setRefOpen} onCloseAutoFocus={(e) => { e.preventDefault(); textareaRef.current?.focus(); }} />}
         <input ref={fileInputRef} type="file" multiple hidden aria-label="上传文件到对话" onChange={(e) => { const list = Array.from(e.target.files ?? []); e.target.value = ""; if (list.length) void handleUpload(list); }} />
 
-        <ViewTransition name="composer">
-          <GlassPanel strength="strong"
-            onDragOver={(e) => { if (!disabled && projectId) { e.preventDefault(); setDragging(true); } }} onDragLeave={() => setDragging(false)}
-            onDrop={(e) => { if (!disabled && projectId) { e.preventDefault(); setDragging(false); void handleUpload(Array.from(e.dataTransfer.files)); } }}
-            className={cn("rounded-3xl transition-[box-shadow] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] focus-within:ring-1 focus-within:ring-border-strong", dragging && "ring-2 ring-border-strong")}>
-            {(files.length > 0 || uploading > 0) && (
-              <div className="flex flex-wrap items-center gap-2 px-5 pt-4">
-                {files.map((item) => (
-                  <Badge key={item.id} variant="outline" className="max-w-[240px] pl-1 pr-1" title={item.path}>
-                    {item.image ? <FileImage className="text-muted-foreground" /> : <FileIcon className="text-muted-foreground" />}
-                    <span className="truncate">{item.name}</span>
-                    <button type="button" aria-label={`移除文件 ${item.name}`} onClick={() => setFiles((p) => p.filter((x) => x.id !== item.id))} className="flex items-center justify-center rounded-lg text-muted-foreground transition-colors hover:text-foreground cursor-pointer"><X /></button>
-                  </Badge>
-                ))}
-                {uploading > 0 && <span className="inline-flex items-center gap-1 text-sm text-muted-foreground"><Loader2 className="animate-spin" />正在上传 {uploading} 个文件</span>}
-              </div>
-            )}
-            <textarea ref={textareaRef} value={text} disabled={disabled} rows={2} onKeyDown={handleKeyDown}
-              onChange={(e) => { setDraft({ text: e.target.value }); setDismissed(false); if (plusOpen && e.target.value.startsWith("/")) setPlusOpen(false); }}
-              placeholder={disabled ? "请先添加或选择一个项目" : isRunning ? "插话或排队" : "输入遥感分析指令"}
-              className="block max-h-[180px] min-h-[48px] w-full resize-none bg-transparent px-5 pb-2 pt-3 text-[14px] leading-relaxed text-foreground placeholder:text-placeholder focus:outline-none disabled:cursor-not-allowed" />
-            <div className="@container/model-menu relative flex items-center justify-between gap-2 px-3 pb-3">
-              <div className="flex min-w-0 items-center gap-2">
-                <Button variant="ghost" size="icon-sm" disabled={disabled} aria-label={allowReferenceFiles ? "引用文件与快捷命令" : "上传文件与快捷命令"} aria-expanded={plusOpen}
-                  onMouseDown={(e) => e.preventDefault()} onClick={() => { setPlusOpen((p) => !p); setDismissed(false); }} className={cn(plusOpen && "bg-fill text-foreground")}><Plus /></Button>
-                <ModelPickerPopover disabled={disabled} currentModel={currentModel} thinkingLevel={thinkingLevel} availableThinkingLevels={availableThinkingLevels}
-                  onSelectModel={(p, m) => (onSelectModel ? onSelectModel(p, m) : false)} onSelectThinkingLevel={(l) => (onSelectThinkingLevel ? onSelectThinkingLevel(l) : false)}
-                  onManageModels={() => useLayoutStore.getState().openSettings("model")} onResolvedModelCapabilities={handleCaps} />
-                {ctxPct !== null && (
-                  <button type="button" disabled={disabled} title={`上下文 ${ctxPct.toFixed(0)}%`} onClick={() => { setDraft({ text: "/compact " }); setDismissed(true); setPlusOpen(false); textareaRef.current?.focus(); }}
-                    className={cn("inline-flex h-8 items-center gap-1 rounded-lg px-2 text-sm tabular-nums transition-colors hover:bg-fill cursor-pointer disabled:cursor-not-allowed disabled:opacity-40", ctxPct >= 75 ? "font-medium text-foreground" : "text-muted-foreground")}>
-                    <ContextRing percent={ctxPct} /><span>{ctxPct.toFixed(0)}%</span>
-                  </button>
-                )}
-                {Object.entries(statuses).map(([k, label]) => <Badge key={k} variant="secondary" className="truncate">{label}</Badge>)}
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <PermissionModeButton mode={permissionMode} disabled={disabled} onChange={(m) => (onSelectPermissionMode ? onSelectPermissionMode(m) : false)} />
-                {isRunning ? (
-                  <>
-                    {canSubmit && (
-                      <div className="flex items-center gap-1">
-                        <Button variant="ghost" size="xs" onClick={() => void executePayload(draft, "steer", files)}><Zap />插话</Button>
-                        <Button variant="ghost" size="xs" onClick={() => void executePayload(draft, "followUp", files)}><ListPlus />排队</Button>
-                      </div>
-                    )}
-                    <button type="button" aria-label="中止" onClick={onAbort} className="flex size-10 items-center justify-center rounded-full bg-foreground text-surface-solid transition-opacity hover:opacity-90 active:scale-95 cursor-pointer"><Square /></button>
-                  </>
-                ) : (
-                  <button type="button" aria-label="发送" disabled={!canSubmit} onClick={() => void executePayload(draft, undefined, files)}
-                    className={cn("flex size-10 items-center justify-center rounded-full transition-[background-color,color,opacity,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]", canSubmit ? "bg-foreground text-surface-solid hover:opacity-90 active:scale-95 cursor-pointer" : "bg-fill text-muted-foreground cursor-not-allowed")}>
-                    <ArrowUp />
-                  </button>
-                )}
-              </div>
+        <GlassPanel strength="strong" ref={panel}
+          onPointerMove={(event) => {
+            if (event.pointerType === "touch" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+            const el = event.currentTarget, box = el.getBoundingClientRect();
+            el.style.setProperty("--light-x", (event.clientX - box.left) + "px");
+            el.style.setProperty("--light-y", (event.clientY - box.top) + "px");
+          }}
+          onDragOver={(e) => { if (!disabled && projectId) { e.preventDefault(); setDragging(true); } }} onDragLeave={(e) => { if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) setDragging(false); }}
+          onDrop={(e) => { if (!disabled && projectId) { e.preventDefault(); setDragging(false); void handleUpload(Array.from(e.dataTransfer.files)); } }}
+          className={cn("command-bar rounded-3xl", dragging && "dragging")}>
+          {(files.length > 0 || uploading > 0) && (
+            <div className="flex flex-wrap items-center gap-2 px-5 pt-4">
+              {files.map((item) => (
+                <Badge key={item.id} variant="outline" className="max-w-[240px] pl-1 pr-1" title={item.path}>
+                  {item.image ? <FileImage className="text-muted-foreground" /> : <FileIcon className="text-muted-foreground" />}
+                  <span className="truncate">{item.name}</span>
+                  <button type="button" aria-label={`移除文件 ${item.name}`} onClick={() => setFiles((p) => p.filter((x) => x.id !== item.id))} className="flex items-center justify-center rounded-lg text-muted-foreground transition-colors hover:text-foreground cursor-pointer"><X /></button>
+                </Badge>
+              ))}
+              {uploading > 0 && <span className="inline-flex items-center gap-1 text-sm text-muted-foreground"><Loader2 className="animate-spin" />正在上传 {uploading} 个文件</span>}
             </div>
-          </GlassPanel>
-        </ViewTransition>
+          )}
+          <textarea ref={textareaRef} value={text} disabled={disabled} rows={2} onKeyDown={handleKeyDown}
+            onChange={(e) => { setDraft({ text: e.target.value }); setDismissed(false); if (plusOpen && e.target.value.startsWith("/")) setPlusOpen(false); }}
+            placeholder={disabled ? "请先添加或选择一个项目" : isRunning ? "插话或排队" : "输入遥感分析指令"}
+            className="block max-h-[180px] min-h-[48px] w-full resize-none bg-transparent px-5 pb-2 pt-3 text-[14px] leading-relaxed text-foreground placeholder:text-placeholder focus:outline-none disabled:cursor-not-allowed" />
+          <div className="command-tools @container/model-menu relative flex items-center justify-between gap-2 px-3 pb-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <Button variant="ghost" size="icon-sm" disabled={disabled} aria-label={allowReferenceFiles ? "引用文件与快捷命令" : "上传文件与快捷命令"} aria-expanded={plusOpen}
+                onMouseDown={(e) => e.preventDefault()} onClick={() => { setPlusOpen((p) => !p); setDismissed(false); }} className={cn(plusOpen && "bg-fill text-foreground")}><Plus /></Button>
+              <ModelPickerPopover disabled={disabled} currentModel={currentModel} thinkingLevel={thinkingLevel} availableThinkingLevels={availableThinkingLevels}
+                onSelectModel={(p, m) => (onSelectModel ? onSelectModel(p, m) : false)} onSelectThinkingLevel={(l) => (onSelectThinkingLevel ? onSelectThinkingLevel(l) : false)}
+                onManageModels={() => useLayoutStore.getState().openSettings("model")} onResolvedModelCapabilities={handleCaps} />
+              {ctxPct !== null && (
+                <button type="button" disabled={disabled} title={`上下文 ${ctxPct.toFixed(0)}%`} onClick={() => { setDraft({ text: "/compact " }); setDismissed(true); setPlusOpen(false); textareaRef.current?.focus(); }}
+                  className={cn("inline-flex h-8 items-center gap-1 rounded-lg px-2 text-sm tabular-nums transition-colors hover:bg-fill cursor-pointer disabled:cursor-not-allowed disabled:opacity-40", ctxPct >= 75 ? "font-medium text-foreground" : "text-muted-foreground")}>
+                  <ContextRing percent={ctxPct} /><span>{ctxPct.toFixed(0)}%</span>
+                </button>
+              )}
+              {Object.entries(statuses).map(([k, label]) => <Badge key={k} variant="secondary" className="truncate">{label}</Badge>)}
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <PermissionModeButton mode={permissionMode} disabled={disabled} onChange={(m) => (onSelectPermissionMode ? onSelectPermissionMode(m) : false)} />
+              {isRunning && canSubmit && (
+                <div className="queue-actions flex items-center gap-1">
+                  <Button variant="ghost" size="xs" onClick={() => void executePayload(draft, "steer", files)}><Zap />插话</Button>
+                  <Button variant="ghost" size="xs" onClick={() => void executePayload(draft, "followUp", files)}><ListPlus />排队</Button>
+                </div>
+              )}
+              <button type="button" aria-label={isRunning ? "中止" : "发送"} disabled={!isRunning && !canSubmit}
+                onClick={isRunning ? onAbort : () => void executePayload(draft, undefined, files)}
+                data-running={isRunning} className="send-control pressable relative flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-foreground text-surface-solid disabled:cursor-not-allowed disabled:bg-fill disabled:text-muted-foreground">
+                <ArrowUp /><Square />
+              </button>
+            </div>
+          </div>
+        </GlassPanel>
 
-        {menuOpen && (
-          <SlashCommandMenu commands={filtered} activeIndex={activeIdx} onHighlight={setActiveIdx} onSelect={(c) => selectCommand(c, false)}
+        {menu.present && (
+          <SlashCommandMenu closing={!menuOpen} commands={filtered} activeIndex={activeIdx} onHighlight={setActiveIdx} onSelect={(c) => selectCommand(c, false)}
             showUploadAction={plusOpen} uploadDisabled={!projectId || uploading > 0} onUploadClick={() => { setPlusOpen(false); fileInputRef.current?.click(); }}
             onReferenceClick={allowReferenceFiles && projectId ? () => { setPlusOpen(false); setRefOpen(true); } : undefined} onClose={() => setPlusOpen(false)} />
         )}
