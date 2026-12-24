@@ -52,6 +52,92 @@ class PreparationTests(unittest.TestCase):
             **kw,
         )
 
+    def test_guided_mode_requires_binding_and_compatible_service(self):
+        self.source["guided_task"] = "largest_field"
+        self.config.write_text(json.dumps(self.source), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "task_contract"):
+            self.run_prepare()
+        image = self.data / "field.png"
+        image.touch()
+        self.bound_source(image)
+        with self.assertRaisesRegex(ValueError, "compatible STAR"):
+            self.run_prepare()
+        self.assertFalse(self.workspace.exists())
+
+    def test_guided_mode_is_project_scoped(self):
+        image = self.data / "field.png"
+        image.touch()
+        self.source["guided_task"] = "  largest_field  "
+        self.source["tool_plugins"] = None
+        (self.service / "active_inspect/mcp_runtime/guided.py").touch()
+        self.bound_source(image)
+        self.run_prepare()
+        local = self.workspace / ".rspi"
+        server = json.loads((local / "mcp.json").read_text())["mcpServers"]["local-inspection"]
+        self.assertEqual(server["exposure"], "direct")
+        self.assertEqual(server["toolExposure"], {})
+        cfg = json.loads((local / "algorithm-service.json").read_text())
+        self.assertEqual(cfg["guided_task"], "largest_field")
+        self.assertEqual(cfg["allowed_image_roots"], [str(self.data)])
+        self.assertTrue(cfg["require_answer_validation"])
+        rspi_cfg = json.loads((local / "rspi.json").read_text())
+        self.assertEqual(rspi_cfg["web"]["dataRoots"], [])
+        self.assertIn("rs_submit_result", (self.workspace / ".pi/APPEND_SYSTEM.md").read_text(encoding="utf-8"))
+
+        ws_inspect = self.root / "ws-guided-inspect"
+        prepare(
+            ws_inspect,
+            self.service,
+            self.python,
+            self.config,
+            [self.data],
+            ["detector"],
+            inspect_image=True,
+        )
+        self.assertEqual(
+            json.loads((ws_inspect / ".rspi/rspi.json").read_text())["web"]["dataRoots"],
+            [str(self.data)],
+        )
+
+    def test_guided_mode_rejects_invalid_profile_task_plugins_and_road_tools(self):
+        image = self.data / "field.png"
+        image.touch()
+        (self.service / "active_inspect/mcp_runtime/guided.py").touch()
+
+        for bad_profile in ("", "   ", None):
+            self.source["guided_task"] = bad_profile
+            self.bound_source(image)
+            with self.assertRaisesRegex(ValueError, "guided_task requires a named profile"):
+                self.run_prepare()
+
+        self.source["guided_task"] = "largest_field"
+        self.bound_source(image, task_type="road_graph", constraints={})
+        with self.assertRaisesRegex(ValueError, "unsupported guided task type"):
+            self.run_prepare()
+
+        self.bound_source(image, candidate_regions=[[0, 0, 10, 10]], constraints={})
+        with self.assertRaisesRegex(ValueError, "guided_task requires a region"):
+            self.run_prepare()
+
+        self.source["tools"]["road_gap_edit"] = {"enabled": True}
+        self.bound_source(image)
+        with self.assertRaisesRegex(ValueError, "only supports local inspection"):
+            self.run_prepare(tools=["road_gap_edit"])
+        del self.source["tools"]["road_gap_edit"]
+
+        self.source["tool_plugins"] = ["active_inspect.tools.road_network"]
+        self.bound_source(image)
+        with self.assertRaisesRegex(ValueError, "only supports local inspection"):
+            self.run_prepare()
+
+        for bad_plugins in (123, ["ok", 1]):
+            self.source["tool_plugins"] = bad_plugins
+            self.bound_source(image)
+            with self.assertRaisesRegex(ValueError, "invalid tool_plugins"):
+                self.run_prepare()
+
+        self.assertFalse(self.workspace.exists())
+
     def bound_source(self, image, **overrides):
         task = {
             "image_uri": str(image),

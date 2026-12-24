@@ -8,7 +8,7 @@ import { inflateSync } from "node:zlib";
 import { getAsset, getAssetFiles, setSessionCollaborationMode } from "../../packages/core/dist/index.js";
 import { currentTask, saveTask } from "../../packages/core/dist/task-store.js";
 import registerImageInspection from "./inspect-image.mjs";
-import publishInspectionEvidence, { maskPreview } from "./publish-evidence.mjs";
+import publishInspectionEvidence, { inspectionReport, maskPreview } from "./publish-evidence.mjs";
 
 const sessionId = "0123456789abcdef0123456789abcdef";
 
@@ -320,4 +320,81 @@ test("skips registration inside subagent worker processes", (t) => {
     registerCommand: () => { registered = true; },
   });
   assert.equal(registered, false);
+});
+
+test("bound report uses only registered evidence and optional real previews", () => {
+  const report = (payload, preview, evidence = [{ tool: "detector" }]) =>
+    inspectionReport({ answer: { payload } }, "t-7", "a8", preview, evidence);
+  const empty = report({ type: "boxes", boxes: [] });
+  assert.match(empty.summary, /0 /);
+  assert.deepEqual(empty.views, []);
+  assert.deepEqual(empty.findings[0].assets, ["a8"]);
+  assert.deepEqual(report({ type: "box", bbox: [1, 2, 3, 4] }, "a9").views, ["a9"]);
+  assert.match(report({ type: "count", count: 26 }).summary, /26/);
+
+  const filtered = report({ type: "count", count: 3 }, undefined, [
+    { tool: " detector " },
+    { tool: "" },
+    { tool: "   " },
+    { tool: undefined },
+    { tool: 42 },
+    { tool: "detector" },
+  ]);
+  assert.deepEqual(filtered.methods, ["detector"]);
+
+  for (const invalid of [
+    { type: "count" },
+    { type: "count", count: Number.NaN },
+    { type: "count", count: "26" },
+    { type: "box", bbox: [] },
+    { type: "box", bbox: [1, 2, 3] },
+    { type: "box", bbox: [1, 2, 3, "4"] },
+  ]) {
+    assert.equal(report(invalid).summary, "已归档局部精查结果");
+  }
+});
+
+test("publishInspection attaches reportArgs only for completed bound runs", async (t) => {
+  const unbound = fixture(t);
+  assert.equal((await unbound.execute()).details.reportArgs, undefined);
+
+  const blankHash = fixture(t);
+  blankHash.put("run_summary.json", {
+    ...blankHash.summary,
+    task: { ...blankHash.summary.task, meta: { task_contract_sha256: "   " } },
+  });
+  assert.equal((await blankHash.execute()).details.reportArgs, undefined);
+
+  const partialBound = fixture(t);
+  partialBound.put("run_summary.json", {
+    ...partialBound.summary,
+    status: "partial",
+    task: { ...partialBound.summary.task, meta: { task_contract_sha256: "abc123" } },
+    answer: { evidence_refs: ["a001"] },
+  });
+  assert.equal((await partialBound.execute()).details.reportArgs, undefined);
+
+  const withMask = fixture(t);
+  withMask.put("a001.result.json", { action_id: "a001", status: "success" });
+  withMask.put("run_summary.json", {
+    ...withMask.summary,
+    task: { ...withMask.summary.task, meta: { task_contract_sha256: "abc123" } },
+  });
+  const maskDetails = (await withMask.execute()).details;
+  assert.equal(maskDetails.reportArgs.taskId, maskDetails.taskId);
+  assert.deepEqual(maskDetails.reportArgs.findings[0].assets, [maskDetails.evidenceAssetId]);
+  assert.deepEqual(maskDetails.reportArgs.views, [maskDetails.previewAssetId]);
+  assert.deepEqual(maskDetails.reportArgs.methods, ["sam2_segmenter"]);
+
+  const zeroBoxes = fixture(t);
+  zeroBoxes.put("run_summary.json", {
+    ...zeroBoxes.summary,
+    task: { ...zeroBoxes.summary.task, meta: { task_contract_sha256: "abc123" } },
+    answer: { payload: { type: "boxes", boxes: [] }, evidence_refs: ["a001"] },
+  });
+  const zeroDetails = (await zeroBoxes.execute()).details;
+  assert.match(zeroDetails.reportArgs.summary, /0 /);
+  assert.deepEqual(zeroDetails.reportArgs.views, []);
+  assert.deepEqual(zeroDetails.reportArgs.findings[0].assets, [zeroDetails.evidenceAssetId]);
+  assert.deepEqual(zeroDetails.reportArgs.methods, ["airplane_detector"]);
 });
