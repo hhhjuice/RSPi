@@ -1,0 +1,18 @@
+{
+  "autoEnableCodemode": false,
+  "mcpServers": {
+    "rs-example-tool": {
+      "command": "/abs/path/to/RSPi/mcp/rs-example-tool/.venv/bin/python",
+      "args": [
+        "/abs/path/to/RSPi/mcp/rs-example-tool/server.py"
+      ],
+      "cwd": "/abs/path/to/RSPi/mcp/rs-example-tool",
+      "env": {
+        "RSPI_MCP_WEIGHTS_DIR": "/abs/path/to/RSPi/mcp/rs-example-tool/weights"
+      },
+      "exposure": "deferred",
+      "timeout": 300,
+      "description": "Remote sensing algorithm MCP template (replace with concise English/Chinese keywords for tool_search)"
+    }
+  }
+}

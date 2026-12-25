@@ -11,6 +11,7 @@
 - `packages/core`：TypeBox 严格配置、`node:sqlite`（WAL）内部资产账本、伴随文件发现与权限策略
 - `packages/extensions/*`：内联扩展（`permission/assets/plan/subagent/memory/report/context/prompt`）
 - `packages/geo`：纯 TS 勘查、CRS 守卫矢量与 `geo_view` 渲染
+- `mcp/`：遥感专用算法 MCP 工具统一目录与封装管理规范（独立于核心包，模型权重经网盘分发不入库）
 - `resources/`：内置系统提示词 `SYSTEM.md` 与 `rspi init` 模板；`DESIGN.md`：前端界面设计规范；`docs/`：架构设计与归档文档；测试置于各包 `src/**/*.test.ts(x)`
 
 ## 构建、测试和开发命令

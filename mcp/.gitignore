@@ -1,0 +1,78 @@
+# RSPi 遥感算法 MCP 目录忽略规则
+# 严禁将模型权重、大体积遥感数据、虚拟环境与本地含密配置提交至 Git 仓库
+
+# 1. 权重目录：仅保留下载说明与校验清单，忽略权重本体及子目录
+**/weights/*
+!**/weights/README.md
+!**/weights/SHA256SUMS*
+!**/weights/.gitkeep
+**/checkpoints/
+
+# 2. 常见模型权重与大型二进制工件（任意子目录均生效）
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.onnx.data
+*.bin
+*.weights
+*.h5
+*.hdf5
+*.pb
+*.tflite
+*.gguf
+*.engine
+*.trt
+*.plan
+*.pkl
+*.pickle
+*.joblib
+*.npy
+*.npz
+*.mar
+
+# 3. 大体积遥感影像、压缩包与运行数据
+*.tif
+*.tiff
+*.geotiff
+*.img
+*.jp2
+*.ecw
+*.hdf
+*.nc
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.tar.bz2
+*.tar.xz
+*.7z
+*.rar
+*.parquet
+
+# 4. 独立运行环境、缓存与临时产物
+.venv/
+venv/
+env/
+.conda/
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+node_modules/
+dist/
+build/
+*.egg-info/
+outputs/
+tmp/
+*.log
+
+# 5. 本地私有配置与凭据（仓库内仅提交 *.example.* 模板）
+.env
+.env.*
+!.env.example
+*.local.json
+*.local.yaml
+*.local.yml

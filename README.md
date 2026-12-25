@@ -137,6 +137,7 @@ packages/
 ├── geo/                  # 纯 TS 栅格/矢量/CRS/视图渲染库与 geo 扩展
 └── extensions/           # 内联扩展（permission/assets/plan/subagent/memory/report/context/prompt）
 resources/                # 内置 SYSTEM.md 与 rspi init 模板（配置、内置角色）
+mcp/                      # 遥感专用算法 MCP 工具统一存放目录（权重经网盘分发，不入库）
 DESIGN.md                 # 前端界面设计规范
 docs/                     # 架构设计与归档记录
 ```
@@ -182,6 +183,7 @@ pnpm --filter @rspi/geo bench:raster /absolute/path/to/uint16.tif       # 须先
 
 ## 相关文档
 
+- [遥感算法 MCP 统一管理指南](./mcp/README.md)
 - [可选场景示例 · 主动局部精查与外部 MCP 接入](./examples/local-inspection/README.md)
 - [全局架构设计](./docs/architecture.md)
 - [前端界面设计规范](./DESIGN.md)
