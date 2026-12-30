@@ -2,7 +2,7 @@
 
 > 本文件只登记已收到权重的下载入口、已知文件名、大小与 SHA-256。权重本体、压缩包与模型文件**不入库**。各算法 MCP 正式接入后，仍应按 [`README.md`](./README.md) 第 3 节，把对应条目写入 `mcp/<tool-name>/weights/README.md`。
 
-当前 `mcp/` 尚未收录可运行的算法 MCP 封装。三份已收到的权重现同时托管在 ModelScope 数据集，百度网盘分享仍作为备用下载源。
+已接入的服务见 [MCP 工具清单](./README.md#7-已收录算法工具清单)。三份权重均托管在 ModelScope 数据集，百度网盘分享作为备用下载源。
 
 ## ModelScope 数据集
 
@@ -44,7 +44,7 @@ MODELSCOPE_DOMAIN=www.modelscope.ai modelscope download --dataset gky03178/RSPi-
 - **百度网盘（备用）**：https://pan.baidu.com/s/1cXyEX2LBeTWJLU8UKBQvaA?pwd=nh1v
 - **提取码**：`nh1v`
 
-该分享对应仓库内 [主动局部精查示例](../examples/local-inspection/README.md) 所需的外部算法权重。示例本身不附带权重文件。
+独立服务的安装与校验步骤见 [主动局部精查权重说明](./rs-local-inspection/weights/README.md)。[主动局部精查示例](../examples/local-inspection/README.md) 也使用这些外部权重。
 
 ---
 

@@ -157,6 +157,7 @@ pnpm rspi doctor
 | 目录名 | 算法能力 | 传输方式 | 运行环境 | 权重与网盘指引 | 维护方 |
 | --- | --- | --- | --- | --- | --- |
 | [scene-router](./scene-router/README.md) | Scene C 统一调度，按问题处理建筑等 17 类变化检测与统计 | stdio | Python 3.11 及独立算法环境 | [53 项交付权重](./scene-router/weights/README.md) | 变化复核小组 |
+| [rs-local-inspection](./rs-local-inspection/README.md) | 主动局部精查、船舶与飞机检测、分割、计数、空间筛选和证据复核 | stdio | Windows x64 / Linux x86_64、Python 3.11、支持 CPU 本地推理 | [权重与校验](./rs-local-inspection/weights/README.md) | 主动局部精查组 |
 
 已收到的权重（主动局部精查、变化复核小组、建筑组）见 [`WEIGHTS.md`](./WEIGHTS.md)。主下载入口为公开的 ModelScope 数据集 [`gky03178/RSPi-weights`](https://www.modelscope.ai/datasets/gky03178/RSPi-weights)，无需登录即可下载；百度网盘链接作为备用源。该清单只保存链接与已知元数据，不代表对应 MCP 服务已接入本目录。
 

@@ -1,0 +1,25 @@
+{
+  "autoEnableCodemode": false,
+  "mcpServers": {
+    "rs-local-inspection": {
+      "command": "/abs/path/to/RSPi/mcp/rs-local-inspection/.venv/bin/python",
+      "args": [
+        "-B",
+        "-s",
+        "/abs/path/to/RSPi/mcp/rs-local-inspection/server.py"
+      ],
+      "cwd": "/abs/path/to/RSPi/mcp/rs-local-inspection",
+      "env": {
+        "RSPI_INSPECTION_INPUT_DIR": "/abs/path/to/project/inputs",
+        "RSPI_INSPECTION_OUTPUT_DIR": "/abs/path/to/project/outputs/local-inspection",
+        "RSPI_MCP_WEIGHTS_DIR": "/abs/path/to/RSPi/mcp/rs-local-inspection/weights"
+      },
+      "exposure": "deferred",
+      "toolExposure": {
+        "rs_inspection_start": "direct"
+      },
+      "timeout": 300,
+      "description": "主动局部精查，支持影像裁剪、船舶与飞机旋转框检测、分割、计数、空间筛选及证据复核。先查询 rs_algorithm_catalog。"
+    }
+  }
+}
