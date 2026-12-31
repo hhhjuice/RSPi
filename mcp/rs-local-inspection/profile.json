@@ -1,0 +1,109 @@
+{
+  "tools": {
+    "airplane_detector": {
+      "enabled": true,
+      "device": "cpu",
+      "imgsz": 960
+    },
+    "grounding_dino_detector": {
+      "enabled": true,
+      "device": "cpu"
+    },
+    "ship_obb_detector": {
+      "enabled": true,
+      "model_sha256": "2a347261a61148bd0f88908027ef4beef74a47246b07ae82cef001bb4a4f6886",
+      "device": "cpu",
+      "imgsz": 1024
+    },
+    "rd_dota_obb_detector": {
+      "enabled": true,
+      "model_sha256": "2a347261a61148bd0f88908027ef4beef74a47246b07ae82cef001bb4a4f6886",
+      "device": "cpu",
+      "imgsz": 1024,
+      "target_class": "plane",
+      "target_label": "airplane"
+    },
+    "remoteclip_roi_ranker": {
+      "enabled": true,
+      "model_name": "ViT-B-32",
+      "device": "cpu"
+    },
+    "image_slicing": {
+      "enabled": true
+    },
+    "vlm_observe": {
+      "enabled": true,
+      "kind": "qwen",
+      "model": "Qwen3-VL-8B-Instruct",
+      "max_side": 960,
+      "max_tokens": 256,
+      "timeout_s": 90
+    },
+    "sam2_segmenter": {
+      "enabled": true,
+      "model_cfg": "configs/sam2.1/sam2.1_hiera_t.yaml",
+      "device": "cpu",
+      "max_prompts": 3
+    },
+    "uncertainty_roi_ranker": {
+      "enabled": true
+    },
+    "detection_consensus": {
+      "enabled": true
+    },
+    "detection_fusion": {
+      "enabled": true
+    },
+    "spatial_object_select": {
+      "enabled": true
+    },
+    "spatial_group": {
+      "enabled": true
+    },
+    "spatial_sort": {
+      "enabled": true
+    },
+    "spatial_filter": {
+      "enabled": true
+    },
+    "spatial_subset": {
+      "enabled": true
+    },
+    "candidate_overlay": {
+      "enabled": true
+    }
+  },
+  "pricing": {
+    "per_call_cu": {
+      "spatial_object_select": 1.0,
+      "detection_consensus": 1.0,
+      "spatial_group": 1.0,
+      "spatial_sort": 1.0,
+      "spatial_filter": 1.0,
+      "spatial_subset": 1.0,
+      "candidate_overlay": 1.0
+    }
+  },
+  "tool_providers": {
+    "airplane_detector": "yolo",
+    "grounding_dino_detector": "grounding",
+    "remoteclip_roi_ranker": "remoteclip",
+    "sam2_segmenter": "sam2",
+    "vlm_observe": "qwen",
+    "ship_obb_detector": "yolo",
+    "rd_dota_obb_detector": "yolo"
+  },
+  "tool_plugins": [
+    "inspection_backend.tools.spatial_select",
+    "inspection_backend.tools.detection_consensus",
+    "inspection_backend.tools.ship_obb",
+    "inspection_backend.tools.rd_dota_obb",
+    "inspection_spatial.spatial_ops",
+    "inspection_spatial.numbered"
+  ],
+  "inspection_library_v2": true,
+  "enable_region_detection": true,
+  "worker_timeout_s": 150,
+  "require_answer_validation": true,
+  "response_mode": "compact"
+}

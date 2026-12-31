@@ -1,0 +1,1246 @@
+[
+  {
+    "name": "rs_inspection_start",
+    "description": "主动局部精查入口。可按文件名直接检查授权影像中的飞机、船舶，支持定位、目标检测、计数、空间筛选和复核。输入目录独立于工作台资产列表，asset_list 为空时也可用用户给出的文件名启动，无需先运行命令查找。用返回的 session_id 取证，再通过 rs_inspection_validate_answer 和 rs_inspection_finish 提交结果。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "image_path": {
+          "type": "string",
+          "description": "相对于已配置输入目录的路径，例如用户提到的文件名 scene.png。也可传授权目录下的绝对路径。"
+        },
+        "region": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 4,
+          "maxItems": 4,
+          "description": "原图坐标 [x0,y0,x1,y1]，用户指定范围时必须原样传入，省略代表整幅图。"
+        },
+        "question": {
+          "type": "string"
+        },
+        "task_type": {
+          "type": "string",
+          "description": "统计数量用 counting，按条件定位单个目标用 single_object_box，检查是否存在或定位区域内所有目标用 region_detection。",
+          "enum": [
+            "counting",
+            "single_object_box",
+            "region_detection"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "description": "目标类别。飞机用 airplane（兼容 plane），船舶用 ship。开放词汇检测使用与检测结果一致的类别名。"
+        },
+        "constraints": {
+          "type": "object",
+          "properties": {
+            "grid_cells": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                },
+                "minItems": 4,
+                "maxItems": 4
+              }
+            },
+            "crop_regions": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                },
+                "minItems": 4,
+                "maxItems": 4
+              }
+            },
+            "mask_must_not_touch_boundary": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "budgets": {
+          "type": "object",
+          "description": "可选。未指定预算时请省略此字段，默认 40 步、200 CU、30000000 处理像素。参数上限不是推荐预算。",
+          "properties": {
+            "max_steps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "max_cu": {
+              "type": "number",
+              "minimum": 1,
+              "maximum": 10000
+            },
+            "max_pixels": {
+              "type": "number",
+              "minimum": 1,
+              "maximum": 1000000000
+            }
+          },
+          "required": [
+            "max_steps",
+            "max_cu",
+            "max_pixels"
+          ],
+          "additionalProperties": false
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "可选的调用说明，不改变任务范围或校验要求。"
+        }
+      },
+      "required": [
+        "image_path"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rs_inspection_status",
+    "description": "查看预算、证据与检查状态。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "可选的调用说明，不改变任务范围或校验要求。"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rs_inspection_validate_answer",
+    "description": "提交前校验答案与证据。单目标用 box 和整数 bbox，区域检测用 boxes 和候选 ID，计数用 count 和合并总数。valid=false 时按 issues 修正后重试。通过后用 validation_id 调用 rs_inspection_finish。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "answer": {
+          "type": "object",
+          "description": "单目标传 {\"type\":\"box\",\"bbox\":[x0,y0,x1,y1]}，原图整数像素，左上向下取整、右下向上取整。区域检测传 {\"type\":\"boxes\",\"shape\":\"OBB\",\"candidate_ids\":[\"a002:d0\"]}，按实际回执替换编号，水平框用 HBB，零检出时省略 candidate_ids。计数传 {\"type\":\"count\",\"count\":N}，N 为合并回执中的 total_count。"
+        },
+        "evidence_refs": {
+          "type": "array",
+          "description": "原始检测动作编号列表，计数时引用合并动作编号。填写动作编号而非候选 ID 或文件路径。",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "可选的检查说明，仅写入核验记录。"
+        }
+      },
+      "required": [
+        "session_id",
+        "answer",
+        "evidence_refs"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rs_inspection_result",
+    "description": "按会话与动作读取已保存结果的分页明细；不重新推理，不接收任意文件路径。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "action_id": {
+          "type": "string"
+        },
+        "section": {
+          "type": "string",
+          "enum": [
+            "metadata",
+            "detections",
+            "segments",
+            "objects",
+            "ranked_rois"
+          ]
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "可选的调用说明，不改变任务范围或校验要求。"
+        }
+      },
+      "required": [
+        "session_id",
+        "action_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rs_inspection_finish",
+    "description": "先预校验成功，再仅传 session_id 和 validation_id。确认 status=completed 才算提交成功。validation_required 时会话仍开放，需修正并重试。显式 allow_partial=true 可保存部分结果。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "answer": {
+          "type": "object",
+          "description": "计数任务传 {\"type\":\"count\",\"count\":N}，N 为合并回执中的 total_count，evidence_refs 引用合并动作编号。定位任务传对应的 box 或 boxes 答案。"
+        },
+        "evidence_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "explanation": {
+          "type": "string"
+        },
+        "allow_partial": {
+          "type": "boolean",
+          "description": "默认 false。仅在明确要求放弃未完成任务时使用。校验失败请修正后重试。"
+        },
+        "validation_id": {
+          "type": "string",
+          "description": "仅用成功预校验返回的 validation_id，不可传动作编号。使用时省略 answer、evidence_refs 和 allow_partial。"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "可选的调用说明，不改变任务范围或校验要求。"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rs_algorithm_catalog",
+    "description": "按功能模块查看已配置的推理算法、参数和环境。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "可选的调用说明，不改变任务范围或校验要求。"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rs_airplane_detector",
+    "description": "飞机候选检测器（本地 YOLO）。输入一次裁剪，输出已回填原图坐标的候选框与分数。 前置条件：input_action_id 必须引用一次成功的裁剪；权重与类别表必须存在 限制：只找飞机候选，不判断机型（A220 等由视觉观察判断）；整窗大图会被缩放到 imgsz，小目标易漏；tile 切片保持分辨率但按子调用与含重叠像素计费",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "input_action_id": {
+          "type": "string",
+          "description": "裁剪动作 id"
+        },
+        "conf": {
+          "type": "number",
+          "description": "置信度阈值 (0,1)，默认 0.25"
+        },
+        "tile": {
+          "type": "integer",
+          "description": "0=整窗；或 >=64 的切片边长"
+        },
+        "tile_overlap": {
+          "type": "integer",
+          "description": "切片重叠像素，0<=overlap<tile"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "count_review": {
+          "type": "boolean",
+          "description": "仅飞机计数任务。默认在预算足够、最多4块、含重叠不超过200万原始像素时每块增加4次推理，对亮暗和不同尺度复核。false 关闭。"
+        }
+      },
+      "required": [
+        "session_id",
+        "input_action_id"
+      ]
+    }
+  },
+  {
+    "name": "rs_candidate_overlay",
+    "description": "在检测窗口绘制候选外接框和编号。可用 vlm_observe 查看本动作图像。marks 给出编号与 candidate_id 的对应。 前置条件：本会话单一来源的非空真实检测或空间结果。 限制：最多200个编号，编号不是位置顺序。标注图仅供观察，不能当作原始检测证据。",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "input_action_id"
+      ],
+      "properties": {
+        "input_action_id": {
+          "type": "string",
+          "pattern": "^a[0-9]+$"
+        },
+        "context_px": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "在检测窗口四边额外显示的原图像素，默认0，不新增检测。"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "rs_detection_consensus",
+    "description": "对同类别、不同检测器高度重合的原始候选做保守框融合，输出可供分割引用的候选和原始来源。 前置条件：anchor_id 引用一个真实候选，detection_action_ids 引用同会话的原始检测结果。 限制：只融合与锚框高重叠的同类候选，保留输入图像坐标。源分数仅供追溯。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "anchor_id": {
+          "type": "string"
+        },
+        "detection_action_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2,
+          "maxItems": 8,
+          "uniqueItems": true
+        },
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "anchor_id",
+        "detection_action_ids"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rs_detection_fusion",
+    "description": "对一个或多个检测结果执行 Soft-NMS、WBF、NMM 或 DBSCAN，输出原图坐标下的融合对象。 前置条件：input_action_ids 必须引用成功并包含 detection_sets 的检测动作 限制：仅处理同标签矩形框；DBSCAN 使用归一化中心距离，NMM/WBF 聚合坐标，所有方法均不替代语义核验。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "input_action_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "method": {
+          "type": "string",
+          "enum": [
+            "soft_nms",
+            "wbf",
+            "nmm",
+            "dbscan"
+          ]
+        },
+        "iou_threshold": {
+          "type": "number"
+        },
+        "score_threshold": {
+          "type": "number"
+        },
+        "soft_nms_method": {
+          "type": "string",
+          "enum": [
+            "linear",
+            "gaussian",
+            "hard"
+          ]
+        },
+        "sigma": {
+          "type": "number"
+        },
+        "confidence_type": {
+          "type": "string",
+          "enum": [
+            "avg",
+            "max"
+          ]
+        },
+        "dbscan_eps": {
+          "type": "number"
+        },
+        "dbscan_min_samples": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "label": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "input_action_ids",
+        "method"
+      ]
+    }
+  },
+  {
+    "name": "rs_grounding_dino_detector",
+    "description": "Grounding DINO 开放词汇检测器。输入裁剪和文本提示，输出候选框、文本标签与分数。 前置条件：input_action_id 必须引用成功裁剪；model_path 指向本地或已缓存模型 限制：结果依赖文本提示和阈值；只生成候选，不替代后续证据核验与检测框融合",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "input_action_id": {
+          "type": "string",
+          "description": "裁剪动作 id"
+        },
+        "prompt": {
+          "type": "string",
+          "description": "开放词汇提示，例如 airplane. hangar."
+        },
+        "box_threshold": {
+          "type": "number",
+          "description": "候选框阈值 (0,1)，默认 0.25"
+        },
+        "text_threshold": {
+          "type": "number",
+          "description": "文本匹配阈值 (0,1)，默认 0.25"
+        },
+        "tile": {
+          "type": "integer",
+          "description": "0=整窗；或 >=64 的切片边长"
+        },
+        "tile_overlap": {
+          "type": "integer",
+          "description": "切片重叠像素"
+        },
+        "max_detections": {
+          "type": "integer",
+          "description": "按分数保留的最大候选数，默认 100"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "input_action_id",
+        "prompt"
+      ]
+    }
+  },
+  {
+    "name": "rs_image_slicing",
+    "description": "使用 SAHI 式重叠窗口或多尺度窗口切分原图/ROI，保存切片并返回坐标清单。 前置条件：切片尺寸为正整数，重叠率位于 [0,1)，ROI 使用原图整数坐标 限制：只负责切片，不执行目标检测；max_tiles 默认限制为 256",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "enum": [
+            "sahi",
+            "multiscale"
+          ],
+          "description": "切片方式，默认 sahi"
+        },
+        "roi": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "可选的原图 ROI；省略时切分整幅影像"
+        },
+        "tile_size": {
+          "type": "integer",
+          "description": "sahi 模式的方形切片边长，默认 512"
+        },
+        "tile_sizes": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "multiscale 模式的切片边长数组，默认 [256,512,1024]"
+        },
+        "overlap_ratio": {
+          "type": "number",
+          "minimum": 0.0,
+          "exclusiveMaximum": 1.0,
+          "description": "相邻切片重叠比例，默认 0.2"
+        },
+        "max_tiles": {
+          "type": "integer",
+          "description": "最大切片数，默认 256"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ]
+    }
+  },
+  {
+    "name": "rs_merge_count",
+    "description": "密集分块船检请引用检测动作取 total_count，包含超出候选展示上限的计数框。把多次检测统一到原图坐标并去重计数。密集停机坪可用 view_median 比较整窗、重叠切片和 DOTA 三个去重计数。 前置条件：input_action_ids 必须引用成功的检测动作（detection_sets） 限制：合并规则：IoU / 切边包含 / 同线相邻碎片 / 嵌套观察跨尺度；相邻独立对象可能漏并或误并（见设计文档）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "input_action_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "view_median": {
+          "type": "boolean",
+          "default": false,
+            "description": "限同一次裁剪的飞机整窗、重叠分块和 DOTA 整窗，分别计数，选中位数对应的真实对象列表。view_comparison 同时提供并集数和存在位置分歧的候选，供核对漏检或重复。"
+        },
+        "nms_iou": {
+          "type": "number"
+        },
+        "contain_ratio": {
+          "type": "number"
+        },
+        "edge_px": {
+          "type": "number"
+        },
+        "adjacent_overlap": {
+          "type": "number"
+        },
+        "label": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "input_action_ids"
+      ]
+    }
+  },
+  {
+    "name": "rs_overview",
+    "description": "生成等比缩小的概览图（长边<=max_side，不拉伸）。供内部流程或随后的视觉观察使用。 前置条件：roi（可选）必须在影像范围内 限制：降采样观察不等于原生分辨率检查；缩小后的小目标信息已丢失",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "max_side": {
+          "type": "integer",
+          "description": "长边像素上限，默认 1024"
+        },
+        "roi": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "可选：只对某个区域生成概览"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ]
+    }
+  },
+  {
+    "name": "rs_rd_dota_obb_detector",
+    "description": "Detect airplane in a crop. The configured DOTA class is plane. Returns oriented bounding boxes. Cite this detector receipt to submit the task boxes. 前置条件：input_action_id 引用本会话成功的图像动作，配置需要本地 DOTA OBB 权重与校验哈希。 限制：Returns original oriented corners and their horizontal envelope. The task fixes the detector class.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "input_action_id": {
+          "type": "string"
+        },
+        "conf": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 1,
+          "default": 0.25
+        },
+        "max_detections": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 25
+        },
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "input_action_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rs_remoteclip_roi_ranker",
+    "description": "使用 RemoteCLIP 对已产出的候选区域图像与文本查询进行相似度排序。 前置条件：input_action_ids 必须引用成功的图像动作；模型路径必须已配置。 限制：只排序传入的候选图像，不自动裁剪、检测、分割或生成新的 ROI。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "input_action_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "候选区域图像对应的动作 id 数组"
+        },
+        "query": {
+          "type": "string",
+          "description": "用于筛选候选区域的文本查询"
+        },
+        "top_k": {
+          "type": "integer",
+          "description": "返回前 k 个候选，默认返回全部"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "input_action_ids",
+        "query"
+      ]
+    }
+  },
+  {
+    "name": "rs_roi_crop",
+    "description": "从原图裁剪一个区域（原生分辨率，不缩放），返回裁剪图与坐标变换。 前置条件：roi 必须是影像范围内的整数坐标（左闭右开） 限制：获取裁剪图不等于已检查；没有目标检出能力",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "roi": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "[x0,y0,x1,y1] 原图像素，左闭右开"
+        },
+        "context_px": {
+          "type": "integer",
+          "description": "四周附加的上下文像素，默认 0"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "roi"
+      ]
+    }
+  },
+  {
+    "name": "rs_sam2_segmenter",
+    "description": "SAM2 框提示分割器。可接收显式候选框，或显式引用一次检测结果中的候选框，输出掩膜 RLE、面积、边界框与分数。 前置条件：input_action_id 必须引用成功的图像；boxes、candidate_id 或 detection_action_id 至少提供一个；model_path 与 model_cfg 必须显式配置 限制：只按调用时提供或引用的候选框细化轮廓，不自动调用检测器，不负责发现目标或判断类别；掩膜质量依赖提示框质量",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "input_action_id": {
+          "type": "string",
+          "description": "裁剪动作 id"
+        },
+        "candidate_id": {
+          "type": "string",
+          "description": "精确检测候选 ID，如 a002:d0；可在完整覆盖该目标的新裁剪上复检"
+        },
+        "boxes": {
+          "type": "array",
+          "description": "可选：裁剪图局部坐标框列表 [x1,y1,x2,y2]",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 4,
+            "maxItems": 4
+          },
+          "minItems": 1
+        },
+        "detection_action_id": {
+          "type": "string",
+          "description": "可选：显式引用已完成检测动作中的候选框，不会自动触发检测或分割"
+        },
+        "min_score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "仅筛选引用检测框的最低置信度，默认 0"
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "仅保留这些检测类别，不影响显式 boxes"
+        },
+        "max_prompts": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "本次最多使用的提示框总数，不得超过工具配置上限"
+        },
+        "multimask_output": {
+          "type": "boolean",
+          "description": "每个提示框是否保留多个候选掩膜，默认 false"
+        },
+        "max_masks": {
+          "type": "integer",
+          "description": "按分数保留的最大掩膜数，默认 64"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "input_action_id"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "boxes"
+          ]
+        },
+        {
+          "required": [
+            "candidate_id"
+          ]
+        },
+        {
+          "required": [
+            "detection_action_id"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "rs_select_tile",
+    "description": "选择 image_slicing 的一张现有切片，返回可交给检测或观察的图像动作引用。 前置条件：input_action_id 引用成功的 image_slicing；index 必须存在 限制：只创建文件引用，不重裁剪；切片生成费用已在 image_slicing 计入",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "input_action_id": {
+          "type": "string"
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "input_action_id",
+        "index"
+      ]
+    }
+  },
+  {
+    "name": "rs_ship_obb_detector",
+    "description": "在原始遥感图像窗口检测船舶并返回像素旋转框。定位用 refine_hulls=true。密集计数可同时显式开启 dense、refine_hulls、zoom_review，按块计费，完整总数用 rs_merge_count。大图可能需要数百次推理。候选编号只覆盖 max_detections 个框。核对弱框的真实分数、视角支持和岸线干扰。前置条件为本会话成功的图像动作和本地 DOTA OBB 权重。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "input_action_id": {
+          "type": "string"
+        },
+        "zoom_review": {
+          "type": "boolean",
+          "default": false,
+          "description": "原生窗口需 refine_hulls=true。常规定位增加最多四次复查。同时显式传 dense=true 切换至高预算分块计数。"
+        },
+        "recover_weak": {
+          "type": "boolean",
+          "default": true,
+          "description": "常规定位复核多视角弱框。分块计数在彩色大图上可增加最多 256 次居中复查，关闭可省去这部分开销。"
+        },
+        "shoreline": {
+          "type": "boolean",
+          "default": true,
+          "description": "常规定位空结果时检查水面、码头方向和船体反光。该开关不控制分块计数的岸线过滤。"
+        },
+        "stable_grid": {
+          "type": "boolean",
+          "default": true,
+          "description": "常规船体细化时使用两组错位网格，密集分块计数使用独立分块方案。"
+        },
+        "refine_hulls": {
+          "type": "boolean",
+          "default": false,
+          "description": "船体方向与像素复查。常规定位使用原图稳定网格。密集分块计数须另显式开启 dense 和 zoom_review。"
+        },
+        "dense": {
+          "type": "boolean",
+          "default": false,
+          "description": "单独开启时做方向复查。同时开启 refine_hulls、zoom_review 且使用原生裁剪时启用密集分块计数。"
+        },
+        "conf": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 1,
+          "default": 0.25
+        },
+        "max_detections": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 25,
+          "description": "最多返回的可选候选数。密集分块模式超出上限的框仅用于 rs_merge_count 的完整总数 total_count。"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "input_action_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rs_spatial_filter",
+    "description": "按原图像素筛选中心满足全部坐标范围的候选。x_min 等含等号，roi 为左闭右开。至少给一个条件。 前置条件：input_action_id 引用本会话单次真实检测或空间动作。按原图外接框中心计算，左上为原点。 限制：不新增检测。输出 root_id 为检测证据，candidate_ids 为有序子集。空筛选不等于零检出。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "input_action_id": {
+          "type": "string",
+          "pattern": "^a[0-9]+$",
+          "description": "检测或空间动作编号"
+        },
+        "group_index": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "仅直接引用 spatial_group 时可传，从1开始。排序、筛选后不沿用旧组号"
+        },
+        "roi": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "integer"
+          }
+        },
+        "x_min": {
+          "type": "number"
+        },
+        "x_max": {
+          "type": "number"
+        },
+        "y_min": {
+          "type": "number"
+        },
+        "y_max": {
+          "type": "number"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "input_action_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rs_spatial_group",
+    "description": "rows 按 y 分行，columns 按 x 分列，可用 angle_deg 旋转投影轴。指定 gap_px 为相邻投影点最大间隔，超过则另起组。行从上到下，列从左到右。 前置条件：input_action_id 引用本会话单次真实检测或空间动作。按原图外接框中心计算，左上为原点。 限制：不新增检测。输出 root_id 为检测证据，candidate_ids 为有序子集。空筛选不等于零检出。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "input_action_id": {
+          "type": "string",
+          "pattern": "^a[0-9]+$",
+          "description": "检测或空间动作编号"
+        },
+        "group_index": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "仅直接引用 spatial_group 时可传，从1开始。排序、筛选后不沿用旧组号"
+        },
+        "axis": {
+          "type": "string",
+          "enum": [
+            "rows",
+            "columns"
+          ]
+        },
+        "gap_px": {
+          "type": "number",
+          "minimum": 0
+        },
+        "angle_deg": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180,
+          "description": "原图 x 轴顺时针旋转度数，默认0"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "input_action_id",
+        "axis",
+        "gap_px"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rs_spatial_object_select",
+    "description": "在真实检测候选中按中心横坐标最左/最右、检测框面积最大或距给定原图点最近选择一个对象，返回精确候选ID和原图框。 前置条件：input_action_ids 引用本会话成功的检测；nearest 需要原图 reference_point。 限制：仅在传入的已观察候选内比较；最大指检测框面积；不证明完整召回、机型或真实物理面积。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "input_action_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true
+        },
+        "criterion": {
+          "type": "string",
+          "enum": [
+            "leftmost",
+            "rightmost",
+            "largest",
+            "nearest"
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "reference_point": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "region": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "input_action_ids",
+        "criterion"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rs_spatial_sort",
+    "description": "按当前候选中心沿指定方向排序，可指定旋转轴。limit 从排序首项起截取。并列时保持输入顺序。 前置条件：input_action_id 引用本会话单次真实检测或空间动作。按原图外接框中心计算，左上为原点。 限制：不新增检测。输出 root_id 为检测证据，candidate_ids 为有序子集。空筛选不等于零检出。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "input_action_id": {
+          "type": "string",
+          "pattern": "^a[0-9]+$",
+          "description": "检测或空间动作编号"
+        },
+        "group_index": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "仅直接引用 spatial_group 时可传，从1开始。排序、筛选后不沿用旧组号"
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "left_to_right",
+            "right_to_left",
+            "top_to_bottom",
+            "bottom_to_top"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "angle_deg": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180,
+          "description": "原图 x 轴顺时针旋转度数，默认0"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "input_action_id",
+        "direction"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rs_spatial_subset",
+    "description": "取候选子集。按已有顺序取 start 到 end（从1开始，含两端），或明确指定 candidate_ids。可单独指定 group_index。 前置条件：input_action_id 引用本会话单次真实检测或空间动作。按原图外接框中心计算，左上为原点。 限制：不新增检测。输出 root_id 为检测证据，candidate_ids 为有序子集。空筛选不等于零检出。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "input_action_id": {
+          "type": "string",
+          "pattern": "^a[0-9]+$",
+          "description": "检测或空间动作编号"
+        },
+        "group_index": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "仅直接引用 spatial_group 时可传，从1开始。排序、筛选后不沿用旧组号"
+        },
+        "start": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "candidate_ids": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "input_action_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rs_uncertainty_roi_ranker",
+    "description": "对已经检测过的候选 ROI 排序，按检测分数的二元熵或低分框比例优先回查。 前置条件：input_action_ids 必须引用本任务内成功的检测结果，每个结果只对应一个来源图像 限制：检测置信度不是校准后的概率；本分数只是复查启发式，不是准确率，也不能发现尚未检出的目标。空结果单独标记。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "input_action_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true
+        },
+        "method": {
+          "type": "string",
+          "enum": [
+            "score_entropy",
+            "low_score_fraction"
+          ]
+        },
+        "top_k": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "empty_priority": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "input_action_ids"
+      ]
+    }
+  },
+  {
+    "name": "rs_vlm_observe",
+    "description": "让本地视觉语言模型实际查看一次裁剪（图像以 base64 随请求发送），返回文字观察、可判断性与证据限制。不输出坐标框。 前置条件：input_action_id 必须引用一次成功的裁剪；question 非空 限制：文字观察不含坐标；can_determine/evidence_limits 由模型自报，没有说不确定不等于高置信；服务不可达时返回 error，不伪造观察",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "input_action_id": {
+          "type": "string"
+        },
+        "question": {
+          "type": "string",
+          "description": "对该裁剪要回答的具体问题"
+        },
+        "max_side": {
+          "type": "integer",
+          "description": "发送图像长边上限，默认 1536"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "rs_inspection_start 返回的 session_id"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "input_action_id",
+        "question"
+      ]
+    }
+  }
+]
