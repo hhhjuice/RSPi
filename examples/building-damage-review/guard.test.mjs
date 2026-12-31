@@ -83,6 +83,13 @@ test("parallel call budget ignores nested execution and discovery", () => {
   assert.match(hint(), /24/);
 });
 
+test("reaching 24 DORA calls triggers closing on turn_end without a 25th call", () => {
+  const { h, step, hint } = setup();
+  for (let i = 0; i < 24; i++) assert.equal(h.tool_call({ toolName }), undefined);
+  step({ i: 0 }, toolName, 10, "ok");
+  assert.match(hint(), /24/);
+});
+
 test("model usage, turn and elapsed time limits", () => {
   for(const kind of ["turn","tokens","elapsed"]) {
     const {step,hint,tick}=setup();

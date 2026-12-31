@@ -138,3 +138,69 @@ test("verify rejects missing quality, non-string action ids, prototype vision by
   badVision.data.vision = { b2: null };
   assert.throws(() => verify(badVision.meta, badVision.activePlan, badVision.data), /遮挡说明不能用于直接改判/);
 });
+
+test("verify enforces locked/monotonic grades, action budgets, VLM rules, untargeted margin, and queue ranking", () => {
+  // Frozen building cannot change grade
+  const frozenChanged = validBundle();
+  frozenChanged.data.frozen = ["b2"];
+  frozenChanged.data.queue = ["b2"];
+  frozenChanged.data.rows[2].final = 2;
+  assert.throws(() => verify(frozenChanged.meta, frozenChanged.activePlan, frozenChanged.data), /建筑判级或轮廓无效/);
+
+  // Initial grade 3 cannot downgrade
+  const downgraded = validBundle();
+  downgraded.data.rows[0].final = 2;
+  assert.throws(() => verify(downgraded.meta, downgraded.activePlan, downgraded.data), /建筑判级或轮廓无效/);
+
+  // Vision entry cannot include grade/confidence or target non-frozen building
+  const vlmGrade = validBundle();
+  vlmGrade.data.frozen = ["b2"];
+  vlmGrade.data.queue = ["b2"];
+  vlmGrade.data.vision = { b2: { note: "cloud", grade: 2 } };
+  assert.throws(() => verify(vlmGrade.meta, vlmGrade.activePlan, vlmGrade.data), /遮挡说明不能用于直接改判/);
+
+  // Untargeted evidence with edge_margin_px < 32 is rejected
+  const smallMargin = validBundle();
+  smallMargin.data.rows[1].evidence = [{ id: "job1", targeted: false, edge_margin_px: 31 }];
+  assert.throws(() => verify(smallMargin.meta, smallMargin.activePlan, smallMargin.data), /存在无法追溯的证据/);
+
+  // Duplicate context window, non-context action, or wrong cost is rejected
+  const dupWindow = validBundle();
+  dupWindow.data.actions.push({ id: "job2", method: "context", requested_id: "b2", box: [0, 0, 512, 512], cost: 1 });
+  dupWindow.data.spent = 2;
+  assert.throws(() => verify(dupWindow.meta, dupWindow.activePlan, dupWindow.data), /局部检查窗口或成本错误/);
+
+  const wrongMethod = validBundle();
+  wrongMethod.data.actions[0].method = "other";
+  assert.throws(() => verify(wrongMethod.meta, wrongMethod.activePlan, wrongMethod.data), /非计划动作/);
+
+  const wrongCost = validBundle();
+  wrongCost.data.actions[0].cost = 2;
+  wrongCost.data.spent = 2;
+  assert.throws(() => verify(wrongCost.meta, wrongCost.activePlan, wrongCost.data), /局部检查窗口或成本错误/);
+
+  // Queue ranking prioritizes hold over score and respects 10% cap
+  const held = validBundle();
+  held.data.rows[3].hold = true;
+  held.data.queue = ["b3"];
+  const heldRes = verify(held.meta, held.activePlan, held.data);
+  assert.equal(heldRes.pending.has("b3"), true);
+  assert.throws(() => verify(held.meta, held.activePlan, { ...held.data, queue: ["b1"] }), /送审名单与预算或排序不符/);
+});
+
+test("spatialInputs rewrites upload aliases only when uploadRoot is configured", () => {
+  const aliased = {
+    scene_id: "demo", pending_count: 1, destroyed_count: 1, pixel_size_m: 0.8,
+    pre_image_path: "/work/jobs/uploads/demo/pre.png",
+    post_image_path: "/work/jobs/uploads/demo/post.png",
+    reviewed_vector_path: "/work/jobs/uploads/demo/b.geojson",
+    destroyed_vector_path: "/work/jobs/uploads/demo/d.geojson",
+  };
+  const totals = { pending: new Set(["b0"]), destroyed: 1 };
+  const unmapped = spatialInputs(aliased, "demo", totals, null);
+  assert.equal(unmapped.spatial, null);
+  assert.match(unmapped.warning, /未配置服务端映射/);
+  const mapped = spatialInputs(aliased, "demo", totals, "/srv/dora/uploads/");
+  assert.equal(mapped.warning, null);
+  assert.equal(mapped.spatial.pre_image_path, "/srv/dora/uploads/demo/pre.png");
+});
