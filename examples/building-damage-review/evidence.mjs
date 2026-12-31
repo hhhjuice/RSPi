@@ -61,7 +61,7 @@ function checkActions(data, plan, ids) {
   const jobs = new Set(), windows = new Set();
   let spent = road, count = 0;
   for (const a of data.actions) {
-    requireValid(identifier.test(a.id) && !jobs.has(a.id), "动作编号重复或无效");
+    requireValid(typeof a?.id === "string" && identifier.test(a.id) && !jobs.has(a.id), "动作编号重复或无效");
     if (a.method === "context") {
       const [x, y, r, b] = a.box;
       const key = a.box.join(",");
@@ -81,27 +81,37 @@ function checkActions(data, plan, ids) {
 }
 
 export function verify(meta, plan, data) {
-  const s = data.summary;
-  requireValid(data.mode === "combined" && s.token === meta.token && s.scene_id === meta.scene_id
-    && s.model === meta.model && s.footprints === meta.footprints && s.images.join() === meta.images.join()
-    && data.rows.length === meta.count && data.budget === meta.budget, "复核证据来自不同输入");
+  const s = data?.summary;
+  requireValid(data?.mode === "combined" && s && typeof s === "object" && s.token === meta.token
+    && s.scene_id === meta.scene_id && s.model === meta.model && s.footprints === meta.footprints
+    && Array.isArray(s.images) && s.images.length === meta.images.length
+    && s.images.every((x, i) => x === meta.images[i])
+    && Array.isArray(data.rows) && data.rows.length === meta.count && data.budget === meta.budget,
+    "复核证据来自不同输入");
+  requireValid(s.quality && typeof s.quality === "object" && !Array.isArray(s.quality), "复核证据缺少质量摘要");
   const ids = new Set(data.rows.map(r => r.id));
   requireValid(ids.size === meta.count && [...ids].every(id => typeof id === "string" && identifier.test(id)),
     "建筑编号重复或无效");
   const jobs = checkActions(data, plan, ids);
   const locked = new Set([...data.blocked, ...data.frozen]);
   requireValid([...locked].every(id => ids.has(id)), "未知建筑被标记为冻结");
-  const vision = Object.entries(data.vision ?? {});
+  const visionMap = data.vision ?? {};
+  requireValid(visionMap && typeof visionMap === "object" && !Array.isArray(visionMap), "遮挡说明不能用于直接改判");
+  const vision = Object.entries(visionMap);
   requireValid(vision.length <= 3 && vision.every(([id, result]) => data.frozen.includes(id)
+    && result && typeof result === "object" && !Array.isArray(result)
     && !("grade" in result) && !("confidence" in result)), "遮挡说明不能用于直接改判");
   const pending = new Set([...locked, ...data.queue]);
   for (const r of data.rows) {
     requireValid(integer(r.initial, 1, 3) && integer(r.final, 1, 3)
       && (r.initial !== 3 || r.final === 3) && (!locked.has(r.id) || r.initial === r.final)
       && Number.isFinite(r.risk) && Number.isFinite(r.destroyed)
+      && data.geometry && typeof data.geometry === "object" && Object.hasOwn(data.geometry, r.id)
       && ["Polygon", "MultiPolygon"].includes(data.geometry[r.id]?.type), "建筑判级或轮廓无效");
-    requireValid(r.evidence.every(e => (jobs.has(e.id) || (e.id === "vlm" && data.vision?.[r.id]))
-      && !(e.targeted === false && e.edge_margin_px < 32)), "存在无法追溯的证据");
+    requireValid(Array.isArray(r.evidence) && r.evidence.every(e => e && typeof e === "object"
+      && (jobs.has(e.id) || (e.id === "vlm" && Object.hasOwn(visionMap, r.id)))
+      && !(e.targeted === false && !(Number.isFinite(e.edge_margin_px) && e.edge_margin_px >= 32))),
+      "存在无法追溯的证据");
     if (r.hold || r.vision_hold) pending.add(r.id);
   }
   const w = plan.queue_weights;

@@ -23,29 +23,21 @@ function buildingTable(data, pending) {
 
 export async function publish(pi, ctx, toolCallId, data, totals, spatialResult) {
   const { token, ...summary } = data.summary;
+  if (!summary.quality || typeof summary.quality !== "object" || Array.isArray(summary.quality)) {
+    throw new Error("复核证据缺少质量摘要");
+  }
   const { pending, destroyed } = totals;
   const { spatial, warning } = spatialResult;
-  const { taskId } = ensureTask(pi, ctx, "建筑毁伤复核 " + summary.scene_id);
-  const dir = relative(ctx.cwd, join(getTaskDir(ctx.cwd, taskId), "building-review", randomUUID()));
-  const path = name => join(dir, name);
-  const footprints = {
+  const tableContent = buildingTable(data, pending);
+  const footprintsJson = JSON.stringify({
     type: "FeatureCollection", width: 1024, height: 1024,
     features: data.rows.map(r => ({
       type: "Feature", geometry: data.geometry[r.id],
       properties: { building_id: r.id, initial_grade: r.initial, final_grade: r.final,
         pending: pending.has(r.id), pixel_size_m: spatial?.pixel_size_m ?? null },
     })),
-  };
-  const table = path("buildings.md"), vector = path("footprints.geojson"), evidence = path("evidence.json");
-  writeProjectFile(ctx.cwd, table, buildingTable(data, pending));
-  writeProjectFile(ctx.cwd, vector, JSON.stringify(footprints));
-  writeProjectFile(ctx.cwd, evidence, JSON.stringify({ ...data, summary, spatial, warning }, null, 2));
-  const asset = await upsertAssetAsync(ctx.cwd, {
-    taskId, kind: "other", dataRole: "metadata", localPath: evidence,
-    companions: [table, vector], producedBy: { tool: "review_execute", toolCallId },
   });
-  pi.appendEntry("rspi-asset", asset);
-
+  const evidenceJson = JSON.stringify({ ...data, summary, spatial, warning }, null, 2);
   const changed = data.rows.filter(r => r.initial !== r.final).length;
   const text = "共 " + summary.count + " 栋，改判 " + changed + " 栋，待核查 " + pending.size
     + " 栋，其中已排入人工队列 " + data.queue.length + " 栋。排除待核查项后，模型判为毁坏的有 " + destroyed + " 栋。";
@@ -55,6 +47,20 @@ export async function publish(pi, ctx, toolCallId, data, totals, spatialResult) 
   if (warning) limitations.push(warning);
   if (spatial && !spatial.pixel_size_m) limitations.push("缺少影像比例尺，不能进行米制换算。");
   const queueText = data.queue.length ? "送审顺序为 " + data.queue.join(" → ") + "。" : "送审队列为空。";
+
+  const { taskId } = ensureTask(pi, ctx, "建筑毁伤复核 " + summary.scene_id);
+  const dir = relative(ctx.cwd, join(getTaskDir(ctx.cwd, taskId), "building-review", randomUUID()));
+  const path = name => join(dir, name);
+  const table = path("buildings.md"), vector = path("footprints.geojson"), evidence = path("evidence.json");
+  writeProjectFile(ctx.cwd, table, tableContent);
+  writeProjectFile(ctx.cwd, vector, footprintsJson);
+  writeProjectFile(ctx.cwd, evidence, evidenceJson);
+  const asset = await upsertAssetAsync(ctx.cwd, {
+    taskId, kind: "other", dataRole: "metadata", localPath: evidence,
+    companions: [table, vector], producedBy: { tool: "review_execute", toolCallId },
+  });
+  pi.appendEntry("rspi-asset", asset);
+
   const reportArgs = {
     taskId, title: summary.scene_id + " 建筑毁伤复核", summary: text,
     findings: [{ text: text + queueText, status: "inferred", assets: [asset.assetId] }],

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { deflateSync } from "node:zlib";
-import { checkSummary, fetchBundle, fitPlan, spatialInputs } from "./evidence.mjs";
+import { checkSummary, fetchBundle, fitPlan, spatialInputs, verify } from "./evidence.mjs";
 
 const plan = {
   target_focus: "priority", max_context_jobs: 12,
@@ -67,4 +67,74 @@ test("accept absolute remote paths without accepting traversal or guessed units"
   assert.throws(() => spatial({ pre_image_path: "relative.png" }));
   assert.throws(() => spatial({ pixel_size_m: null }));
   assert.equal(spatial({ pixel_size_m: null, destroyed_vector_path: null }).spatial.pixel_size_m, null);
+});
+
+function validBundle() {
+  const hash = "0".repeat(64);
+  const meta = {
+    scene_id: "demo", percent: 100, count: 10, budget: 15, token: "a".repeat(32),
+    images: [hash, "1".repeat(64)], footprints: hash, model: hash,
+    quality: { alignment_confirmed: true },
+  };
+  const activePlan = fitPlan({
+    target_focus: "balanced", max_context_jobs: 5,
+    queue_weights: { uncertainty: 1, destroyed: 2, priority: 1 }, reason: "核查高风险目标",
+  }, meta.budget);
+  const rows = Array.from({ length: 10 }, (_, i) => ({
+    id: `b${i}`, initial: i === 0 ? 3 : 1, final: i === 0 ? 3 : (i === 1 ? 2 : 1),
+    risk: i === 1 ? 0.9 : 0.1, destroyed: i === 0 ? 0.9 : 0.1, priority: i === 1 ? 1 : 0,
+    hold: false, vision_hold: false,
+    evidence: i === 1 ? [{ id: "job1", targeted: false, edge_margin_px: 32 }] : [],
+  }));
+  const geometry = Object.fromEntries(rows.map(r => [r.id, { type: "Polygon", coordinates: [[[0, 0], [1, 0], [1, 1], [0, 0]]] }]));
+  const data = {
+    mode: "combined", budget: 15, spent: 1,
+    summary: { ...meta },
+    plan: { ...activePlan, road_cost: 0 },
+    actions: [{ id: "job1", method: "context", requested_id: "b1", box: [0, 0, 512, 512], cost: 1 }],
+    blocked: [], frozen: [], vision: {},
+    rows, geometry, queue: ["b1"],
+  };
+  return { meta, activePlan, data };
+}
+
+test("verify rejects missing quality, non-string action ids, prototype vision bypass, missing edge_margin_px, and joined images", () => {
+  const base = validBundle();
+  assert.deepEqual(verify(base.meta, base.activePlan, base.data), { pending: new Set(["b1"]), destroyed: 1 });
+
+  // Missing summary.quality must be rejected before publish()
+  const noQuality = validBundle();
+  delete noQuality.data.summary.quality;
+  assert.throws(() => verify(noQuality.meta, noQuality.activePlan, noQuality.data));
+
+  // Undefined action.id must not match identifier regex via String(undefined) === "undefined"
+  const undefAction = validBundle();
+  undefAction.data.actions[0].id = undefined;
+  undefAction.data.rows[1].evidence = [{ id: undefined, targeted: true }];
+  assert.throws(() => verify(undefAction.meta, undefAction.activePlan, undefAction.data), /动作编号重复或无效/);
+
+  // Prototype property names like "toString" must not bypass data.vision own-property check
+  const protoVision = validBundle();
+  protoVision.data.rows[2].id = "toString";
+  protoVision.data.geometry.toString = protoVision.data.geometry.b2;
+  delete protoVision.data.geometry.b2;
+  protoVision.data.rows[2].evidence = [{ id: "vlm", targeted: true }];
+  assert.throws(() => verify(protoVision.meta, protoVision.activePlan, protoVision.data), /存在无法追溯的证据/);
+
+  // Missing/non-finite edge_margin_px on untargeted evidence must be rejected
+  const missingMargin = validBundle();
+  missingMargin.data.rows[1].evidence = [{ id: "job1", targeted: false }];
+  assert.throws(() => verify(missingMargin.meta, missingMargin.activePlan, missingMargin.data), /存在无法追溯的证据/);
+
+  // Comma-joined single-element images array must not match two hashes
+  const joinedImages = validBundle();
+  joinedImages.data.summary.images = [joinedImages.meta.images.join(",")];
+  assert.throws(() => verify(joinedImages.meta, joinedImages.activePlan, joinedImages.data), /复核证据来自不同输入/);
+
+  // Non-object vision entry must be rejected cleanly with validation error
+  const badVision = validBundle();
+  badVision.data.frozen = ["b2"];
+  badVision.data.queue = ["b2"];
+  badVision.data.vision = { b2: null };
+  assert.throws(() => verify(badVision.meta, badVision.activePlan, badVision.data), /遮挡说明不能用于直接改判/);
 });
