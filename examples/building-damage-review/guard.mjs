@@ -25,6 +25,49 @@ export function repeated(history) {
   return false;
 }
 
+function disableTools(payload, api) {
+  const final = { ...payload };
+  delete final.parallel_tool_calls;
+  delete final.parallelToolCalls;
+  // Google Gemini / Vertex nests tools and toolConfig inside payload.config.
+  if (api === "google-generative-ai" || api === "google-vertex"
+      || ("contents" in final && final.config && typeof final.config === "object")) {
+    const config = { ...final.config };
+    if (Array.isArray(config.tools) && config.tools.length) {
+      config.toolConfig = { functionCallingConfig: { mode: "NONE" } };
+    }
+    final.config = config;
+    return final;
+  }
+  // Bedrock Converse requires toolConfig whenever toolUse/toolResult history exists
+  // and has no "none" choice; keep toolConfig and rely on prompt + tool_call terminate.
+  if (api === "bedrock-converse-stream" || ("modelId" in final && "toolConfig" in final)) {
+    if (final.toolConfig && typeof final.toolConfig === "object") {
+      const toolConfig = { ...final.toolConfig };
+      delete toolConfig.toolChoice;
+      final.toolConfig = toolConfig;
+    }
+    return final;
+  }
+  // Anthropic Messages requires tools whenever tool_use/tool_result history exists.
+  const isAnthropic = api === "anthropic-messages"
+    || (Array.isArray(final.tools) && final.tools.some(t => t && typeof t === "object" && "input_schema" in t));
+  if (isAnthropic) {
+    if (Array.isArray(final.tools) && final.tools.length) final.tool_choice = { type: "none" };
+    else delete final.tool_choice;
+    return final;
+  }
+  // OpenAI Chat / Responses & Mistral: keep tools for tool-history compatibility, disable via tool_choice.
+  if (Array.isArray(final.tools) && final.tools.length) {
+    if ("toolChoice" in final) final.toolChoice = "none";
+    else final.tool_choice = "none";
+  } else {
+    delete final.tool_choice;
+    delete final.toolChoice;
+  }
+  return final;
+}
+
 export function registerGuard(pi, now = Date.now) {
   let state;
   const reset = () => {
@@ -87,11 +130,9 @@ export function registerGuard(pi, now = Date.now) {
       "。立即按原问题格式给出最终答复，仅使用已有证据。未完成部分说明原因，缺证据的字段填 null。不得猜测或声称已完成未执行的工作。";
     return { messages: [...messages, { role: "user", content: [{ type: "text", text }], timestamp: now() }] };
   });
-  pi.on("before_provider_request", ({ payload }) => {
+  pi.on("before_provider_request", ({ payload }, ctx) => {
     if (!state?.closing || !payload || typeof payload !== "object") return;
-    const final = { ...payload };
-    for (const key of ["tools", "tool_choice", "parallel_tool_calls", "toolConfig", "toolChoice"]) delete final[key];
-    return final;
+    return disableTools(payload, ctx?.model?.api);
   });
   return {
     prepared(handle) { state?.prepared.add(handle); },

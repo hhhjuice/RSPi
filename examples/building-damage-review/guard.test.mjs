@@ -94,18 +94,49 @@ test("model usage, turn and elapsed time limits", () => {
 
 test("missing service requests a single tool-free response without modifying the next request", () => {
   const {h,hint,guard}=setup();
-  const payload={tools:[1],tool_choice:"auto",parallel_tool_calls:true,messages:[],model:"test"};
+  const payload={tools:[{type:"function",function:{name:"x"}}],tool_choice:"auto",parallel_tool_calls:true,messages:[],model:"test"};
   h.tool_call({toolName:"review_prepare"});
   guard.missingEvidence();
   assert.match(hint(),/review.evidence/);
-  assert.deepEqual(h.before_provider_request({payload}),{messages:[],model:"test"});
-  assert.equal(payload.tools.length,1);
+  assert.deepEqual(h.before_provider_request({payload}),{tools:payload.tools,tool_choice:"none",messages:[],model:"test"});
+  assert.equal(payload.tool_choice,"auto");
+  assert.equal(payload.parallel_tool_calls,true);
   assert.equal(h.tool_call({toolName}).terminate,true);
   h.agent_end();
   h.agent_start();
   assert.equal(hint(),undefined);
   assert.equal(h.before_provider_request({payload}),undefined);
   assert.equal(h.tool_call({toolName}),undefined);
+});
+
+test("closing disables tools across OpenAI, Anthropic, Google Gemini, and Bedrock without stripping tool history", () => {
+  const { h, hint, guard } = setup();
+  h.tool_call({ toolName: "review_prepare" });
+  guard.missingEvidence();
+  assert.ok(hint());
+
+  // Anthropic Messages API: keep tools for tool_use/tool_result history, set tool_choice to { type: "none" }
+  const anthropic = { model: "claude", messages: [], tools: [{ name: "a", input_schema: { type: "object" } }], tool_choice: { type: "auto" } };
+  const anthropicOut = h.before_provider_request({ payload: anthropic }, { model: { api: "anthropic-messages" } });
+  assert.deepEqual(anthropicOut, { model: "claude", messages: [], tools: anthropic.tools, tool_choice: { type: "none" } });
+  assert.deepEqual(anthropic.tool_choice, { type: "auto" });
+
+  // Google Gemini / Vertex: disable via nested config.toolConfig without mutating original config
+  const gemini = { model: "gemini", contents: [], config: { tools: [{ functionDeclarations: [] }], toolConfig: { functionCallingConfig: { mode: "AUTO" } } } };
+  const geminiOut = h.before_provider_request({ payload: gemini }, { model: { api: "google-generative-ai" } });
+  assert.deepEqual(geminiOut.config.tools, gemini.config.tools);
+  assert.deepEqual(geminiOut.config.toolConfig, { functionCallingConfig: { mode: "NONE" } });
+  assert.deepEqual(gemini.config.toolConfig, { functionCallingConfig: { mode: "AUTO" } });
+
+  // AWS Bedrock Converse: retain toolConfig.tools for toolUse/toolResult history, drop forced toolChoice
+  const bedrock = { modelId: "claude-bedrock", messages: [], toolConfig: { tools: [{ toolSpec: {} }], toolChoice: { any: {} } } };
+  const bedrockOut = h.before_provider_request({ payload: bedrock }, { model: { api: "bedrock-converse-stream" } });
+  assert.deepEqual(bedrockOut.toolConfig, { tools: bedrock.toolConfig.tools });
+  assert.deepEqual(bedrock.toolConfig.toolChoice, { any: {} });
+
+  // Empty tools list must not attach tool_choice: "none"
+  const emptyTools = { model: "gpt", messages: [], tools: [], tool_choice: "auto" };
+  assert.deepEqual(h.before_provider_request({ payload: emptyTools }, { model: { api: "openai-completions" } }), { model: "gpt", messages: [], tools: [] });
 });
 
 test("a prepared review directs top-level evidence calls to the plugin but allows nested calls", () => {
