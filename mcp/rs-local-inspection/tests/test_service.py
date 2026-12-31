@@ -14,7 +14,7 @@ from mcp.client.stdio import stdio_client
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 import runtime
-from server import definitions, response, review_omissions
+from server import definitions, invoke, response, review_omissions
 
 class ContractTest(unittest.TestCase):
     def test_template_and_permissions(self):
@@ -76,6 +76,35 @@ class ContractTest(unittest.TestCase):
                 return
             with self.assertRaises(ValueError):
                 runtime.checked_image(root,"link.png")
+            # Symlinked parent directory should still resolve valid images and sessions.
+            alias = base / "inputs-alias"
+            alias.symlink_to(root)
+            img = root / "ok.png"
+            img.touch()
+            self.assertEqual(runtime.checked_image(alias, "ok.png"), str(img.resolve()))
+            with self.assertRaises(ValueError):
+                runtime.check_session(alias, 12345)
+
+    def test_unknown_tool_cannot_bypass_weight_verification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sessions = Path(tmp).resolve()
+            sid = "a" * 32
+            (sessions / sid).mkdir()
+            (sessions / sid / "session.json").write_text("{}", encoding="utf-8")
+
+            class FakeBackend:
+                weights = sessions / "missing-weights"
+                inputs = sessions
+                outputs = sessions
+                vision = None
+                def load(self):
+                    raise AssertionError("unknown tool must fail before loading backend")
+
+            FakeBackend.sessions = sessions
+            with self.assertRaisesRegex(ValueError, "未知工具"):
+                invoke(FakeBackend(), "xx_airplane_detector", {"session_id": sid})
+            with self.assertRaisesRegex(ValueError, "未知工具"):
+                invoke(FakeBackend(), "xx_ship_obb_detector", {"session_id": sid})
 
     def test_vision_is_loopback_only(self):
         for host in ["https://example.org/v1","http://127.0.0.1:80@other/v1","http://0.0.0.0:88/v1"]:
@@ -139,7 +168,7 @@ class ContractTest(unittest.TestCase):
             record = {"tool_name":"ship_obb_detector","structured":{"inference":{
                 "hull_evidence":{"a002:d0":{"full_support":3},"a002:d1":{"full_support":0}}}}}
             (Path(tmp)/"a002.result.json").write_text(json.dumps(record))
-            answer = {"type":"boxes","boxes":[]}
+            answer = {"type":"boxes","boxes":[],"candidate_ids":None}
             self.assertEqual(review_omissions(Path(tmp),answer)["count"],1)
             self.assertEqual(answer["boxes"],[])
             answer["candidate_ids"] = ["a002:d0"]

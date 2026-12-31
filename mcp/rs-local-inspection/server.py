@@ -20,6 +20,7 @@ from runtime import (
 
 NAME = "rs-local-inspection"
 READ_ONLY = {"rs_algorithm_catalog", "rs_inspection_result", "rs_inspection_status"}
+TOOL_NAMES = frozenset(item["name"] for item in read_json("tools.json"))
 ANSWER_FORMATS = {
     "single_object_box": (
         '单目标用 answer={"type":"box","bbox":[x0,y0,x1,y1]}，字段为 bbox。'
@@ -96,9 +97,9 @@ def response(data, error=False):
 
 def review_omissions(path, answer):
     """Show supporting evidence to the agent without overriding its decision."""
-    if answer.get("type") != "boxes":
+    if not isinstance(answer, dict) or answer.get("type") != "boxes":
         return {}
-    included = set(answer.get("candidate_ids", []))
+    included = set(answer.get("candidate_ids") or [])
     omitted = {}
     for entry in sorted(path.glob("a[0-9]*.result.json")):
         if entry.is_symlink() or not entry.is_file():
@@ -124,6 +125,8 @@ def review_omissions(path, answer):
 
 
 def invoke(backend, name, arguments):
+    if name not in TOOL_NAMES:
+        raise ValueError(f"未知工具: {name}")
     if name == "rs_algorithm_catalog":
         return response(
             {
@@ -134,7 +137,7 @@ def invoke(backend, name, arguments):
                 "note": "文件存在性仅供部署检查，推理时按 SHA-256 校验。",
             }
         )
-    params = dict(arguments)
+    params = dict(arguments or {})
     # A dispatcher may attach the same optional rationale to every call.
     # Keep the business fields authoritative and never forward extra keys.
     if name in {

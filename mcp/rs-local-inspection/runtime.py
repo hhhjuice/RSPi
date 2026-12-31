@@ -35,6 +35,7 @@ def verify(root, name=None):
     group = WEIGHTS.get(name)
     if name and not group:
         return
+    root = Path(root).resolve()
     seen = 0
     for line in (HERE / "weights/SHA256SUMS.txt").read_text("utf8").splitlines():
         digest, relative = line.split("  ", 1)
@@ -52,6 +53,7 @@ def verify(root, name=None):
 
 
 def checked_image(root, value):
+    root = Path(root).resolve()
     if not root.is_dir() or root == root.parent:
         raise ValueError("请指定独立的影像目录 RSPI_INSPECTION_INPUT_DIR")
     path = (root / value).resolve()
@@ -65,8 +67,13 @@ def checked_image(root, value):
 
 
 def check_session(root, sid, action=None):
-    if not re.fullmatch("[a-f0-9]{32}", sid) or (action and not re.fullmatch(r"a[0-9]+", action)):
+    if (
+        not isinstance(sid, str)
+        or not re.fullmatch("[a-f0-9]{32}", sid)
+        or (action is not None and (not isinstance(action, str) or not re.fullmatch(r"a[0-9]+", action)))
+    ):
         raise ValueError("会话或动作编号无效")
+    root = Path(root).resolve()
     path = root / sid
     if path.resolve() != path or not (path / "session.json").is_file():
         raise ValueError("请使用本项目已有的精查会话")
