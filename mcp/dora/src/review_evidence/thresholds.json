@@ -1,0 +1,8 @@
+{
+  "shift_norm": 3.0,
+  "shift_confidence": 0.55,
+  "cloud_scene": 0.08,
+  "footprint_systematic": 0.085,
+  "footprint_fraction": 0.55,
+  "cloud_building": 0.3
+}

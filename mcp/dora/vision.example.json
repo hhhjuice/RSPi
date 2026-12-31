@@ -1,0 +1,9 @@
+{
+  "model": "your-vision-model",
+  "base_url": "https://provider.example/v1",
+  "api_key_env": "DORA_VLM_API_KEY",
+  "generate_args": {
+    "temperature": 0.1,
+    "max_tokens": 768
+  }
+}

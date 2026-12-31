@@ -85,6 +85,8 @@ MODELSCOPE_DOMAIN=www.modelscope.ai modelscope download --dataset gky03178/RSPi-
 
 建筑组的 DORA 权重**仅供非商业研究使用**。请保留随附的全部 LICENSE 文件（`LICENSE.md`、`checkpoints/` 下的许可文件、`SAMPolyBuild/LICENSE`），并遵守其中的许可与署名要求。
 
+`mcp/dora` 使用的 14 个权重文件位于 ModelScope `building-dora/`。[`mcp/dora/weights/SHA256SUMS.txt`](./dora/weights/SHA256SUMS.txt) 中的 14 个 SHA-256 值与该数据集一致。数据集清单按 `checkpoints/` 与 `SAMPolyBuild/` 记录相对路径，DORA 服务默认按文件名在权重目录中查找。Hugging Face 与 SAMPolyBuild 作者链接仍见 [`mcp/dora/weights/README.md`](./dora/weights/README.md)。
+
 | 相对路径 | SHA-256 |
 | --- | --- |
 | `checkpoints/seg_aerial.safetensors` | `71be780f1c9b570ce2ae36bc8bd7bdd88fd50143864c80d7b43b2024ec0ad7c8` |

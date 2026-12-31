@@ -158,7 +158,8 @@ pnpm rspi doctor
 | --- | --- | --- | --- | --- | --- |
 | [scene-router](./scene-router/README.md) | Scene C 统一调度，按问题处理建筑等 17 类变化检测与统计 | stdio | Python 3.11 及独立算法环境 | [53 项交付权重](./scene-router/weights/README.md) | 变化复核小组 |
 | [rs-local-inspection](./rs-local-inspection/README.md) | 主动局部精查、船舶与飞机检测、分割、计数、空间筛选和证据复核 | stdio | Windows x64 / Linux x86_64、Python 3.11、支持 CPU 本地推理 | [权重与校验](./rs-local-inspection/weights/README.md) | 主动局部精查组 |
+| [dora](./dora/README.md) | 遥感灾情分析、建筑毁伤复核与救援排序（7 个服务域，115 个工具） | Streamable HTTP | Python 3.11，PyTorch，轮廓提取需 CUDA | [权重与校验](./dora/weights/README.md) | 建筑组 |
 
-已收到的权重（主动局部精查、变化复核小组、建筑组）见 [`WEIGHTS.md`](./WEIGHTS.md)。主下载入口为公开的 ModelScope 数据集 [`gky03178/RSPi-weights`](https://www.modelscope.ai/datasets/gky03178/RSPi-weights)，无需登录即可下载；百度网盘链接作为备用源。该清单只保存链接与已知元数据，不代表对应 MCP 服务已接入本目录。
+已收到的权重（主动局部精查、变化复核小组、建筑组）见 [`WEIGHTS.md`](./WEIGHTS.md)。主下载入口为公开的 ModelScope 数据集 [`gky03178/RSPi-weights`](https://www.modelscope.ai/datasets/gky03178/RSPi-weights)，无需登录即可下载；百度网盘链接作为备用源。该清单只保存链接与已知元数据；已接入的服务以上表为准。
 
 > 如需查看对接外部独立仓库（含引导式任务绑定与证据归档）的完整示例，请参阅 [examples/local-inspection/README.md](../examples/local-inspection/README.md)。
