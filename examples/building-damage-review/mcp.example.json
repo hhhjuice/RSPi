@@ -1,0 +1,40 @@
+{
+  "autoEnableCodemode": false,
+  "mcpServers": {
+    "dora-review": {
+      "url": "https://dora.example.org/review/mcp",
+      "exposure": "deferred",
+      "timeout": 600
+    },
+    "dora-analysis": {
+      "url": "https://dora.example.org/analysis/mcp",
+      "exposure": "deferred",
+      "timeout": 600
+    },
+    "dora-calculate": {
+      "url": "https://dora.example.org/calculate/mcp",
+      "exposure": "deferred",
+      "timeout": 600
+    },
+    "dora-perception": {
+      "url": "https://dora.example.org/perception/mcp",
+      "exposure": "deferred",
+      "timeout": 600
+    },
+    "dora-poi": {
+      "url": "https://dora.example.org/poi/mcp",
+      "exposure": "deferred",
+      "timeout": 600
+    },
+    "dora-vis": {
+      "url": "https://dora.example.org/vis/mcp",
+      "exposure": "deferred",
+      "timeout": 600
+    },
+    "dora-model": {
+      "url": "https://dora.example.org/model/mcp",
+      "exposure": "deferred",
+      "timeout": 600
+    }
+  }
+}
