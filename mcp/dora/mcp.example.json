@@ -1,0 +1,47 @@
+{
+  "autoEnableCodemode": false,
+  "mcpServers": {
+    "dora-analysis": {
+      "url": "http://127.0.0.1:28800/analysis/mcp",
+      "exposure": "deferred",
+      "timeout": 600,
+      "description": "Raster statistics, vector overlays, road routing, tool loops"
+    },
+    "dora-calculate": {
+      "url": "http://127.0.0.1:28800/calculate/mcp",
+      "exposure": "deferred",
+      "timeout": 600,
+      "description": "Area, grid windows, arithmetic and logistics"
+    },
+    "dora-perception": {
+      "url": "http://127.0.0.1:28800/perception/mcp",
+      "exposure": "deferred",
+      "timeout": 600,
+      "description": "Optical and SAR damage assessment, land cover, flood and landslide segmentation"
+    },
+    "dora-vis": {
+      "url": "http://127.0.0.1:28800/vis/mcp",
+      "exposure": "deferred",
+      "timeout": 600,
+      "description": "Damage maps, overlays and charts"
+    },
+    "dora-model": {
+      "url": "http://127.0.0.1:28800/model/mcp",
+      "exposure": "deferred",
+      "timeout": 600,
+      "description": "Extract mask evidence and summarize disaster reports"
+    },
+    "dora-poi": {
+      "url": "http://127.0.0.1:28800/poi/mcp",
+      "exposure": "deferred",
+      "timeout": 600,
+      "description": "Point of interest search, filters, coordinates and exposure"
+    },
+    "dora-review": {
+      "url": "http://127.0.0.1:28800/review/mcp",
+      "exposure": "deferred",
+      "timeout": 600,
+      "description": "Building footprints, scene quality, review.evidence 逐栋复核 and rescue priority"
+    }
+  }
+}
