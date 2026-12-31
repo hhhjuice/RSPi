@@ -793,23 +793,6 @@
       "required": [
         "session_id",
         "input_action_id"
-      ],
-      "anyOf": [
-        {
-          "required": [
-            "boxes"
-          ]
-        },
-        {
-          "required": [
-            "candidate_id"
-          ]
-        },
-        {
-          "required": [
-            "detection_action_id"
-          ]
-        }
       ]
     }
   },

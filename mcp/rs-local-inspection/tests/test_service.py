@@ -32,6 +32,38 @@ class ContractTest(unittest.TestCase):
         self.assertTrue(tools["rs_ship_obb_detector"].annotations.destructiveHint)
         self.assertIn("image_path",tools["rs_inspection_start"].inputSchema["required"])
 
+    def test_cross_provider_tool_schemas(self):
+        issues = []
+
+        def visit(node, path, root=False):
+            if isinstance(node, list):
+                for idx, item in enumerate(node):
+                    visit(item, f"{path}[{idx}]")
+                return
+            if not isinstance(node, dict):
+                return
+            if root and ("anyOf" in node or "oneOf" in node):
+                issues.append(f"{path} has top-level anyOf/oneOf")
+            if isinstance(node.get("items"), list):
+                issues.append(f"{path}.items must not be tuple")
+            if isinstance(node.get("enum"), list) and not isinstance(node.get("type"), str):
+                issues.append(f"{path}.enum untyped")
+            if "const" in node and not isinstance(node.get("type"), str):
+                issues.append(f"{path}.const untyped")
+            if isinstance(node.get("anyOf"), list):
+                if not node["anyOf"]:
+                    issues.append(f"{path}.anyOf empty")
+                for idx, branch in enumerate(node["anyOf"]):
+                    if not isinstance(branch, dict) or not isinstance(branch.get("type"), str):
+                        issues.append(f"{path}.anyOf[{idx}] untyped")
+            for k, v in node.items():
+                visit(v, f"{path}.{k}")
+
+        for tool in definitions():
+            self.assertEqual(tool.inputSchema.get("type"), "object", tool.name)
+            visit(tool.inputSchema, tool.name, root=True)
+        self.assertEqual(issues, [])
+
     def test_root_precedence_and_worker_environment(self):
         a,b = ROOT / "one", ROOT / "two"
         self.assertEqual(runtime.weights_root({}), ROOT / "weights")

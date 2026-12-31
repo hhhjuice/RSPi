@@ -87,11 +87,6 @@ class Sam2SegmenterTool(Tool):
                 },
             },
             "required": ["input_action_id"],
-            "anyOf": [
-                {"required": ["boxes"]},
-                {"required": ["candidate_id"]},
-                {"required": ["detection_action_id"]},
-            ],
         }
 
     def __init__(
