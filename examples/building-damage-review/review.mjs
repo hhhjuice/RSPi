@@ -22,8 +22,9 @@ function config(ctx) {
   const fd = openAssetFd(ctx.cwd, ".pi/building-review.json", []);
   try {
     const { uploadRoot } = JSON.parse(readFileSync(fd, "utf8"));
-    if (uploadRoot != null && (typeof uploadRoot !== "string" || !uploadRoot.startsWith("/")
-        || uploadRoot.includes("..") || /[\\\x00-\x1f?#]/.test(uploadRoot))) {
+    if (uploadRoot != null && (typeof uploadRoot !== "string" || !/^\/(?!\/)/.test(uploadRoot)
+        || !uploadRoot.replace(/\/+$/g, "") || uploadRoot.split("/").includes("..")
+        || /[\\\x00-\x1f\x7f?#]/.test(uploadRoot))) {
       throw new Error("服务端上传目录设置无效");
     }
     return { uploadRoot };

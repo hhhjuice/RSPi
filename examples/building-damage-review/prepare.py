@@ -36,8 +36,10 @@ def connectors(base_url, token_env):
 
 def prepare(workspace, base_url, token_env=None, upload_root=None):
     config = connectors(base_url, token_env)
-    if upload_root and (not upload_root.startswith("/") or ".." in upload_root.split("/")
-                        or any(c in upload_root for c in "\\\r\n\t?#") or not upload_root.strip("/")):
+    if upload_root is not None and (
+            not isinstance(upload_root, str) or not upload_root.startswith("/") or upload_root.startswith("//")
+            or ".." in upload_root.split("/") or not upload_root.strip("/")
+            or any(ord(c) < 32 or ord(c) == 127 or c in "\\?#" for c in upload_root)):
         raise ValueError("Use an absolute server-side upload directory")
     workspace = workspace.expanduser().absolute()
     workspace.mkdir(mode=0o700, parents=True, exist_ok=False)
