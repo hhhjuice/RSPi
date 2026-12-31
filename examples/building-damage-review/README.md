@@ -76,7 +76,7 @@ python "$example/register-scene.py" --base-url "$base" --token-env DORA_MCP_TOKE
 
 ## 工具选择与停止条件
 
-组合任务先用 `review_prepare` 取得句柄，接着将句柄与计划传给 `review_execute`。同一请求中仍有待执行的插件复核时，直接调用底层 `review.evidence` 会被拦截并提示使用 `review_execute`。插件内部的取页和归档不受影响。全部执行完成或本次请求结束后解除拦截。
+组合任务先用 `review_prepare` 取得句柄，接着将句柄与计划传给 `review_execute`。同一请求中仍有待执行的插件复核时，直接调用底层 `review.evidence` 会被拦截并提示使用 `review_execute`。插件内部的取页和归档不受影响。全部执行完成或本次请求结束后解除拦截。启用本扩展的工作区请勿同时安装 `examples/building-damage-skill/building-damage-review` 技能，以免直接调用 `review.evidence` 的指引与扩展拦截冲突。
 
 建筑多步救援由工作区指引要求先预选，候选不足再搜索。其他任务保留原生工具和搜索。创建工作区时会复制指引，已有工作区需将新版 SCENARIO.md 的变动合入项目的 .pi/APPEND_SYSTEM.md，保留原有自定义内容。
 
@@ -84,7 +84,7 @@ python "$example/register-scene.py" --base-url "$base" --token-env DORA_MCP_TOKE
 
 连续三次重复同一组 1–3 轮工具调用，或同一建筑或 DORA 工具以相同参数三次返回相同内容，均触发收尾。缺少逐栋复核接口时立即收尾。收尾请求按提供方协议禁用工具调用（保留历史工具声明以避免上下文报错，并由 `tool_call` 拦截兜底），要求据实说明缺项。新请求重置计数，不改变已激活的工具。
 
-从仓库根目录执行 `node --test --test-isolation=none examples/building-damage-review/*.test.mjs` 可离线检查限制、循环检测、重置、预选、路径与证据校验。
+从仓库根目录执行 `node --test --test-isolation=none examples/building-damage-review/*.test.mjs` 与 `python3 -m unittest discover -s examples/building-damage-review` 可离线检查限制、循环检测、重置、预选、路径、工作区准备与证据校验。
 
 ## 后续验收关注点
 

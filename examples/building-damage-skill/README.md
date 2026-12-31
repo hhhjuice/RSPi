@@ -10,7 +10,7 @@
 
 ## 安装与检查
 
-1. 在受信任项目中按目录逐个导入技能，或把选定的子目录直接复制到项目的 `.pi/skills/`。例如 `.pi/skills/building-rescue/SKILL.md`。不要再套一层示例目录。升级旧示例时，在项目设置中停用原来的 `building-damage`，避免重复匹配。
+1. 在受信任项目中按目录逐个导入技能，或把选定的子目录直接复制到项目的 `.pi/skills/`。例如 `.pi/skills/building-rescue/SKILL.md`。不要再套一层示例目录。升级旧示例时，在项目设置中停用原来的 `building-damage`，避免重复匹配。若项目已启用 `examples/building-damage-review` 工作区扩展，请勿同时启用 `building-damage-review` 技能，以免与扩展的 `review_prepare`/`review_execute` 拦截规则冲突。
 2. 在项目连接器中配置相应 DORA 服务。若使用服务端随附的配置样例，仅合并所需的 mcpServers 条目到 `.pi/mcp.json`，保留其他连接器。按部署替换地址，凭据由连接器管理。确认能读取所装技能及发现所需工具，按项目规则审批。
 3. 新建会话，检查技能列表。用自然语言提问并查看是否读取相应 SKILL.md。排查安装问题时可用 `/skill:building-rescue` 等显式命令。显式调用只验证加载。停用后新建会话即可退出。
 
@@ -25,4 +25,4 @@
 
 ## 能力边界
 
-技能提供选路和停止指引，执行取决于模型及服务权限。逐栋复核需要支持 prepare、execute、fetch 的 `review.evidence`。技能本身没有解码程序、自动归档或强制防循环机制。若无获准的证据解码工具，无法交付经过校验的逐栋报告。不要为此放开通用命令执行权限。
+技能提供选路和停止指引，执行取决于模型及服务权限。逐栋复核需要支持 prepare、execute、fetch 的 `review.evidence`。技能本身没有解码程序、自动归档或强制防循环机制：单独启用 `building-damage-review` 技能仅覆盖影像预检与协议指引；在标准 RSPi 中完成经过校验的逐栋解码、归档与报告，需要已获准的专用解码工具，或改用 `examples/building-damage-review` 工作区扩展（二者勿同时启用）。不要为此放开通用命令执行权限。
